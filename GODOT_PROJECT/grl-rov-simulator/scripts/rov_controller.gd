@@ -1,6 +1,9 @@
 extends RigidBody3D
 ## Thruster-based 6DOF ROV movement. Forces/torques are applied in the
 ## body's local orientation, not arcade-style world-space flight.
+##
+## Key bindings are currently hardcoded via Input Map. Future phase: build
+## a settings menu allowing the user to rebind these at runtime.
 
 @export var surge_force: float = 400.0
 @export var sway_force: float = 300.0
@@ -35,7 +38,7 @@ func _apply_manual_and_auto_forces() -> void:
 	var surge_input: float = Input.get_axis("move_back", "move_forward")
 	var sway_input: float = Input.get_axis("move_left", "move_right")
 	var heave_input: float = Input.get_axis("heave_down", "heave_up")
-	var yaw_input: float = Input.get_axis("ui_left", "ui_right")
+	var yaw_input: float = Input.get_axis("yaw_left", "yaw_right")
 
 	apply_central_force(forward * surge_input * surge_force)
 	apply_central_force(right * sway_input * sway_force)
