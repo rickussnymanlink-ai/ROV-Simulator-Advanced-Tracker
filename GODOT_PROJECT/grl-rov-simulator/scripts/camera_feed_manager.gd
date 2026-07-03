@@ -1,11 +1,20 @@
 extends Node
 ## Wires SubViewport camera feeds to their HUD TextureRects and lets
 ## individual feeds be toggled off (via update mode) to save GPU cost.
+##
+## A SubViewport is not a Node3D, so a Camera3D parented inside one does
+## not inherit the vehicle's transform through the tree — it renders the
+## shared World3D but stays wherever its own local transform puts it.
+## This node is expected to be mounted on the vehicle, so it copies the
+## vehicle's transform onto each camera every frame to keep the feeds
+## following it.
 
 @export var main_viewport_path: NodePath
 @export var downward_viewport_path: NodePath
 @export var main_texture_rect_path: NodePath
 @export var downward_texture_rect_path: NodePath
+@export var main_camera_path: NodePath
+@export var downward_camera_path: NodePath
 
 const GRAYSCALE_SHADER_PATH: String = "res://shaders/grayscale.gdshader"
 
@@ -13,6 +22,11 @@ var main_viewport: SubViewport
 var downward_viewport: SubViewport
 var main_texture_rect: TextureRect
 var downward_texture_rect: TextureRect
+var main_camera: Camera3D
+var downward_camera: Camera3D
+
+var _vehicle: Node3D
+var _downward_local_basis: Basis = Basis(Vector3.RIGHT, deg_to_rad(-90.0))
 
 var _main_color_mode_grayscale: bool = false
 var _grayscale_material: ShaderMaterial
@@ -23,6 +37,10 @@ func _ready() -> void:
 	downward_viewport = get_node(downward_viewport_path)
 	main_texture_rect = get_node(main_texture_rect_path)
 	downward_texture_rect = get_node(downward_texture_rect_path)
+	main_camera = get_node(main_camera_path)
+	downward_camera = get_node(downward_camera_path)
+
+	_vehicle = get_parent() as Node3D
 
 	main_texture_rect.texture = main_viewport.get_texture()
 	downward_texture_rect.texture = downward_viewport.get_texture()
@@ -32,6 +50,16 @@ func _ready() -> void:
 
 	_grayscale_material = ShaderMaterial.new()
 	_grayscale_material.shader = load(GRAYSCALE_SHADER_PATH)
+
+
+func _process(_delta: float) -> void:
+	if _vehicle == null:
+		return
+	main_camera.global_transform = _vehicle.global_transform
+	downward_camera.global_transform = Transform3D(
+		_vehicle.global_transform.basis * _downward_local_basis,
+		_vehicle.global_transform.origin
+	)
 
 
 func set_feed_active(feed_name: String, active: bool) -> void:
