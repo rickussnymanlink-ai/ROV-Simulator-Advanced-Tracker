@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=7 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/camera_feed_manager.gd" id="2_camfeed"]
@@ -10,27 +10,23 @@ size = Vector2(200, 200)
 size = Vector3(200, 1, 200)
 
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
-radius = 0.5
-height = 2.0
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
-radius = 0.5
-height = 2.0
 
 [node name="Main" type="Node3D"]
 
 [node name="Seabed" type="StaticBody3D" parent="."]
-position = Vector3(0, -50, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -50, 0)
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="Seabed"]
 mesh = SubResource("PlaneMesh_seabed")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Seabed"]
-position = Vector3(0, -0.5, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("BoxShape3D_seabed")
 
 [node name="ROV" type="RigidBody3D" parent="."]
-position = Vector3(0, -5, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
 gravity_scale = 0.0
 linear_damp = 2.5
 angular_damp = 4.0
@@ -52,7 +48,6 @@ main_camera_path = NodePath("MainViewport/MainCam")
 downward_camera_path = NodePath("DownwardViewport/DownwardCam")
 
 [node name="MainViewport" type="SubViewport" parent="ROV/CameraFeedManager"]
-size = Vector2i(512, 512)
 
 [node name="MainCam" type="Camera3D" parent="ROV/CameraFeedManager/MainViewport"]
 current = true
@@ -61,11 +56,11 @@ current = true
 size = Vector2i(256, 256)
 
 [node name="DownwardCam" type="Camera3D" parent="ROV/CameraFeedManager/DownwardViewport"]
-rotation_degrees = Vector3(-90, 0, 0)
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 0, 0, 0)
 current = true
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
-rotation_degrees = Vector3(-55, -30, 0)
+transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 0, 0)
 light_energy = 0.4
 shadow_enabled = true
 
