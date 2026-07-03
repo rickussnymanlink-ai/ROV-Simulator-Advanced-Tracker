@@ -14,6 +14,10 @@ config/name="GRL ROV Simulator"
 config/features=PackedStringArray("4.3", "Mobile")
 config/icon="res://icon.svg"
 
+[autoload]
+
+RovState="*res://scripts/rov_state.gd"
+
 [rendering]
 
 renderer/rendering_method="mobile"
