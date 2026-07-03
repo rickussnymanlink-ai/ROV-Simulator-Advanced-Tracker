@@ -1,0 +1,5 @@
+﻿GODOT/
+godot.zip
+GODOT_PROJECT/.godot/
+GODOT_PROJECT/export_presets.cfg
+*.tmp
