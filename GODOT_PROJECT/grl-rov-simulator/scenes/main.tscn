@@ -43,10 +43,16 @@ shape = SubResource("CapsuleShape3D_rov")
 script = ExtResource("2_camfeed")
 main_viewport_path = NodePath("MainViewport")
 downward_viewport_path = NodePath("DownwardViewport")
+rear_viewport_path = NodePath("RearViewport")
+tms_viewport_path = NodePath("TmsViewport")
 main_texture_rect_path = NodePath("%MainFeedTextureRect")
 downward_texture_rect_path = NodePath("%DownwardFeedTextureRect")
+rear_texture_rect_path = NodePath("%RearFeedTextureRect")
+tms_texture_rect_path = NodePath("%TmsFeedTextureRect")
 main_camera_path = NodePath("MainViewport/MainCam")
 downward_camera_path = NodePath("DownwardViewport/DownwardCam")
+rear_camera_path = NodePath("RearViewport/RearCam")
+tms_camera_path = NodePath("TmsViewport/TmsCam")
 
 [node name="MainViewport" type="SubViewport" parent="ROV/CameraFeedManager"]
 
@@ -58,6 +64,20 @@ size = Vector2i(256, 256)
 
 [node name="DownwardCam" type="Camera3D" parent="ROV/CameraFeedManager/DownwardViewport"]
 transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 0, 0, 0)
+current = true
+
+[node name="RearViewport" type="SubViewport" parent="ROV/CameraFeedManager"]
+size = Vector2i(256, 256)
+
+[node name="RearCam" type="Camera3D" parent="ROV/CameraFeedManager/RearViewport"]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0, 0)
+current = true
+
+[node name="TmsViewport" type="SubViewport" parent="ROV/CameraFeedManager"]
+size = Vector2i(256, 256)
+
+[node name="TmsCam" type="Camera3D" parent="ROV/CameraFeedManager/TmsViewport"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 0.4)
 current = true
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
@@ -129,5 +149,25 @@ offset_left = 360.0
 offset_top = 20.0
 offset_right = 520.0
 offset_bottom = 180.0
+expand_mode = 1
+stretch_mode = 1
+
+[node name="RearFeedTextureRect" type="TextureRect" parent="HUD/Control"]
+unique_name_in_owner = true
+layout_mode = 1
+offset_left = 540.0
+offset_top = 20.0
+offset_right = 700.0
+offset_bottom = 180.0
+expand_mode = 1
+stretch_mode = 1
+
+[node name="TmsFeedTextureRect" type="TextureRect" parent="HUD/Control"]
+unique_name_in_owner = true
+layout_mode = 1
+offset_left = 360.0
+offset_top = 200.0
+offset_right = 520.0
+offset_bottom = 360.0
 expand_mode = 1
 stretch_mode = 1
