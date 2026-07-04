@@ -10,9 +10,12 @@ extends Node
 ## Also drives the task list UI and the completion indicator.
 ## "Complete" means every loaded valve's is_open matches its own
 ## target_state -- not simply "all closed" -- since different
-## structures can mix OPEN/CLOSED targets. The status label pool is
-## fixed-size (sized for the largest structure); entries beyond the
-## current structure's valve count are hidden rather than removed.
+## structures can mix targets, and some "valves" loaded here are
+## actually flange bolts tracking INSPECTED/NOT INSPECTED instead of
+## OPEN/CLOSED (see valve_interactable.gd's state_label()). The status
+## label pool is fixed-size (sized for the largest structure); entries
+## beyond the current structure's valve count are hidden rather than
+## removed.
 ##
 ## Only Chase and Onboard count as "looking" -- RemoteCamera is a
 ## detached external observer, not the ROV's own viewpoint.
@@ -89,7 +92,7 @@ func _process(_delta: float) -> void:
 		_prompt_label.text = "Press T to inspect #%d %s — %s" % [
 			target_number,
 			_current_target.valve_name,
-			"OPEN" if _current_target.is_open else "CLOSED"
+			_current_target.state_label()
 		]
 
 
@@ -116,7 +119,7 @@ func _update_task_list() -> void:
 		if not satisfied:
 			all_satisfied = false
 
-		label.text = "%d. %s: %s" % [i + 1, valve.valve_name, "OPEN" if valve.is_open else "CLOSED"]
+		label.text = "%d. %s: %s" % [i + 1, valve.valve_name, valve.state_label()]
 		label.add_theme_color_override("font_color", OK_COLOR if satisfied else ATTENTION_COLOR)
 
 	_completion_label.text = "TASK: COMPLETE" if all_satisfied else "TASK: INCOMPLETE"

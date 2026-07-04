@@ -1,4 +1,4 @@
-[gd_scene load_steps=23 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=30 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -41,6 +41,9 @@ top_radius = 0.22
 bottom_radius = 0.22
 height = 0.06
 
+[sub_resource type="BoxShape3D" id="BoxShape3D_wellhead"]
+size = Vector3(2.4, 4.3, 2.4)
+
 [sub_resource type="CylinderMesh" id="CylinderMesh_wellhead_flange"]
 top_radius = 1.2
 bottom_radius = 1.2
@@ -52,12 +55,38 @@ bottom_radius = 0.4
 height = 3.5
 
 [sub_resource type="CylinderMesh" id="CylinderMesh_wellhead_cap"]
-top_radius = 0.5
-bottom_radius = 0.5
 height = 0.4
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_wellhead"]
-size = Vector3(2.4, 4.3, 2.4)
+[sub_resource type="BoxMesh" id="BoxMesh_unit"]
+size = Vector3(1, 1, 1)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_unit"]
+size = Vector3(1, 1, 1)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_pipe"]
+top_radius = 0.2
+bottom_radius = 0.2
+height = 1.0
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_flange"]
+top_radius = 0.45
+bottom_radius = 0.45
+height = 0.15
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_bolt"]
+top_radius = 0.04
+bottom_radius = 0.04
+height = 0.15
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_valve_body_large"]
+top_radius = 0.18
+bottom_radius = 0.26
+height = 0.7
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_valve_wheel_large"]
+top_radius = 0.45
+bottom_radius = 0.45
+height = 0.1
 
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
@@ -253,14 +282,13 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.05, 0)
 mesh = SubResource("CylinderMesh_wellhead_riser")
 
 [node name="Cap" type="MeshInstance3D" parent="WellheadStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)
 mesh = SubResource("CylinderMesh_wellhead_cap")
 
 [node name="ValveW1" type="Node3D" parent="WellheadStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.55, 1.0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.55, 1, 0)
 script = ExtResource("8_valve")
 valve_name = "Master Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW1"]
@@ -281,8 +309,8 @@ text = "1"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.275, 1.8, 0.4763)
 script = ExtResource("8_valve")
 valve_name = "Wing Valve"
-target_state = true
 wheel_path = NodePath("ValveWheel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -302,8 +330,8 @@ text = "2"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.275, 2.6, -0.4763)
 script = ExtResource("8_valve")
 valve_name = "Choke Valve"
-target_state = true
 wheel_path = NodePath("ValveWheel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -318,6 +346,1307 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
 pixel_size = 0.006
 billboard = 1
 text = "3"
+
+[node name="XmasTreeStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 60, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 0)
+shape = SubResource("BoxShape3D_wellhead")
+
+[node name="BaseFlange" type="MeshInstance3D" parent="XmasTreeStructure"]
+transform = Transform3D(0.7, 0, 0, 0, 1, 0, 0, 0, 0.7, 0, 0.15, 0)
+mesh = SubResource("CylinderMesh_wellhead_flange")
+
+[node name="Riser" type="MeshInstance3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 0.6, 0, 0, 0, 1, 0, 1.35, 0)
+mesh = SubResource("CylinderMesh_wellhead_riser")
+
+[node name="Cap" type="MeshInstance3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.6, 0)
+mesh = SubResource("CylinderMesh_wellhead_cap")
+
+[node name="Valve1" type="Node3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.55, 0.6, 0)
+script = ExtResource("8_valve")
+valve_name = "Lower Master Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "1"
+
+[node name="Valve2" type="Node3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.0, 0.55)
+script = ExtResource("8_valve")
+valve_name = "Upper Master Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "2"
+
+[node name="Valve3" type="Node3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.55, 1.4, 0)
+script = ExtResource("8_valve")
+valve_name = "Wing Valve"
+target_state = true
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "3"
+
+[node name="Valve4" type="Node3D" parent="XmasTreeStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.8, -0.55)
+script = ExtResource("8_valve")
+valve_name = "Swab Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "4"
+
+[node name="TreeCapStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 90, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TreeCapStructure"]
+transform = Transform3D(1.5, 0, 0, 0, 2, 0, 0, 0, 1.5, 0, 1.0, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="Base" type="MeshInstance3D" parent="TreeCapStructure"]
+transform = Transform3D(1.2, 0, 0, 0, 0.2, 0, 0, 0, 1.2, 0, 0.1, 0)
+mesh = SubResource("BoxMesh_unit")
+
+[node name="Guard" type="MeshInstance3D" parent="TreeCapStructure"]
+transform = Transform3D(1.5, 0, 0, 0, 1.5, 0, 0, 0, 1.5, 0, 0.5, 0)
+mesh = SubResource("CylinderMesh_wellhead_cap")
+
+[node name="Bolt1" type="Node3D" parent="TreeCapStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.4, 0.6, 0)
+script = ExtResource("8_valve")
+valve_name = "Cap Inspection Point 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TreeCapStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TreeCapStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="TreeCapStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.4, 0.6, 0)
+script = ExtResource("8_valve")
+valve_name = "Cap Inspection Point 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TreeCapStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TreeCapStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="PLEMStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 120, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="PLEMStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.3, 0)
+shape = SubResource("BoxShape3D_structure")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="PLEMStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="PipeStub" type="MeshInstance3D" parent="PLEMStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+mesh = SubResource("CylinderMesh_pipe")
+
+[node name="Valve1" type="Node3D" parent="PLEMStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, 0.9)
+script = ExtResource("8_valve")
+valve_name = "Pipeline Isolation Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="PLEMStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="PLEMStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "1"
+
+[node name="Valve2" type="Node3D" parent="PLEMStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
+script = ExtResource("8_valve")
+valve_name = "Riser Connector Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="PLEMStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="PLEMStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "2"
+
+[node name="Valve3" type="Node3D" parent="PLEMStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, -0.9)
+script = ExtResource("8_valve")
+valve_name = "Crossover Valve"
+target_state = true
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="PLEMStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="PLEMStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "3"
+
+[node name="PLETStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 150, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="PLETStructure"]
+transform = Transform3D(2.5, 0, 0, 0, 1, 0, 0, 0, 2.5, 0, 0.5, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="PLETStructure"]
+transform = Transform3D(0.7, 0, 0, 0, 1, 0, 0, 0, 0.7, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="PipeStub" type="MeshInstance3D" parent="PLETStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+mesh = SubResource("CylinderMesh_pipe")
+
+[node name="Valve1" type="Node3D" parent="PLETStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6, 0.3, 0.6)
+script = ExtResource("8_valve")
+valve_name = "Isolation Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="PLETStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="PLETStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="PLETStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "1"
+
+[node name="Valve2" type="Node3D" parent="PLETStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.6, 0.3, 0.6)
+script = ExtResource("8_valve")
+valve_name = "Test Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="PLETStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="PLETStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="PLETStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "2"
+
+[node name="JacketStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 180, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="JacketStructure"]
+transform = Transform3D(4.5, 0, 0, 0, 5.5, 0, 0, 0, 4.5, 0, 2.75, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="JacketStructure"]
+transform = Transform3D(1.3, 0, 0, 0, 1, 0, 0, 0, 1.3, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="TopPlatform" type="MeshInstance3D" parent="JacketStructure"]
+transform = Transform3D(1.3, 0, 0, 0, 1, 0, 0, 0, 1.3, 0, 5.3, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="PostFrontLeft" type="MeshInstance3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1.3, 0, 0, 0, 1, -1.8, 2.6, -1.8)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostFrontRight" type="MeshInstance3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1.3, 0, 0, 0, 1, 1.8, 2.6, -1.8)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostBackLeft" type="MeshInstance3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1.3, 0, 0, 0, 1, -1.8, 2.6, 1.8)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostBackRight" type="MeshInstance3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1.3, 0, 0, 0, 1, 1.8, 2.6, 1.8)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="Bolt1" type="Node3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 2.6, -1.5)
+script = ExtResource("8_valve")
+valve_name = "Node A1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JacketStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JacketStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 2.6, -1.5)
+script = ExtResource("8_valve")
+valve_name = "Node A2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JacketStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JacketStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="Bolt3" type="Node3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 2.6, 1.5)
+script = ExtResource("8_valve")
+valve_name = "Node B1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JacketStructure/Bolt3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JacketStructure/Bolt3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="Bolt4" type="Node3D" parent="JacketStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 2.6, 1.5)
+script = ExtResource("8_valve")
+valve_name = "Node B2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JacketStructure/Bolt4"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JacketStructure/Bolt4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "4"
+
+[node name="TemplateStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 210, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TemplateStructure"]
+transform = Transform3D(5.5, 0, 0, 0, 1, 0, 0, 0, 5.5, 0, 0.15, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="TemplateStructure"]
+transform = Transform3D(1.5, 0, 0, 0, 0.5, 0, 0, 0, 1.5, 0, 0.075, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="Bolt1" type="Node3D" parent="TemplateStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0.2, 1.5)
+script = ExtResource("8_valve")
+valve_name = "Foundation Point 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TemplateStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TemplateStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="TemplateStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0.2, 1.5)
+script = ExtResource("8_valve")
+valve_name = "Foundation Point 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TemplateStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TemplateStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="Bolt3" type="Node3D" parent="TemplateStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, -1.5)
+script = ExtResource("8_valve")
+valve_name = "Foundation Point 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TemplateStructure/Bolt3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TemplateStructure/Bolt3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="MudmatStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 240, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="MudmatStructure"]
+transform = Transform3D(7, 0, 0, 0, 0.5, 0, 0, 0, 7, 0, 0.1, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="MudmatStructure"]
+transform = Transform3D(2, 0, 0, 0, 0.15, 0, 0, 0, 2, 0, 0.03, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="Bolt1" type="Node3D" parent="MudmatStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0.1, 0)
+script = ExtResource("8_valve")
+valve_name = "Mudmat Point 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="MudmatStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="MudmatStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="MudmatStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0.1, 0)
+script = ExtResource("8_valve")
+valve_name = "Mudmat Point 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="MudmatStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="MudmatStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="JumperStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 270, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="JumperStructure"]
+transform = Transform3D(1.2, 0, 0, 0, 3, 0, 0, 0, 1.2, 0, 1.4, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="FlangeA" type="MeshInstance3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, 0)
+mesh = SubResource("CylinderMesh_flange")
+
+[node name="Pipe" type="MeshInstance3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 2.5, 0, 0, 0, 1, 0, 1.4, 0)
+mesh = SubResource("CylinderMesh_pipe")
+
+[node name="FlangeB" type="MeshInstance3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.725, 0)
+mesh = SubResource("CylinderMesh_flange")
+
+[node name="BoltA1" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0.075, 0)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="BoltA2" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2475, 0.075, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="BoltA3" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, 0.35)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="BoltA4" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2475, 0.075, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 4"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA4"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "4"
+
+[node name="BoltA5" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0.075, 0)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 5"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA5"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "5"
+
+[node name="BoltA6" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2475, 0.075, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 6"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA6"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "6"
+
+[node name="BoltA7" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, -0.35)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 7"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA7"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "7"
+
+[node name="BoltA8" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2475, 0.075, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange A Bolt 8"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltA8"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltA8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "8"
+
+[node name="BoltB1" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 2.725, 0)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "9"
+
+[node name="BoltB2" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2475, 2.725, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "10"
+
+[node name="BoltB3" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.725, 0.35)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "11"
+
+[node name="BoltB4" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2475, 2.725, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 4"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB4"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "12"
+
+[node name="BoltB5" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 2.725, 0)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 5"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB5"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "13"
+
+[node name="BoltB6" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2475, 2.725, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 6"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB6"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "14"
+
+[node name="BoltB7" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.725, -0.35)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 7"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB7"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "15"
+
+[node name="BoltB8" type="Node3D" parent="JumperStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2475, 2.725, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Flange B Bolt 8"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="JumperStructure/BoltB8"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="JumperStructure/BoltB8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "16"
+
+[node name="RiserBaseStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 300, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="RiserBaseStructure"]
+transform = Transform3D(1.2, 0, 0, 0, 2, 0, 0, 0, 1.2, 0, 0.85, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="Flange" type="MeshInstance3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, 0)
+mesh = SubResource("CylinderMesh_flange")
+
+[node name="Pipe" type="MeshInstance3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1.5, 0, 0, 0, 1, 0, 0.9, 0)
+mesh = SubResource("CylinderMesh_pipe")
+
+[node name="Bolt1" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0.075, 0)
+script = ExtResource("8_valve")
+valve_name = "Bolt 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2475, 0.075, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="Bolt3" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, 0.35)
+script = ExtResource("8_valve")
+valve_name = "Bolt 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="Bolt4" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2475, 0.075, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 4"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt4"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "4"
+
+[node name="Bolt5" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0.075, 0)
+script = ExtResource("8_valve")
+valve_name = "Bolt 5"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt5"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "5"
+
+[node name="Bolt6" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2475, 0.075, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 6"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt6"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "6"
+
+[node name="Bolt7" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, -0.35)
+script = ExtResource("8_valve")
+valve_name = "Bolt 7"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt7"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "7"
+
+[node name="Bolt8" type="Node3D" parent="RiserBaseStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2475, 0.075, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 8"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="RiserBaseStructure/Bolt8"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="RiserBaseStructure/Bolt8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "8"
+
+[node name="SDUStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 330, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="SDUStructure"]
+transform = Transform3D(1.7, 0, 0, 0, 1.2, 0, 0, 0, 1.2, 0, 0.6, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="Body" type="MeshInstance3D" parent="SDUStructure"]
+transform = Transform3D(1.5, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0)
+mesh = SubResource("BoxMesh_unit")
+
+[node name="Bolt1" type="Node3D" parent="SDUStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.5, 1.05, 0.3)
+script = ExtResource("8_valve")
+valve_name = "Connector 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="SDUStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="SDUStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="SDUStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.05, 0)
+script = ExtResource("8_valve")
+valve_name = "Connector 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="SDUStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="SDUStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="Bolt3" type="Node3D" parent="SDUStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.5, 1.05, -0.3)
+script = ExtResource("8_valve")
+valve_name = "Connector 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="SDUStructure/Bolt3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="SDUStructure/Bolt3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="UTAStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 360, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="UTAStructure"]
+transform = Transform3D(1.4, 0, 0, 0, 1.5, 0, 0, 0, 1.4, 0, 0.7, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="Body" type="MeshInstance3D" parent="UTAStructure"]
+transform = Transform3D(1.2, 0, 0, 0, 1.3, 0, 0, 0, 1.2, 0, 0.65, 0)
+mesh = SubResource("BoxMesh_unit")
+
+[node name="Bolt1" type="Node3D" parent="UTAStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.45, 1.3, 0.3)
+script = ExtResource("8_valve")
+valve_name = "Connector 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="UTAStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="UTAStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="UTAStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.3, 0)
+script = ExtResource("8_valve")
+valve_name = "Connector 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="UTAStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="UTAStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="Bolt3" type="Node3D" parent="UTAStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.45, 1.3, -0.3)
+script = ExtResource("8_valve")
+valve_name = "Connector 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="UTAStructure/Bolt3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="UTAStructure/Bolt3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="TieInStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 390, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.3, 0)
+shape = SubResource("BoxShape3D_structure")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="Flange" type="MeshInstance3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.375, 0)
+mesh = SubResource("CylinderMesh_flange")
+
+[node name="Pipe" type="MeshInstance3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.95, 0)
+mesh = SubResource("CylinderMesh_pipe")
+
+[node name="Bolt1" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.35, 0.375, 0)
+script = ExtResource("8_valve")
+valve_name = "Bolt 1"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt1"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "1"
+
+[node name="Bolt2" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2475, 0.375, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 2"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt2"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "2"
+
+[node name="Bolt3" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.375, 0.35)
+script = ExtResource("8_valve")
+valve_name = "Bolt 3"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt3"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "3"
+
+[node name="Bolt4" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.7525, 0.375, 0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 4"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt4"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "4"
+
+[node name="Bolt5" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.65, 0.375, 0)
+script = ExtResource("8_valve")
+valve_name = "Bolt 5"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt5"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "5"
+
+[node name="Bolt6" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.7525, 0.375, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 6"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt6"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "6"
+
+[node name="Bolt7" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.375, -0.35)
+script = ExtResource("8_valve")
+valve_name = "Bolt 7"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt7"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "7"
+
+[node name="Bolt8" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2475, 0.375, -0.2475)
+script = ExtResource("8_valve")
+valve_name = "Bolt 8"
+target_state = true
+state_true_label = "INSPECTED"
+state_false_label = "NOT INSPECTED"
+
+[node name="BoltHead" type="MeshInstance3D" parent="TieInStructure/Bolt8"]
+mesh = SubResource("CylinderMesh_bolt")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Bolt8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+pixel_size = 0.004
+billboard = 1
+text = "8"
+
+[node name="Valve1" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
+script = ExtResource("8_valve")
+valve_name = "Isolation Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="TieInStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="TieInStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "9"
+
+[node name="Valve2" type="Node3D" parent="TieInStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, -0.9)
+script = ExtResource("8_valve")
+valve_name = "Bypass Valve"
+target_state = true
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="TieInStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="TieInStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="TieInStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "10"
+
+[node name="SSIVStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 420, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="SSIVStructure"]
+transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1.0, 0)
+shape = SubResource("BoxShape3D_unit")
+
+[node name="Base" type="MeshInstance3D" parent="SSIVStructure"]
+transform = Transform3D(1.5, 0, 0, 0, 0.3, 0, 0, 0, 1.5, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_unit")
+
+[node name="Valve1" type="Node3D" parent="SSIVStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 0)
+script = ExtResource("8_valve")
+valve_name = "SSIV Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SSIVStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.35, 0)
+mesh = SubResource("CylinderMesh_valve_body_large")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SSIVStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, 0)
+mesh = SubResource("CylinderMesh_valve_wheel_large")
+
+[node name="NumberLabel" type="Label3D" parent="SSIVStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.1, 0)
+pixel_size = 0.006
+billboard = 1
+text = "1"
 
 [node name="ROV" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
@@ -368,57 +1697,157 @@ main_view_camera_path = NodePath("../ROV/MainViewCameraPivot/SpringArm3D/MainVie
 onboard_camera_path = NodePath("../ROV/OnboardCameraPivot/OnboardCamera")
 prompt_label_path = NodePath("../HUD/Control/InteractPromptLabel")
 completion_label_path = NodePath("../HUD/Control/TaskCompletionLabel")
-valve_status_label_paths = Array[NodePath]([NodePath("../HUD/Control/Valve1StatusLabel"), NodePath("../HUD/Control/Valve2StatusLabel"), NodePath("../HUD/Control/Valve3StatusLabel"), NodePath("../HUD/Control/Valve4StatusLabel"), NodePath("../HUD/Control/Valve5StatusLabel"), NodePath("../HUD/Control/Valve6StatusLabel")])
+valve_status_label_paths = Array[NodePath]([NodePath("../HUD/Control/Valve1StatusLabel"), NodePath("../HUD/Control/Valve2StatusLabel"), NodePath("../HUD/Control/Valve3StatusLabel"), NodePath("../HUD/Control/Valve4StatusLabel"), NodePath("../HUD/Control/Valve5StatusLabel"), NodePath("../HUD/Control/Valve6StatusLabel"), NodePath("../HUD/Control/Valve7StatusLabel"), NodePath("../HUD/Control/Valve8StatusLabel"), NodePath("../HUD/Control/Valve9StatusLabel"), NodePath("../HUD/Control/Valve10StatusLabel"), NodePath("../HUD/Control/Valve11StatusLabel"), NodePath("../HUD/Control/Valve12StatusLabel"), NodePath("../HUD/Control/Valve13StatusLabel"), NodePath("../HUD/Control/Valve14StatusLabel"), NodePath("../HUD/Control/Valve15StatusLabel"), NodePath("../HUD/Control/Valve16StatusLabel")])
 
 [node name="StructureSelector" type="Node" parent="."]
 script = ExtResource("10_structsel")
 rov_path = NodePath("../ROV")
 task_manager_path = NodePath("../TaskManager")
 task_list_header_label_path = NodePath("../HUD/Control/TaskListHeaderLabel")
-manifold_structure_path = NodePath("../ManifoldStructure")
-manifold_valve_paths = Array[NodePath]([NodePath("../ManifoldStructure/Valve1"), NodePath("../ManifoldStructure/Valve2"), NodePath("../ManifoldStructure/Valve3"), NodePath("../ManifoldStructure/Valve4"), NodePath("../ManifoldStructure/Valve5"), NodePath("../ManifoldStructure/Valve6")])
-manifold_spawn_position = Vector3(0, -5, 0)
-wellhead_structure_path = NodePath("../WellheadStructure")
-wellhead_valve_paths = Array[NodePath]([NodePath("../WellheadStructure/ValveW1"), NodePath("../WellheadStructure/ValveW2"), NodePath("../WellheadStructure/ValveW3")])
-wellhead_spawn_position = Vector3(30, -5, 0)
 menu_panel_path = NodePath("../StructureMenuLayer/MenuPanel")
-manifold_button_path = NodePath("../StructureMenuLayer/MenuPanel/ManifoldButton")
-wellhead_button_path = NodePath("../StructureMenuLayer/MenuPanel/WellheadButton")
+structure_display_names = Array[String](["MANIFOLD", "WELLHEAD", "XMAS TREE", "TREE CAP/GUARD", "PLEM", "PLET", "JACKET/PLATFORM", "TEMPLATE/FOUNDATION", "MUDMAT", "JUMPER", "RISER BASE", "SDU", "UTA", "PIPELINE CROSSING/TIE-IN", "SSIV"])
+structure_root_paths = Array[NodePath]([NodePath("../ManifoldStructure"), NodePath("../WellheadStructure"), NodePath("../XmasTreeStructure"), NodePath("../TreeCapStructure"), NodePath("../PLEMStructure"), NodePath("../PLETStructure"), NodePath("../JacketStructure"), NodePath("../TemplateStructure"), NodePath("../MudmatStructure"), NodePath("../JumperStructure"), NodePath("../RiserBaseStructure"), NodePath("../SDUStructure"), NodePath("../UTAStructure"), NodePath("../TieInStructure"), NodePath("../SSIVStructure")])
+structure_spawn_positions = Array[Vector3]([Vector3(0, -5, 0), Vector3(30, -5, 0), Vector3(60, -5, 0), Vector3(90, -5, 0), Vector3(120, -5, 0), Vector3(150, -5, 0), Vector3(180, -5, 0), Vector3(210, -5, 0), Vector3(240, -5, 0), Vector3(270, -5, 0), Vector3(300, -5, 0), Vector3(330, -5, 0), Vector3(360, -5, 0), Vector3(390, -5, 0), Vector3(420, -5, 0)])
+structure_button_paths = Array[NodePath]([NodePath("../StructureMenuLayer/MenuPanel/ManifoldButton"), NodePath("../StructureMenuLayer/MenuPanel/WellheadButton"), NodePath("../StructureMenuLayer/MenuPanel/XmasTreeButton"), NodePath("../StructureMenuLayer/MenuPanel/TreeCapButton"), NodePath("../StructureMenuLayer/MenuPanel/PLEMButton"), NodePath("../StructureMenuLayer/MenuPanel/PLETButton"), NodePath("../StructureMenuLayer/MenuPanel/JacketButton"), NodePath("../StructureMenuLayer/MenuPanel/TemplateButton"), NodePath("../StructureMenuLayer/MenuPanel/MudmatButton"), NodePath("../StructureMenuLayer/MenuPanel/JumperButton"), NodePath("../StructureMenuLayer/MenuPanel/RiserBaseButton"), NodePath("../StructureMenuLayer/MenuPanel/SDUButton"), NodePath("../StructureMenuLayer/MenuPanel/UTAButton"), NodePath("../StructureMenuLayer/MenuPanel/TieInButton"), NodePath("../StructureMenuLayer/MenuPanel/SSIVButton")])
 
 [node name="StructureMenuLayer" type="CanvasLayer" parent="."]
 layer = 2
 
 [node name="MenuPanel" type="Panel" parent="StructureMenuLayer"]
 visible = false
-offset_left = 426.0
-offset_top = 224.0
-offset_right = 726.0
-offset_bottom = 424.0
+offset_left = 226.0
+offset_top = 64.0
+offset_right = 926.0
+offset_bottom = 484.0
 
 [node name="MenuTitleLabel" type="Label" parent="StructureMenuLayer/MenuPanel"]
 layout_mode = 0
 offset_left = 20.0
-offset_top = 20.0
-offset_right = 280.0
-offset_bottom = 45.0
+offset_top = 15.0
+offset_right = 680.0
+offset_bottom = 40.0
 text = "SELECT STRUCTURE"
 horizontal_alignment = 1
 
 [node name="ManifoldButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
 layout_mode = 0
-offset_left = 50.0
-offset_top = 80.0
-offset_right = 250.0
-offset_bottom = 115.0
+offset_left = 30.0
+offset_top = 60.0
+offset_right = 330.0
+offset_bottom = 92.0
 text = "Manifold"
 
 [node name="WellheadButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
 layout_mode = 0
-offset_left = 50.0
-offset_top = 130.0
-offset_right = 250.0
-offset_bottom = 165.0
+offset_left = 30.0
+offset_top = 98.0
+offset_right = 330.0
+offset_bottom = 130.0
 text = "Wellhead"
+
+[node name="XmasTreeButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 30.0
+offset_top = 136.0
+offset_right = 330.0
+offset_bottom = 168.0
+text = "Xmas Tree"
+
+[node name="TreeCapButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 30.0
+offset_top = 174.0
+offset_right = 330.0
+offset_bottom = 206.0
+text = "Tree Cap / Guard"
+
+[node name="PLEMButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 30.0
+offset_top = 212.0
+offset_right = 330.0
+offset_bottom = 244.0
+text = "PLEM"
+
+[node name="PLETButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 30.0
+offset_top = 250.0
+offset_right = 330.0
+offset_bottom = 282.0
+text = "PLET"
+
+[node name="JacketButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 30.0
+offset_top = 288.0
+offset_right = 330.0
+offset_bottom = 320.0
+text = "Jacket / Platform"
+
+[node name="TemplateButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 30.0
+offset_top = 326.0
+offset_right = 330.0
+offset_bottom = 358.0
+text = "Template / Foundation"
+
+[node name="MudmatButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 60.0
+offset_right = 670.0
+offset_bottom = 92.0
+text = "Mudmat"
+
+[node name="JumperButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 98.0
+offset_right = 670.0
+offset_bottom = 130.0
+text = "Jumper"
+
+[node name="RiserBaseButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 136.0
+offset_right = 670.0
+offset_bottom = 168.0
+text = "Riser Base"
+
+[node name="SDUButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 174.0
+offset_right = 670.0
+offset_bottom = 206.0
+text = "SDU"
+
+[node name="UTAButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 212.0
+offset_right = 670.0
+offset_bottom = 244.0
+text = "UTA"
+
+[node name="TieInButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 250.0
+offset_right = 670.0
+offset_bottom = 282.0
+text = "Pipeline Crossing / Tie-in"
+
+[node name="SSIVButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 370.0
+offset_top = 288.0
+offset_right = 670.0
+offset_bottom = 320.0
+text = "SSIV"
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
@@ -498,53 +1927,139 @@ layout_mode = 1
 offset_left = 860.0
 offset_top = 90.0
 offset_right = 1140.0
-offset_bottom = 112.0
+offset_bottom = 108.0
+theme_override_font_sizes/font_size = 14
 text = "Inlet Valve: CLOSED"
 
 [node name="Valve2StatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 860.0
-offset_top = 116.0
+offset_top = 110.0
 offset_right = 1140.0
-offset_bottom = 138.0
+offset_bottom = 128.0
+theme_override_font_sizes/font_size = 14
 text = "Outlet Valve: CLOSED"
 
 [node name="Valve3StatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 860.0
-offset_top = 142.0
+offset_top = 130.0
 offset_right = 1140.0
-offset_bottom = 164.0
+offset_bottom = 148.0
+theme_override_font_sizes/font_size = 14
 text = "Bypass Valve: CLOSED"
 
 [node name="Valve4StatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 860.0
-offset_top = 168.0
+offset_top = 150.0
 offset_right = 1140.0
-offset_bottom = 190.0
+offset_bottom = 168.0
+theme_override_font_sizes/font_size = 14
 text = "Drain Valve: CLOSED"
 
 [node name="Valve5StatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 860.0
-offset_top = 194.0
+offset_top = 170.0
 offset_right = 1140.0
-offset_bottom = 216.0
+offset_bottom = 188.0
+theme_override_font_sizes/font_size = 14
 text = "Vent Valve: CLOSED"
 
 [node name="Valve6StatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 860.0
-offset_top = 220.0
+offset_top = 190.0
 offset_right = 1140.0
-offset_bottom = 242.0
+offset_bottom = 208.0
+theme_override_font_sizes/font_size = 14
 text = "Isolation Valve: CLOSED"
 
-[node name="TaskCompletionLabel" type="Label" parent="HUD/Control"]
+[node name="Valve7StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 210.0
+offset_right = 1140.0
+offset_bottom = 228.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve8StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 230.0
+offset_right = 1140.0
+offset_bottom = 248.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve9StatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 860.0
 offset_top = 250.0
 offset_right = 1140.0
-offset_bottom = 275.0
+offset_bottom = 268.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve10StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 270.0
+offset_right = 1140.0
+offset_bottom = 288.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve11StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 290.0
+offset_right = 1140.0
+offset_bottom = 308.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve12StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 310.0
+offset_right = 1140.0
+offset_bottom = 328.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve13StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 330.0
+offset_right = 1140.0
+offset_bottom = 348.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve14StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 350.0
+offset_right = 1140.0
+offset_bottom = 368.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve15StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 370.0
+offset_right = 1140.0
+offset_bottom = 388.0
+theme_override_font_sizes/font_size = 14
+
+[node name="Valve16StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 390.0
+offset_right = 1140.0
+offset_bottom = 408.0
+theme_override_font_sizes/font_size = 14
+
+[node name="TaskCompletionLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 418.0
+offset_right = 1140.0
+offset_bottom = 443.0
 text = "TASK: INCOMPLETE"
