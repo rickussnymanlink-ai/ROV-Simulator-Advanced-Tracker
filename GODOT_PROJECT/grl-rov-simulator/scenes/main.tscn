@@ -17,10 +17,10 @@ fog_light_color = Color(0.05, 0.15, 0.2, 1)
 fog_density = 0.08
 
 [sub_resource type="PlaneMesh" id="PlaneMesh_seabed"]
-size = Vector2(200, 200)
+size = Vector2(900, 900)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_seabed"]
-size = Vector3(200, 1, 200)
+size = Vector3(900, 1, 900)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_structure"]
 size = Vector3(3.5, 4.6, 3.5)
@@ -57,11 +57,14 @@ height = 3.5
 [sub_resource type="CylinderMesh" id="CylinderMesh_wellhead_cap"]
 height = 0.4
 
-[sub_resource type="BoxMesh" id="BoxMesh_unit"]
-size = Vector3(1, 1, 1)
-
 [sub_resource type="BoxShape3D" id="BoxShape3D_unit"]
-size = Vector3(1, 1, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_unit"]
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_bolt"]
+top_radius = 0.04
+bottom_radius = 0.04
+height = 0.15
 
 [sub_resource type="CylinderMesh" id="CylinderMesh_pipe"]
 top_radius = 0.2
@@ -71,11 +74,6 @@ height = 1.0
 [sub_resource type="CylinderMesh" id="CylinderMesh_flange"]
 top_radius = 0.45
 bottom_radius = 0.45
-height = 0.15
-
-[sub_resource type="CylinderMesh" id="CylinderMesh_bolt"]
-top_radius = 0.04
-bottom_radius = 0.04
 height = 0.15
 
 [sub_resource type="CylinderMesh" id="CylinderMesh_valve_body_large"]
@@ -371,7 +369,6 @@ mesh = SubResource("CylinderMesh_wellhead_cap")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.55, 0.6, 0)
 script = ExtResource("8_valve")
 valve_name = "Lower Master Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve1"]
@@ -389,10 +386,9 @@ billboard = 1
 text = "1"
 
 [node name="Valve2" type="Node3D" parent="XmasTreeStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.0, 0.55)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0.55)
 script = ExtResource("8_valve")
 valve_name = "Upper Master Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve2"]
@@ -413,8 +409,8 @@ text = "2"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.55, 1.4, 0)
 script = ExtResource("8_valve")
 valve_name = "Wing Valve"
-target_state = true
 wheel_path = NodePath("ValveWheel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -434,7 +430,6 @@ text = "3"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.8, -0.55)
 script = ExtResource("8_valve")
 valve_name = "Swab Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve4"]
@@ -456,7 +451,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 90, -50, -18)
 visible = false
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="TreeCapStructure"]
-transform = Transform3D(1.5, 0, 0, 0, 2, 0, 0, 0, 1.5, 0, 1.0, 0)
+transform = Transform3D(1.5, 0, 0, 0, 2, 0, 0, 0, 1.5, 0, 1, 0)
 shape = SubResource("BoxShape3D_unit")
 
 [node name="Base" type="MeshInstance3D" parent="TreeCapStructure"]
@@ -521,7 +516,6 @@ mesh = SubResource("CylinderMesh_pipe")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
 valve_name = "Pipeline Isolation Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve1"]
@@ -542,7 +536,6 @@ text = "1"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
 valve_name = "Riser Connector Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve2"]
@@ -563,8 +556,8 @@ text = "2"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
 valve_name = "Crossover Valve"
-target_state = true
 wheel_path = NodePath("ValveWheel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -600,7 +593,6 @@ mesh = SubResource("CylinderMesh_pipe")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6, 0.3, 0.6)
 script = ExtResource("8_valve")
 valve_name = "Isolation Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="PLETStructure/Valve1"]
@@ -621,7 +613,6 @@ text = "1"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.6, 0.3, 0.6)
 script = ExtResource("8_valve")
 valve_name = "Test Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="PLETStructure/Valve2"]
@@ -1430,11 +1421,11 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 mesh = SubResource("BoxMesh_structure_plate")
 
 [node name="Flange" type="MeshInstance3D" parent="TieInStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.375, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0.375, 0)
 mesh = SubResource("CylinderMesh_flange")
 
 [node name="Pipe" type="MeshInstance3D" parent="TieInStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.95, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0.95, 0)
 mesh = SubResource("CylinderMesh_pipe")
 
 [node name="Bolt1" type="Node3D" parent="TieInStructure"]
@@ -1472,7 +1463,7 @@ billboard = 1
 text = "2"
 
 [node name="Bolt3" type="Node3D" parent="TieInStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.375, 0.35)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0.375, 0.35)
 script = ExtResource("8_valve")
 valve_name = "Bolt 3"
 target_state = true
@@ -1540,7 +1531,7 @@ billboard = 1
 text = "6"
 
 [node name="Bolt7" type="Node3D" parent="TieInStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.0, 0.375, -0.35)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0.375, -0.35)
 script = ExtResource("8_valve")
 valve_name = "Bolt 7"
 target_state = true
@@ -1577,7 +1568,6 @@ text = "8"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
 valve_name = "Isolation Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="TieInStructure/Valve1"]
@@ -1598,8 +1588,8 @@ text = "9"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
 valve_name = "Bypass Valve"
-target_state = true
 wheel_path = NodePath("ValveWheel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="TieInStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -1620,7 +1610,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 420, -50, -18)
 visible = false
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="SSIVStructure"]
-transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1.0, 0)
+transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1, 0)
 shape = SubResource("BoxShape3D_unit")
 
 [node name="Base" type="MeshInstance3D" parent="SSIVStructure"]
@@ -1631,7 +1621,6 @@ mesh = SubResource("BoxMesh_unit")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 0)
 script = ExtResource("8_valve")
 valve_name = "SSIV Valve"
-target_state = false
 wheel_path = NodePath("ValveWheel")
 
 [node name="ValveBody" type="MeshInstance3D" parent="SSIVStructure/Valve1"]
