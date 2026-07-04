@@ -5,8 +5,10 @@ extends Control
 ## first tuned. Directly drives the ROV's own exported force/torque
 ## properties (rov_controller.gd), not a separate copy of the values.
 ##
-## The three linear-force sliders share a 0.5-10 range; turn is on its
-## own much finer 0.00-0.10 range (see the TurnSlider node) since
+## Lateral and vertical share a 0.5-10 range; forward got a wider
+## 0.5-30 (see the ForwardSlider node) for faster transit speeds, since
+## surge is the axis the pilot actually travels distance on. Turn is on
+## its own much finer 0.00-0.10 range (see the TurnSlider node) since
 ## rotation is far more sensitive to yaw_torque than the linear forces
 ## are to their own values -- small yaw_torque changes produce
 ## noticeably different turn rates. Each slider's label decimal

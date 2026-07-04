@@ -1,6 +1,6 @@
 extends Control
-## Small procedurally-drawn compass: a static rim circle with fixed
-## cardinal heading marks, plus a needle that rotates to match
+## Small procedurally-drawn compass: a static rim circle with a full
+## 360-degree tick/number card, plus a needle that rotates to match
 ## RovState.heading_degrees. No external art -- drawn directly via
 ## _draw(), consistent with this project's simple placeholder-geometry
 ## style everywhere else.
@@ -11,12 +11,13 @@ extends Control
 ## as heading increases, matching how a real compass reads (0=N up,
 ## 90=E right, 180=S down, 270=W left).
 ##
-## The four cardinal marks (000/090/180/270) are fixed reference points
-## on the rim -- a "north-up" card, not a rotating one -- since the
-## needle already carries the rotating information. The reciprocal
-## heading (heading + 180, wrapped) is drawn further out past the 180
-## mark and updates live, matching the real gyro-repeater convention of
-## always showing what's directly astern alongside the current heading.
+## Minor ticks every 10 degrees and numbers every 30 degrees are fixed
+## reference points on the rim -- a "north-up" card, not a rotating one
+## -- since the needle already carries the rotating information. The
+## reciprocal heading (heading + 180, wrapped) is drawn further out
+## past the 180 mark, live-updating and labeled "RECIP" to match the
+## real gyro-repeater convention of showing what's directly astern
+## alongside the current heading.
 
 const RIM_COLOR: Color = Color(1, 1, 1, 0.6)
 const NEEDLE_COLOR: Color = Color(1.0, 0.5, 0.3)
@@ -24,6 +25,10 @@ const CARDINAL_COLOR: Color = Color(1, 1, 1, 0.85)
 const CENTER_DOT_RADIUS: float = 6.0
 const RIM_WIDTH: float = 3.0
 const NEEDLE_WIDTH: float = 4.5
+const TICK_WIDTH: float = 1.5
+const TICK_LENGTH: float = 6.0
+const TICK_STEP_DEGREES: int = 10
+const NUMBER_STEP_DEGREES: int = 30
 const CARDINAL_FONT_SIZE: int = 14
 const CARDINAL_LABEL_MARGIN: float = 10.0
 const RECIPROCAL_LABEL_MARGIN: float = 24.0
@@ -40,18 +45,29 @@ func _draw() -> void:
 
 	draw_arc(center, radius, 0, TAU, 32, RIM_COLOR, RIM_WIDTH)
 
-	_draw_dial_label(font, center, radius + CARDINAL_LABEL_MARGIN, 0.0, "000", CARDINAL_COLOR)
-	_draw_dial_label(font, center, radius + CARDINAL_LABEL_MARGIN, 90.0, "090", CARDINAL_COLOR)
-	_draw_dial_label(font, center, radius + CARDINAL_LABEL_MARGIN, 180.0, "180", CARDINAL_COLOR)
-	_draw_dial_label(font, center, radius + CARDINAL_LABEL_MARGIN, 270.0, "270", CARDINAL_COLOR)
+	for tick_degrees in range(0, 360, TICK_STEP_DEGREES):
+		_draw_tick(center, radius, float(tick_degrees))
+
+	for number_degrees in range(0, 360, NUMBER_STEP_DEGREES):
+		_draw_dial_label(font, center, radius + CARDINAL_LABEL_MARGIN, float(number_degrees), "%03d" % number_degrees, CARDINAL_COLOR)
 
 	var reciprocal_heading: int = int(round(fposmod(RovState.heading_degrees + 180.0, 360.0))) % 360
-	_draw_dial_label(font, center, radius + RECIPROCAL_LABEL_MARGIN, 180.0, "%03d" % reciprocal_heading, NEEDLE_COLOR)
+	_draw_dial_label(font, center, radius + RECIPROCAL_LABEL_MARGIN, 180.0, "RECIP %03d" % reciprocal_heading, NEEDLE_COLOR)
 
 	var heading_rad: float = deg_to_rad(RovState.heading_degrees)
 	var tip: Vector2 = center + Vector2(sin(heading_rad), -cos(heading_rad)) * radius
 	draw_line(center, tip, NEEDLE_COLOR, NEEDLE_WIDTH)
 	draw_circle(center, CENTER_DOT_RADIUS, NEEDLE_COLOR)
+
+
+## Minor tick mark drawn just inside the rim, radiating from the given
+## angle (same clockwise, 0=up convention as the needle).
+func _draw_tick(center: Vector2, radius: float, angle_degrees: float) -> void:
+	var angle_rad: float = deg_to_rad(angle_degrees)
+	var direction: Vector2 = Vector2(sin(angle_rad), -cos(angle_rad))
+	var inner: Vector2 = center + direction * (radius - TICK_LENGTH)
+	var outer: Vector2 = center + direction * radius
+	draw_line(inner, outer, RIM_COLOR, TICK_WIDTH)
 
 
 ## Draws text centered on the point at the given angle (same clockwise,
