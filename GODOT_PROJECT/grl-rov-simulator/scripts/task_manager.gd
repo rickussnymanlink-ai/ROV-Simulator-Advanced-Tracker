@@ -70,7 +70,9 @@ func _process(_delta: float) -> void:
 
 	_prompt_label.visible = _current_target != null
 	if _current_target:
-		_prompt_label.text = "Press T to inspect %s — %s" % [
+		var target_number: int = _valves.find(_current_target) + 1
+		_prompt_label.text = "Press T to inspect #%d %s — %s" % [
+			target_number,
 			_current_target.valve_name,
 			"OPEN" if _current_target.is_open else "CLOSED"
 		]
@@ -94,10 +96,10 @@ func _update_task_list() -> void:
 		var label: Label = _valve_status_labels[i]
 		if valve.is_open:
 			all_closed = false
-			label.text = "%s: OPEN" % valve.valve_name
+			label.text = "%d. %s: OPEN" % [i + 1, valve.valve_name]
 			label.add_theme_color_override("font_color", OPEN_COLOR)
 		else:
-			label.text = "%s: CLOSED" % valve.valve_name
+			label.text = "%d. %s: CLOSED" % [i + 1, valve.valve_name]
 			label.add_theme_color_override("font_color", CLOSED_COLOR)
 
 	_completion_label.text = "TASK: COMPLETE" if all_closed else "TASK: INCOMPLETE"

@@ -111,6 +111,13 @@ mesh = SubResource("CylinderMesh_valve_body")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
+[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+billboard = 1
+font_size = 32
+pixel_size = 0.006
+text = "1"
+
 [node name="Valve2" type="Node3D" parent="SubseaStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
@@ -124,6 +131,13 @@ mesh = SubResource("CylinderMesh_valve_body")
 [node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+billboard = 1
+font_size = 32
+pixel_size = 0.006
+text = "2"
 
 [node name="Valve3" type="Node3D" parent="SubseaStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, -0.9)
@@ -139,6 +153,13 @@ mesh = SubResource("CylinderMesh_valve_body")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
+[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+billboard = 1
+font_size = 32
+pixel_size = 0.006
+text = "3"
+
 [node name="Valve4" type="Node3D" parent="SubseaStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
@@ -152,6 +173,13 @@ mesh = SubResource("CylinderMesh_valve_body")
 [node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+billboard = 1
+font_size = 32
+pixel_size = 0.006
+text = "4"
 
 [node name="Valve5" type="Node3D" parent="SubseaStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.65, 1.5, -1.4)
@@ -167,8 +195,15 @@ mesh = SubResource("CylinderMesh_valve_body")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
+[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+billboard = 1
+font_size = 32
+pixel_size = 0.006
+text = "5"
+
 [node name="Valve6" type="Node3D" parent="SubseaStructure"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.65, 3.0, 1.4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.65, 3, 1.4)
 script = ExtResource("8_valve")
 valve_name = "Isolation Valve"
 wheel_path = NodePath("ValveWheel")
@@ -180,6 +215,13 @@ mesh = SubResource("CylinderMesh_valve_body")
 [node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve6"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+billboard = 1
+font_size = 32
+pixel_size = 0.006
+text = "6"
 
 [node name="ROV" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
