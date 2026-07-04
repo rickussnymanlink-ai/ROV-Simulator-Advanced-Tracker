@@ -165,7 +165,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="ManifoldStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -196,7 +195,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="ManifoldStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -227,7 +225,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="ManifoldStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -258,7 +255,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="ManifoldStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -289,7 +285,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="ManifoldStructure/Valve5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -320,7 +315,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="ManifoldStructure/Valve6"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -371,7 +365,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="WellheadStructure/ValveW1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -394,8 +387,8 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.275, 1.8, 0.4763)
 script = ExtResource("8_valve")
 valve_name = "Wing Valve"
 wheel_path = NodePath("ValveWheel")
-target_state = true
 state_label_path = NodePath("StateLabel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -403,7 +396,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="WellheadStructure/ValveW2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -426,8 +418,8 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.275, 2.6, -0.4763)
 script = ExtResource("8_valve")
 valve_name = "Choke Valve"
 wheel_path = NodePath("ValveWheel")
-target_state = true
 state_label_path = NodePath("StateLabel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -435,7 +427,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="WellheadStructure/ValveW3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -486,7 +477,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="XmasTreeStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -517,7 +507,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="XmasTreeStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -540,8 +529,8 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.55, 1.4, 0)
 script = ExtResource("8_valve")
 valve_name = "Wing Valve"
 wheel_path = NodePath("ValveWheel")
-target_state = true
 state_label_path = NodePath("StateLabel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="XmasTreeStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -549,7 +538,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="XmasTreeStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -580,7 +568,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="XmasTreeStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -679,7 +666,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="PLEMStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -710,7 +696,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="PLEMStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -733,8 +718,8 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
 valve_name = "Crossover Valve"
 wheel_path = NodePath("ValveWheel")
-target_state = true
 state_label_path = NodePath("StateLabel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="PLEMStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -742,7 +727,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="PLEMStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -789,7 +773,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="PLETStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -820,7 +803,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="PLETStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -1833,7 +1815,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="TieInStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -1856,8 +1837,8 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
 valve_name = "Bypass Valve"
 wheel_path = NodePath("ValveWheel")
-target_state = true
 state_label_path = NodePath("StateLabel")
+target_state = true
 
 [node name="ValveBody" type="MeshInstance3D" parent="TieInStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
@@ -1865,7 +1846,6 @@ mesh = SubResource("CylinderMesh_valve_body")
 
 [node name="StateLabel" type="Label3D" parent="TieInStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, 0.1, 0)
-pixel_size = 0.005
 billboard = 1
 text = "C"
 
@@ -2443,7 +2423,7 @@ offset_top = 172.0
 offset_right = 260.0
 offset_bottom = 190.0
 theme_override_font_sizes/font_size = 14
-text = "TURN SPEED: 0.5"
+text = "TURN SPEED: 0.05"
 
 [node name="TurnSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2451,7 +2431,7 @@ offset_left = 10.0
 offset_top = 192.0
 offset_right = 260.0
 offset_bottom = 212.0
-min_value = 0.5
-max_value = 10.0
-step = 0.1
-value = 0.5
+min_value = 0.0
+max_value = 0.1
+step = 0.005
+value = 0.05

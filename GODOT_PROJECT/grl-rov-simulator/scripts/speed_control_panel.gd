@@ -5,10 +5,13 @@ extends Control
 ## first tuned. Directly drives the ROV's own exported force/torque
 ## properties (rov_controller.gd), not a separate copy of the values.
 ##
-## All four sliders share a 0.5-10 range even though yaw_torque and the
-## three linear forces aren't the same units -- the range was chosen so
-## it brackets the tuned defaults we locked in (10.0 for surge/sway/heave,
-## 0.5 for yaw), not because they're dimensionally comparable.
+## The three linear-force sliders share a 0.5-10 range; turn is on its
+## own much finer 0.00-0.10 range (see the TurnSlider node) since
+## rotation is far more sensitive to yaw_torque than the linear forces
+## are to their own values -- small yaw_torque changes produce
+## noticeably different turn rates. Each slider's label decimal
+## precision follows its own range (1 place for the linear three, 2 for
+## turn, since a step of 0.005 needs the extra digit to read cleanly).
 
 @export var rov_path: NodePath
 
@@ -28,20 +31,26 @@ var _rov: Node
 func _ready() -> void:
 	_rov = get_node(rov_path)
 
-	_wire_slider(forward_slider_path, forward_value_label_path, "FORWARD SPEED", "surge_force")
-	_wire_slider(lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force")
-	_wire_slider(vertical_slider_path, vertical_value_label_path, "VERTICAL SPEED", "heave_force")
-	_wire_slider(turn_slider_path, turn_value_label_path, "TURN SPEED", "yaw_torque")
+	_wire_slider(forward_slider_path, forward_value_label_path, "FORWARD SPEED", "surge_force", 1)
+	_wire_slider(lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force", 1)
+	_wire_slider(vertical_slider_path, vertical_value_label_path, "VERTICAL SPEED", "heave_force", 1)
+	_wire_slider(turn_slider_path, turn_value_label_path, "TURN SPEED", "yaw_torque", 2)
 
 
-func _wire_slider(slider_path: NodePath, label_path: NodePath, prefix: String, property_name: String) -> void:
+func _wire_slider(slider_path: NodePath, label_path: NodePath, prefix: String, property_name: String, decimals: int) -> void:
 	var slider: HSlider = get_node(slider_path)
 	var label: Label = get_node(label_path)
+	var format: String = "%s: %." + str(decimals) + "f"
 
+	# Range clamps out-of-bounds values silently; write the (possibly
+	# clamped) result back so the ROV's actual property always matches
+	# what the slider displays, even if its stored default sits outside
+	# this particular slider's configured range.
 	slider.value = _rov.get(property_name)
-	label.text = "%s: %.1f" % [prefix, slider.value]
+	_rov.set(property_name, slider.value)
+	label.text = format % [prefix, slider.value]
 
 	slider.value_changed.connect(func(v: float) -> void:
 		_rov.set(property_name, v)
-		label.text = "%s: %.1f" % [prefix, v]
+		label.text = format % [prefix, v]
 	)

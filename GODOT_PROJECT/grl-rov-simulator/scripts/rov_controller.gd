@@ -8,7 +8,7 @@ extends RigidBody3D
 @export var surge_force: float = 10.0
 @export var sway_force: float = 10.0
 @export var heave_force: float = 10.0
-@export var yaw_torque: float = 0.5
+@export var yaw_torque: float = 0.05
 
 @export var upright_correction_strength: float = 8.0
 @export var seabed_y: float = -50.0
