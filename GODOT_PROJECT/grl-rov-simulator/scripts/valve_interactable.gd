@@ -1,82 +1,48 @@
 extends Node3D
-## First interactable object, proving out the core interaction mechanic
-## before a full task system exists on top of it.
+## Interactable valve. Detection algorithm proven on the first valve:
+## distance + a facing-angle dot-product check (direction measured from
+## the ROV's stable position, not the camera's -- see task_manager.gd
+## for why), no physical raycast/occlusion test.
 ##
-## Detection is proximity + a facing-angle check (dot product between
-## the active camera's forward vector and the direction to the valve),
-## not a physical raycast -- deliberately simple, no occlusion test, so
-## looking "through" other structure geometry within the facing cone
-## still counts. Only Chase and Onboard count as "looking" (checked by
-## comparing get_viewport().get_camera_3d() against explicit
-## references) -- RemoteCamera is a detached external observer, not the
-## ROV's own viewpoint, so it doesn't trigger the prompt.
+## With 6 of these sharing one on-screen prompt and one interact key,
+## each valve no longer drives the prompt/input itself -- that would
+## race across instances writing to the same Label every frame.
+## Instead each valve just answers "can the pilot interact with me right
+## now" when asked, and TaskManager (the single place that owns the
+## shared prompt, the interact key, and the task list UI) picks the
+## closest qualifying valve and calls toggle() on it.
 
-@export var rov_path: NodePath
-@export var main_view_camera_path: NodePath
-@export var onboard_camera_path: NodePath
-@export var prompt_label_path: NodePath
+@export var valve_name: String = "Valve"
 @export var wheel_path: NodePath
 
 @export var interaction_distance: float = 3.5
 @export var facing_dot_threshold: float = 0.8  # ~37 degree half-angle cone
 @export var wheel_open_rotation_degrees: float = 45.0
 
-var _rov: Node3D
-var _main_view_camera: Camera3D
-var _onboard_camera: Camera3D
-var _prompt_label: Label
-var _wheel: Node3D
+signal state_changed(valve: Node3D)
 
-var _is_open: bool = false
-var _prompt_showing: bool = false
+var is_open: bool = false
+
+var _wheel: Node3D
 
 
 func _ready() -> void:
-	_rov = get_node(rov_path)
-	_main_view_camera = get_node(main_view_camera_path)
-	_onboard_camera = get_node(onboard_camera_path)
-	_prompt_label = get_node(prompt_label_path)
 	_wheel = get_node(wheel_path)
-	_prompt_label.visible = false
 
 
-func _process(_delta: float) -> void:
-	var can_interact: bool = _check_can_interact()
-	_prompt_showing = can_interact
-	_prompt_label.visible = can_interact
-	if can_interact:
-		_prompt_label.text = "Press T to inspect valve — %s" % ("OPEN" if _is_open else "CLOSED")
-
-
-func _unhandled_input(event: InputEvent) -> void:
-	if _prompt_showing and event.is_action_pressed("interact"):
-		_toggle_valve()
-
-
-func _check_can_interact() -> bool:
-	if _rov == null:
+func can_interact(rov: Node3D, active_camera: Camera3D) -> bool:
+	if rov == null or active_camera == null:
 		return false
-	if global_position.distance_to(_rov.global_position) > interaction_distance:
+	if global_position.distance_to(rov.global_position) > interaction_distance:
 		return false
 
-	var active_camera: Camera3D = get_viewport().get_camera_3d()
-	if active_camera != _main_view_camera and active_camera != _onboard_camera:
-		return false
-
-	## Direction is measured from the ROV, not the camera. The chase
-	## camera's position swings with the spring arm as the ROV turns, so
-	## when a target is close (comparable to the arm length), using the
-	## camera's own position as the origin can put it on the far side of
-	## the target after a sharp turn -- still geometrically "looking
-	## back" at it even though the ROV itself faces away. Measuring from
-	## the ROV's stable position avoids that, while still using each
-	## camera's own forward vector so Onboard's pan/tilt still matters.
-	var to_valve: Vector3 = (global_position - _rov.global_position).normalized()
+	var to_valve: Vector3 = (global_position - rov.global_position).normalized()
 	var forward: Vector3 = -active_camera.global_transform.basis.z
 	return forward.dot(to_valve) >= facing_dot_threshold
 
 
-func _toggle_valve() -> void:
-	_is_open = not _is_open
+func toggle() -> void:
+	is_open = not is_open
 	if _wheel:
-		_wheel.rotation_degrees.y = wheel_open_rotation_degrees if _is_open else 0.0
+		_wheel.rotation_degrees.y = wheel_open_rotation_degrees if is_open else 0.0
+	state_changed.emit(self)

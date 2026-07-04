@@ -1,4 +1,4 @@
-[gd_scene load_steps=17 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=18 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -6,6 +6,7 @@
 [ext_resource type="Script" path="res://scripts/remote_camera_controller.gd" id="6_remotecam"]
 [ext_resource type="Script" path="res://scripts/onboard_camera_controller.gd" id="7_onboardcam"]
 [ext_resource type="Script" path="res://scripts/valve_interactable.gd" id="8_valve"]
+[ext_resource type="Script" path="res://scripts/task_manager.gd" id="9_taskmgr"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -29,10 +30,6 @@ size = Vector3(3.5, 0.3, 3.5)
 [sub_resource type="BoxMesh" id="BoxMesh_structure_post"]
 size = Vector3(0.3, 4, 0.3)
 
-[sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
-
-[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
-
 [sub_resource type="CylinderMesh" id="CylinderMesh_valve_body"]
 top_radius = 0.08
 bottom_radius = 0.12
@@ -42,6 +39,10 @@ height = 0.35
 top_radius = 0.22
 bottom_radius = 0.22
 height = 0.06
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("4_camtoggle")
@@ -96,21 +97,88 @@ mesh = SubResource("BoxMesh_structure_post")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, 1.4)
 mesh = SubResource("BoxMesh_structure_post")
 
-[node name="Valve" type="Node3D" parent="SubseaStructure"]
+[node name="Valve1" type="Node3D" parent="SubseaStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
-rov_path = NodePath("../../ROV")
-main_view_camera_path = NodePath("../../ROV/MainViewCameraPivot/SpringArm3D/MainViewCamera")
-onboard_camera_path = NodePath("../../ROV/OnboardCameraPivot/OnboardCamera")
-prompt_label_path = NodePath("../../HUD/Control/InteractPromptLabel")
+valve_name = "Inlet Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve"]
-position = Vector3(0, 0.175, 0)
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve"]
-position = Vector3(0, 0.38, 0)
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="Valve2" type="Node3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
+script = ExtResource("8_valve")
+valve_name = "Outlet Valve"
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="Valve3" type="Node3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, -0.9)
+script = ExtResource("8_valve")
+valve_name = "Bypass Valve"
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="Valve4" type="Node3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, -0.9)
+script = ExtResource("8_valve")
+valve_name = "Drain Valve"
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="Valve5" type="Node3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.65, 1.5, -1.4)
+script = ExtResource("8_valve")
+valve_name = "Vent Valve"
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="Valve6" type="Node3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.65, 3.0, 1.4)
+script = ExtResource("8_valve")
+valve_name = "Isolation Valve"
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
 [node name="ROV" type="RigidBody3D" parent="."]
@@ -154,6 +222,16 @@ script = ExtResource("6_remotecam")
 camera_path = NodePath("RemoteCamera")
 
 [node name="RemoteCamera" type="Camera3D" parent="RemoteCameraPivot"]
+
+[node name="TaskManager" type="Node" parent="."]
+script = ExtResource("9_taskmgr")
+rov_path = NodePath("../ROV")
+main_view_camera_path = NodePath("../ROV/MainViewCameraPivot/SpringArm3D/MainViewCamera")
+onboard_camera_path = NodePath("../ROV/OnboardCameraPivot/OnboardCamera")
+prompt_label_path = NodePath("../HUD/Control/InteractPromptLabel")
+completion_label_path = NodePath("../HUD/Control/TaskCompletionLabel")
+valve_paths = Array[NodePath]([NodePath("../SubseaStructure/Valve1"), NodePath("../SubseaStructure/Valve2"), NodePath("../SubseaStructure/Valve3"), NodePath("../SubseaStructure/Valve4"), NodePath("../SubseaStructure/Valve5"), NodePath("../SubseaStructure/Valve6")])
+valve_status_label_paths = Array[NodePath]([NodePath("../HUD/Control/Valve1StatusLabel"), NodePath("../HUD/Control/Valve2StatusLabel"), NodePath("../HUD/Control/Valve3StatusLabel"), NodePath("../HUD/Control/Valve4StatusLabel"), NodePath("../HUD/Control/Valve5StatusLabel"), NodePath("../HUD/Control/Valve6StatusLabel")])
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
@@ -217,5 +295,69 @@ offset_left = 376.0
 offset_top = 580.0
 offset_right = 776.0
 offset_bottom = 610.0
-horizontal_alignment = 1
 text = "Press T to inspect valve — CLOSED"
+horizontal_alignment = 1
+
+[node name="TaskListHeaderLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 60.0
+offset_right = 1140.0
+offset_bottom = 82.0
+text = "TASK LIST"
+
+[node name="Valve1StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 90.0
+offset_right = 1140.0
+offset_bottom = 112.0
+text = "Inlet Valve: CLOSED"
+
+[node name="Valve2StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 116.0
+offset_right = 1140.0
+offset_bottom = 138.0
+text = "Outlet Valve: CLOSED"
+
+[node name="Valve3StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 142.0
+offset_right = 1140.0
+offset_bottom = 164.0
+text = "Bypass Valve: CLOSED"
+
+[node name="Valve4StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 168.0
+offset_right = 1140.0
+offset_bottom = 190.0
+text = "Drain Valve: CLOSED"
+
+[node name="Valve5StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 194.0
+offset_right = 1140.0
+offset_bottom = 216.0
+text = "Vent Valve: CLOSED"
+
+[node name="Valve6StatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 220.0
+offset_right = 1140.0
+offset_bottom = 242.0
+text = "Isolation Valve: CLOSED"
+
+[node name="TaskCompletionLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 860.0
+offset_top = 250.0
+offset_right = 1140.0
+offset_bottom = 275.0
+text = "TASK: INCOMPLETE"
