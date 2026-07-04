@@ -22,8 +22,10 @@ extends Node3D
 
 @export var valve_name: String = "Valve"
 
-## Optional: a wheel/handle mesh to spin 45 degrees when toggled, purely
-## cosmetic. Bolts have no such part, so this can be left unset.
+## Optional: a T-handle mesh to rotate around its vertical axis when
+## toggled, purely cosmetic -- perpendicular-to-flow at rest (CLOSED),
+## rotated to wheel_open_rotation_degrees (parallel to flow) when OPEN.
+## Bolts have no such part, so this can be left unset.
 @export var wheel_path: NodePath
 
 ## true = this item's task target is the "true" state, false = target is
@@ -39,7 +41,8 @@ extends Node3D
 
 @export var interaction_distance: float = 3.5
 @export var facing_dot_threshold: float = 0.8  # ~37 degree half-angle cone
-@export var wheel_open_rotation_degrees: float = 45.0
+@export var wheel_open_rotation_degrees: float = 90.0
+@export var handle_rotation_duration: float = 0.4
 
 signal state_changed(valve: Node3D)
 
@@ -71,7 +74,10 @@ func can_interact(rov: Node3D, active_camera: Camera3D) -> bool:
 func toggle() -> void:
 	is_open = not is_open
 	if _wheel:
-		_wheel.rotation_degrees.y = wheel_open_rotation_degrees if is_open else 0.0
+		var target_degrees: float = wheel_open_rotation_degrees if is_open else 0.0
+		var tween: Tween = create_tween()
+		tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tween.tween_property(_wheel, "rotation_degrees:y", target_degrees, handle_rotation_duration)
 	state_changed.emit(self)
 
 

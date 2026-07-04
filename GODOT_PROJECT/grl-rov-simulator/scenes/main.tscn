@@ -1,4 +1,4 @@
-[gd_scene load_steps=30 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=32 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -36,10 +36,13 @@ top_radius = 0.08
 bottom_radius = 0.12
 height = 0.35
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_valve_wheel"]
-top_radius = 0.22
-bottom_radius = 0.22
-height = 0.06
+[sub_resource type="CylinderMesh" id="CylinderMesh_handle_stem"]
+top_radius = 0.03
+bottom_radius = 0.03
+height = 0.12
+
+[sub_resource type="BoxMesh" id="BoxMesh_handle_bar"]
+size = Vector3(0.32, 0.05, 0.06)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_wellhead"]
 size = Vector3(2.4, 4.3, 2.4)
@@ -65,6 +68,7 @@ height = 0.4
 top_radius = 0.04
 bottom_radius = 0.04
 height = 0.15
+radial_segments = 6
 
 [sub_resource type="CylinderMesh" id="CylinderMesh_pipe"]
 top_radius = 0.2
@@ -81,10 +85,13 @@ top_radius = 0.18
 bottom_radius = 0.26
 height = 0.7
 
-[sub_resource type="CylinderMesh" id="CylinderMesh_valve_wheel_large"]
-top_radius = 0.45
-bottom_radius = 0.45
-height = 0.1
+[sub_resource type="CylinderMesh" id="CylinderMesh_handle_stem_large"]
+top_radius = 0.05
+bottom_radius = 0.05
+height = 0.2
+
+[sub_resource type="BoxMesh" id="BoxMesh_handle_bar_large"]
+size = Vector3(0.6, 0.08, 0.1)
 
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
@@ -153,9 +160,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="ManifoldStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -173,9 +184,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="ManifoldStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -193,9 +208,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="ManifoldStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve3"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -213,9 +232,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="ManifoldStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve4"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -233,9 +256,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="ManifoldStructure/Valve5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve5"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -253,9 +280,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="ManifoldStructure/Valve6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve6"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve6"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -293,9 +324,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="WellheadStructure/ValveW1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="WellheadStructure/ValveW1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="WellheadStructure/ValveW1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -314,9 +349,13 @@ target_state = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="WellheadStructure/ValveW2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="WellheadStructure/ValveW2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="WellheadStructure/ValveW2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -335,9 +374,13 @@ target_state = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="WellheadStructure/ValveW3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="WellheadStructure/ValveW3"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="WellheadStructure/ValveW3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -375,9 +418,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="XmasTreeStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -395,9 +442,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="XmasTreeStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -416,9 +467,13 @@ target_state = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="XmasTreeStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve3"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -436,9 +491,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="XmasTreeStructure/Valve4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="XmasTreeStructure/Valve4"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="XmasTreeStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -522,9 +581,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="PLEMStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="PLEMStructure/Valve1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="PLEMStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -542,9 +605,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="PLEMStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="PLEMStructure/Valve2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="PLEMStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -563,9 +630,13 @@ target_state = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="PLEMStructure/Valve3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="PLEMStructure/Valve3"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="PLEMStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -599,9 +670,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="PLETStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="PLETStructure/Valve1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="PLETStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -619,9 +694,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="PLETStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="PLETStructure/Valve2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="PLETStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -1574,9 +1653,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="TieInStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="TieInStructure/Valve1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="TieInStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -1595,9 +1678,13 @@ target_state = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
+[node name="ValveStem" type="MeshInstance3D" parent="TieInStructure/Valve2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.41, 0)
+mesh = SubResource("CylinderMesh_handle_stem")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="TieInStructure/Valve2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
-mesh = SubResource("CylinderMesh_valve_wheel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.495, 0)
+mesh = SubResource("BoxMesh_handle_bar")
 
 [node name="NumberLabel" type="Label3D" parent="TieInStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
@@ -1627,9 +1714,13 @@ wheel_path = NodePath("ValveWheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.35, 0)
 mesh = SubResource("CylinderMesh_valve_body_large")
 
+[node name="ValveStem" type="MeshInstance3D" parent="SSIVStructure/Valve1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+mesh = SubResource("CylinderMesh_handle_stem_large")
+
 [node name="ValveWheel" type="MeshInstance3D" parent="SSIVStructure/Valve1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, 0)
-mesh = SubResource("CylinderMesh_valve_wheel_large")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.94, 0)
+mesh = SubResource("BoxMesh_handle_bar_large")
 
 [node name="NumberLabel" type="Label3D" parent="SSIVStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.1, 0)
