@@ -2,6 +2,7 @@
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
+[ext_resource type="Script" path="res://scripts/camera_view_toggle.gd" id="4_camtoggle"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -21,6 +22,9 @@ size = Vector3(200, 1, 200)
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
 
 [node name="Main" type="Node3D"]
+script = ExtResource("4_camtoggle")
+main_view_camera_path = NodePath("ROV/MainViewCameraPivot/SpringArm3D/MainViewCamera")
+observer_camera_path = NodePath("ObserverCamera")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_underwater")
@@ -49,19 +53,23 @@ mesh = SubResource("CapsuleMesh_rov")
 shape = SubResource("CapsuleShape3D_rov")
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
-position = Vector3(0, 1.5, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 0)
 
 [node name="SpringArm3D" type="SpringArm3D" parent="ROV/MainViewCameraPivot"]
 spring_length = 9.0
 
 [node name="MainViewCamera" type="Camera3D" parent="ROV/MainViewCameraPivot/SpringArm3D"]
-rotation_degrees = Vector3(-10, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 0.984808, 0.173648, 0, -0.173648, 0.984808, 0, 0, 0)
 current = true
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 0, 0)
 light_energy = 0.4
 shadow_enabled = true
+
+[node name="ObserverCamera" type="Camera3D" parent="."]
+position = Vector3(0, -2, 18)
+rotation_degrees = Vector3(-9.46, 0, 0)
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
