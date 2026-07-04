@@ -4,8 +4,9 @@ extends Node
 ## load_valves() whenever the pilot switches structures. Each frame,
 ## asks every currently-loaded valve whether the pilot qualifies to
 ## interact with it (proximity + facing, see valve_interactable.gd),
-## shows the shared on-screen prompt for the single closest qualifying
-## valve, and routes the interact key to that one valve only.
+## shows the shared on-screen prompt (prefixed with live distance in
+## meters) for the single closest qualifying valve, and routes the
+## interact key to that one valve only.
 ##
 ## Also drives the task list UI and the completion indicator.
 ## "Complete" means every loaded valve's is_open matches its own
@@ -77,19 +78,20 @@ func _process(_delta: float) -> void:
 	)
 
 	_current_target = null
+	var target_distance: float = INF
 	if camera_allowed:
-		var best_distance: float = INF
 		for valve in _valves:
 			if valve.can_interact(_rov, active_camera):
 				var distance: float = valve.global_position.distance_to(_rov.global_position)
-				if distance < best_distance:
-					best_distance = distance
+				if distance < target_distance:
+					target_distance = distance
 					_current_target = valve
 
 	_prompt_label.visible = _current_target != null
 	if _current_target:
 		var target_number: int = _valves.find(_current_target) + 1
-		_prompt_label.text = "Press T to inspect #%d %s — %s" % [
+		_prompt_label.text = "%.1fm — Press T to inspect #%d %s — %s" % [
+			target_distance,
 			target_number,
 			_current_target.valve_name,
 			_current_target.state_label()
