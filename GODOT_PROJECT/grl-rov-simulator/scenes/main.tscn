@@ -83,9 +83,9 @@ mesh = SubResource("BoxMesh_structure_post")
 [node name="ROV" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
 gravity_scale = 0.0
+continuous_cd = true
 linear_damp = 2.5
 angular_damp = 10.0
-continuous_cd = true
 script = ExtResource("1_rovctl")
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="ROV"]
@@ -110,7 +110,8 @@ light_energy = 0.4
 shadow_enabled = true
 
 [node name="ObserverCamera" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 0.986401, 0.164359, 0, -0.164359, 0.986401, 0, -2, 18)
+position = Vector3(14, -46, -18)
+rotation_degrees = Vector3(-6.923452, 90, 0)
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
