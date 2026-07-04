@@ -28,6 +28,12 @@ extends Node3D
 ## Bolts have no such part, so this can be left unset.
 @export var wheel_path: NodePath
 
+## Optional: a Label3D showing the first letter of the current state
+## label ("O"/"C" for valves) directly on the model. Left unset for
+## bolts -- this is a valve-specific readability aid, not part of the
+## generic interactable mechanic.
+@export var state_label_path: NodePath
+
 ## true = this item's task target is the "true" state, false = target is
 ## the "false" state. Different structures can mix targets (see
 ## task_manager.gd, which treats an item as "satisfied" when
@@ -49,11 +55,15 @@ signal state_changed(valve: Node3D)
 var is_open: bool = false
 
 var _wheel: Node3D
+var _state_label: Label3D
 
 
 func _ready() -> void:
 	if wheel_path != NodePath():
 		_wheel = get_node(wheel_path)
+	if state_label_path != NodePath():
+		_state_label = get_node(state_label_path)
+		_state_label.text = state_false_label.left(1)
 
 
 func state_label() -> String:
@@ -78,6 +88,8 @@ func toggle() -> void:
 		var tween: Tween = create_tween()
 		tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		tween.tween_property(_wheel, "rotation_degrees:y", target_degrees, handle_rotation_duration)
+	if _state_label:
+		_state_label.text = (state_true_label if is_open else state_false_label).left(1)
 	state_changed.emit(self)
 
 
@@ -91,3 +103,5 @@ func reset() -> void:
 	is_open = false
 	if _wheel:
 		_wheel.rotation_degrees.y = 0.0
+	if _state_label:
+		_state_label.text = state_false_label.left(1)

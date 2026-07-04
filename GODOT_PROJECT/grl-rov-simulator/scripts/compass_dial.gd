@@ -12,9 +12,9 @@ extends Control
 
 const RIM_COLOR: Color = Color(1, 1, 1, 0.6)
 const NEEDLE_COLOR: Color = Color(1.0, 0.5, 0.3)
-const CENTER_DOT_RADIUS: float = 2.0
-const RIM_WIDTH: float = 1.5
-const NEEDLE_WIDTH: float = 2.5
+const CENTER_DOT_RADIUS: float = 6.0
+const RIM_WIDTH: float = 3.0
+const NEEDLE_WIDTH: float = 4.5
 
 
 func _process(_delta: float) -> void:
