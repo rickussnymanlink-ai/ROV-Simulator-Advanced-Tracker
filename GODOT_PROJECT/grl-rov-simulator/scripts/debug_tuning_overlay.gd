@@ -66,7 +66,7 @@ func _process(_delta: float) -> void:
 
 func _on_yaw_changed(value: float) -> void:
 	_rov.yaw_torque = value
-	_yaw_value_label.text = "YAW TORQUE: %d" % value
+	_yaw_value_label.text = "YAW TORQUE: %.1f" % value
 
 
 func _on_surge_changed(value: float) -> void:
@@ -85,7 +85,7 @@ func _on_heave_changed(value: float) -> void:
 
 
 func _update_all_value_labels() -> void:
-	_yaw_value_label.text = "YAW TORQUE: %d" % _yaw_slider.value
+	_yaw_value_label.text = "YAW TORQUE: %.1f" % _yaw_slider.value
 	_surge_value_label.text = "SURGE: %d" % _surge_slider.value
 	_sway_value_label.text = "SWAY: %d" % _sway_slider.value
 	_heave_value_label.text = "HEAVE: %d" % _heave_slider.value

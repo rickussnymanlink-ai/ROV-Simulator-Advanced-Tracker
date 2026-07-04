@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=13 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -22,6 +22,15 @@ size = Vector3(200, 1, 200)
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
 
+[sub_resource type="BoxMesh" id="BoxMesh_structure_plate"]
+size = Vector3(3.5, 0.3, 3.5)
+
+[sub_resource type="BoxMesh" id="BoxMesh_structure_post"]
+size = Vector3(0.3, 4, 0.3)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_structure"]
+size = Vector3(3.5, 4.6, 3.5)
+
 [node name="Main" type="Node3D"]
 script = ExtResource("4_camtoggle")
 main_view_camera_path = NodePath("ROV/MainViewCameraPivot/SpringArm3D/MainViewCamera")
@@ -40,11 +49,42 @@ mesh = SubResource("PlaneMesh_seabed")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("BoxShape3D_seabed")
 
+[node name="SubseaStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -50, -18)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.3, 0)
+shape = SubResource("BoxShape3D_structure")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="TopFrame" type="MeshInstance3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.45, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="PostFrontLeft" type="MeshInstance3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4, 2.3, -1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostFrontRight" type="MeshInstance3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, -1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostBackLeft" type="MeshInstance3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4, 2.3, 1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostBackRight" type="MeshInstance3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, 1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
 [node name="ROV" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
 gravity_scale = 0.0
 linear_damp = 2.5
-angular_damp = 6.0
+angular_damp = 10.0
 script = ExtResource("1_rovctl")
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="ROV"]
@@ -54,13 +94,13 @@ mesh = SubResource("CapsuleMesh_rov")
 shape = SubResource("CapsuleShape3D_rov")
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
-position = Vector3(0, 1.2, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
 
 [node name="SpringArm3D" type="SpringArm3D" parent="ROV/MainViewCameraPivot"]
 spring_length = 4.5
 
 [node name="MainViewCamera" type="Camera3D" parent="ROV/MainViewCameraPivot/SpringArm3D"]
-rotation_degrees = Vector3(-18, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 0.951057, 0.309017, 0, -0.309017, 0.951057, 0, 0, 0)
 current = true
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
@@ -152,9 +192,9 @@ offset_left = 820.0
 offset_top = 55.0
 offset_right = 970.0
 offset_bottom = 75.0
-min_value = 5.0
+min_value = 0.5
 max_value = 150.0
-step = 1.0
+step = 0.5
 value = 50.0
 
 [node name="YawValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
@@ -173,7 +213,6 @@ offset_right = 970.0
 offset_bottom = 105.0
 min_value = 100.0
 max_value = 800.0
-step = 1.0
 value = 400.0
 
 [node name="SurgeValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
@@ -192,7 +231,6 @@ offset_right = 970.0
 offset_bottom = 135.0
 min_value = 100.0
 max_value = 600.0
-step = 1.0
 value = 300.0
 
 [node name="SwayValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
@@ -211,7 +249,6 @@ offset_right = 970.0
 offset_bottom = 165.0
 min_value = 100.0
 max_value = 600.0
-step = 1.0
 value = 300.0
 
 [node name="HeaveValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
