@@ -49,6 +49,17 @@ mesh = SubResource("CapsuleMesh_rov")
 [node name="CollisionShape3D" type="CollisionShape3D" parent="ROV"]
 shape = SubResource("CapsuleShape3D_rov")
 
+[node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
+position = Vector3(0, 1, 0)
+
+[node name="SpringArm3D" type="SpringArm3D" parent="ROV/MainViewCameraPivot"]
+rotation_degrees = Vector3(0, 180, 0)
+spring_length = 6.0
+
+[node name="MainViewCamera" type="Camera3D" parent="ROV/MainViewCameraPivot/SpringArm3D"]
+rotation_degrees = Vector3(-10, 180, 0)
+current = true
+
 [node name="CameraFeedManager" type="Node" parent="ROV"]
 script = ExtResource("2_camfeed")
 main_viewport_path = NodePath("MainViewport")
