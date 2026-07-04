@@ -9,12 +9,14 @@ const MODE_REMOTE: int = 2
 
 @export var main_view_camera_path: NodePath
 @export var onboard_camera_path: NodePath
+@export var onboard_camera_controller_path: NodePath
 @export var remote_camera_path: NodePath
 @export var remote_camera_controller_path: NodePath
 @export var camera_mode_label_path: NodePath
 
 var main_view_camera: Camera3D
 var onboard_camera: Camera3D
+var onboard_camera_controller: Node
 var remote_camera: Camera3D
 var remote_camera_controller: Node
 var camera_mode_label: Label
@@ -25,6 +27,7 @@ var _mode: int = MODE_CHASE
 func _ready() -> void:
 	main_view_camera = get_node(main_view_camera_path)
 	onboard_camera = get_node(onboard_camera_path)
+	onboard_camera_controller = get_node(onboard_camera_controller_path)
 	remote_camera = get_node(remote_camera_path)
 	remote_camera_controller = get_node(remote_camera_controller_path)
 	camera_mode_label = get_node(camera_mode_label_path)
@@ -48,4 +51,5 @@ func _apply_mode() -> void:
 		MODE_REMOTE:
 			remote_camera.make_current()
 			camera_mode_label.text = "CAMERA: REMOTE"
+	onboard_camera_controller.set_active(_mode == MODE_ONBOARD)
 	remote_camera_controller.set_active(_mode == MODE_REMOTE)
