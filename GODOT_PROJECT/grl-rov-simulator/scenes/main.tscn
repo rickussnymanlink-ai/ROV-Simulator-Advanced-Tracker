@@ -1,8 +1,9 @@
-[gd_scene load_steps=12 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=13 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
 [ext_resource type="Script" path="res://scripts/camera_view_toggle.gd" id="4_camtoggle"]
+[ext_resource type="Script" path="res://scripts/remote_camera_controller.gd" id="6_remotecam"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -33,7 +34,10 @@ size = Vector3(0.3, 4, 0.3)
 [node name="Main" type="Node3D"]
 script = ExtResource("4_camtoggle")
 main_view_camera_path = NodePath("ROV/MainViewCameraPivot/SpringArm3D/MainViewCamera")
-observer_camera_path = NodePath("ObserverCamera")
+onboard_camera_path = NodePath("ROV/OnboardCamera")
+remote_camera_path = NodePath("RemoteCameraPivot/RemoteCamera")
+remote_camera_controller_path = NodePath("RemoteCameraPivot")
+camera_mode_label_path = NodePath("HUD/Control/CameraModeLabel")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_underwater")
@@ -103,13 +107,23 @@ spring_length = 4.5
 transform = Transform3D(1, 0, 0, 0, 0.951057, 0.309017, 0, -0.309017, 0.951057, 0, 0, 0)
 current = true
 
+[node name="OnboardCamera" type="Camera3D" parent="ROV"]
+position = Vector3(0, 0.3, -0.6)
+
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 0, 0)
 light_energy = 0.4
 shadow_enabled = true
 
-[node name="ObserverCamera" type="Camera3D" parent="."]
-transform = Transform3D(-4.37114e-08, -0.120543, 0.992708, 0, 0.992708, 0.120543, -1, 5.26911e-09, -4.33926e-08, 14, -46, -18)
+[node name="RemoteCameraPivot" type="Node3D" parent="."]
+position = Vector3(0, -47.7, -18)
+script = ExtResource("6_remotecam")
+camera_path = NodePath("RemoteCamera")
+distance = 14.5
+yaw_degrees = 90.0
+pitch_degrees = 7.0
+
+[node name="RemoteCamera" type="Camera3D" parent="RemoteCameraPivot"]
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
@@ -120,6 +134,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+mouse_filter = 2
 script = ExtResource("3_hudtelemetry")
 depth_label_path = NodePath("DepthLabel")
 heading_label_path = NodePath("HeadingLabel")
@@ -157,3 +172,11 @@ offset_top = 422.0
 offset_right = 220.0
 offset_bottom = 445.0
 text = "TETHER: 0.0 M"
+
+[node name="CameraModeLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 900.0
+offset_top = 20.0
+offset_right = 1130.0
+offset_bottom = 42.0
+text = "CAMERA: CHASE"

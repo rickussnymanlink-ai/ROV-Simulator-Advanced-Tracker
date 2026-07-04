@@ -1,25 +1,51 @@
 extends Node
-## Switches which Camera3D is "current" between the chase cam mounted on
-## the ROV and a fixed external observer camera, on toggle_camera_view.
+## Cycles through the three camera views on toggle_camera_view (Chase ->
+## Onboard -> Remote -> Chase), updating whichever is Camera3D.current and
+## the on-screen camera mode label to match.
+
+const MODE_CHASE: int = 0
+const MODE_ONBOARD: int = 1
+const MODE_REMOTE: int = 2
 
 @export var main_view_camera_path: NodePath
-@export var observer_camera_path: NodePath
+@export var onboard_camera_path: NodePath
+@export var remote_camera_path: NodePath
+@export var remote_camera_controller_path: NodePath
+@export var camera_mode_label_path: NodePath
 
 var main_view_camera: Camera3D
-var observer_camera: Camera3D
+var onboard_camera: Camera3D
+var remote_camera: Camera3D
+var remote_camera_controller: Node
+var camera_mode_label: Label
 
-var _observer_active: bool = false
+var _mode: int = MODE_CHASE
 
 
 func _ready() -> void:
 	main_view_camera = get_node(main_view_camera_path)
-	observer_camera = get_node(observer_camera_path)
+	onboard_camera = get_node(onboard_camera_path)
+	remote_camera = get_node(remote_camera_path)
+	remote_camera_controller = get_node(remote_camera_controller_path)
+	camera_mode_label = get_node(camera_mode_label_path)
+	_apply_mode()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_camera_view"):
-		_observer_active = not _observer_active
-		if _observer_active:
-			observer_camera.make_current()
-		else:
+		_mode = (_mode + 1) % 3
+		_apply_mode()
+
+
+func _apply_mode() -> void:
+	match _mode:
+		MODE_CHASE:
 			main_view_camera.make_current()
+			camera_mode_label.text = "CAMERA: CHASE"
+		MODE_ONBOARD:
+			onboard_camera.make_current()
+			camera_mode_label.text = "CAMERA: ONBOARD"
+		MODE_REMOTE:
+			remote_camera.make_current()
+			camera_mode_label.text = "CAMERA: REMOTE"
+	remote_camera_controller.set_active(_mode == MODE_REMOTE)
