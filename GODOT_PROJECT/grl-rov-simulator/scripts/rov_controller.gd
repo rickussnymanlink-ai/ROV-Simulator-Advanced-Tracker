@@ -5,10 +5,10 @@ extends RigidBody3D
 ## Key bindings are currently hardcoded via Input Map. Future phase: build
 ## a settings menu allowing the user to rebind these at runtime.
 
-@export var surge_force: float = 400.0
-@export var sway_force: float = 300.0
-@export var heave_force: float = 300.0
-@export var yaw_torque: float = 50.0
+@export var surge_force: float = 10.0
+@export var sway_force: float = 10.0
+@export var heave_force: float = 10.0
+@export var yaw_torque: float = 0.5
 
 @export var upright_correction_strength: float = 8.0
 @export var seabed_y: float = -50.0
