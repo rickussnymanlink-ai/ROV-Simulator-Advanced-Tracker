@@ -1955,6 +1955,7 @@ main_view_camera_path = NodePath("../ROV/MainViewCameraPivot/SpringArm3D/MainVie
 onboard_camera_path = NodePath("../ROV/OnboardCameraPivot/OnboardCamera")
 prompt_label_path = NodePath("../HUD/Control/InteractPromptLabel")
 completion_label_path = NodePath("../HUD/Control/TaskCompletionLabel")
+camera_mode_label_path = NodePath("../HUD/Control/CameraModeLabel")
 valve_status_label_paths = Array[NodePath]([NodePath("../HUD/Control/Valve1StatusLabel"), NodePath("../HUD/Control/Valve2StatusLabel"), NodePath("../HUD/Control/Valve3StatusLabel"), NodePath("../HUD/Control/Valve4StatusLabel"), NodePath("../HUD/Control/Valve5StatusLabel"), NodePath("../HUD/Control/Valve6StatusLabel"), NodePath("../HUD/Control/Valve7StatusLabel"), NodePath("../HUD/Control/Valve8StatusLabel"), NodePath("../HUD/Control/Valve9StatusLabel"), NodePath("../HUD/Control/Valve10StatusLabel"), NodePath("../HUD/Control/Valve11StatusLabel"), NodePath("../HUD/Control/Valve12StatusLabel"), NodePath("../HUD/Control/Valve13StatusLabel"), NodePath("../HUD/Control/Valve14StatusLabel"), NodePath("../HUD/Control/Valve15StatusLabel"), NodePath("../HUD/Control/Valve16StatusLabel")])
 
 [node name="StructureSelector" type="Node" parent="."]
@@ -2167,9 +2168,9 @@ text = "TETHER: 0.0 M"
 [node name="CameraModeLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 290.0
-offset_top = 403.0
+offset_top = 187.0
 offset_right = 560.0
-offset_bottom = 425.0
+offset_bottom = 209.0
 text = "CAMERA: CHASE"
 
 [node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
@@ -2326,9 +2327,9 @@ theme_override_font_sizes/font_size = 14
 [node name="TaskCompletionLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 290.0
-offset_top = 368.0
+offset_top = 160.0
 offset_right = 560.0
-offset_bottom = 393.0
+offset_bottom = 185.0
 text = "TASK: INCOMPLETE"
 
 [node name="SpeedControlPanel" type="Panel" parent="HUD/Control"]

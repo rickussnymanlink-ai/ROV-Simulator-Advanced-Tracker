@@ -16,7 +16,11 @@ extends Node
 ## OPEN/CLOSED (see valve_interactable.gd's state_label()). The status
 ## label pool is fixed-size (sized for the largest structure); entries
 ## beyond the current structure's valve count are hidden rather than
-## removed.
+## removed -- but the completion label (and the camera mode label,
+## repositioned here too since it sits directly below in the same
+## top-left UI stack) are repositioned to sit right after however many
+## slots are actually visible, so the block reads as one continuous
+## list instead of leaving a gap sized for the largest structure.
 ##
 ## Only Chase and Onboard count as "looking" -- RemoteCamera is a
 ## detached external observer, not the ROV's own viewpoint.
@@ -26,18 +30,21 @@ extends Node
 @export var onboard_camera_path: NodePath
 @export var prompt_label_path: NodePath
 @export var completion_label_path: NodePath
+@export var camera_mode_label_path: NodePath
 @export var valve_status_label_paths: Array[NodePath] = []
 
 const OK_COLOR: Color = Color(0.4, 1.0, 0.4)
 const ATTENTION_COLOR: Color = Color(1.0, 0.5, 0.3)
 const COMPLETE_COLOR: Color = Color(0.4, 1.0, 0.4)
 const INCOMPLETE_COLOR: Color = Color(1.0, 1.0, 1.0)
+const BLOCK_GAP: float = 2.0
 
 var _rov: Node3D
 var _main_view_camera: Camera3D
 var _onboard_camera: Camera3D
 var _prompt_label: Label
 var _completion_label: Label
+var _camera_mode_label: Control
 var _valve_status_labels: Array[Label] = []
 var _valves: Array[Node3D] = []
 
@@ -50,6 +57,7 @@ func _ready() -> void:
 	_onboard_camera = get_node(onboard_camera_path)
 	_prompt_label = get_node(prompt_label_path)
 	_completion_label = get_node(completion_label_path)
+	_camera_mode_label = get_node(camera_mode_label_path)
 	for path in valve_status_label_paths:
 		_valve_status_labels.append(get_node(path))
 	_prompt_label.visible = false
@@ -109,6 +117,10 @@ func _on_valve_state_changed(_valve: Node3D) -> void:
 
 func _update_task_list() -> void:
 	var all_satisfied: bool = true
+	var last_bottom: float = 0.0
+	if _valve_status_labels.size() > 0:
+		last_bottom = _valve_status_labels[0].position.y
+
 	for i in range(_valve_status_labels.size()):
 		var label: Label = _valve_status_labels[i]
 		if i >= _valves.size():
@@ -123,8 +135,12 @@ func _update_task_list() -> void:
 
 		label.text = "%d. %s: %s" % [i + 1, valve.valve_name, valve.state_label()]
 		label.add_theme_color_override("font_color", OK_COLOR if satisfied else ATTENTION_COLOR)
+		last_bottom = label.position.y + label.size.y
 
+	_completion_label.position.y = last_bottom + BLOCK_GAP
 	_completion_label.text = "TASK: COMPLETE" if all_satisfied else "TASK: INCOMPLETE"
 	_completion_label.add_theme_color_override(
 		"font_color", COMPLETE_COLOR if all_satisfied else INCOMPLETE_COLOR
 	)
+
+	_camera_mode_label.position.y = _completion_label.position.y + _completion_label.size.y + BLOCK_GAP
