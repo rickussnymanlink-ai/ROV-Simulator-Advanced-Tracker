@@ -39,7 +39,7 @@ shape = SubResource("BoxShape3D_seabed")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
 gravity_scale = 0.0
 linear_damp = 2.5
-angular_damp = 4.0
+angular_damp = 6.0
 script = ExtResource("1_rovctl")
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="ROV"]
@@ -49,14 +49,13 @@ mesh = SubResource("CapsuleMesh_rov")
 shape = SubResource("CapsuleShape3D_rov")
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
-position = Vector3(0, 1, 0)
+position = Vector3(0, 1.5, 0)
 
 [node name="SpringArm3D" type="SpringArm3D" parent="ROV/MainViewCameraPivot"]
-rotation_degrees = Vector3(0, 180, 0)
-spring_length = 6.0
+spring_length = 9.0
 
 [node name="MainViewCamera" type="Camera3D" parent="ROV/MainViewCameraPivot/SpringArm3D"]
-rotation_degrees = Vector3(-10, 180, 0)
+rotation_degrees = Vector3(-10, 0, 0)
 current = true
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
