@@ -1,7 +1,8 @@
-[gd_scene load_steps=7 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=8 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/camera_feed_manager.gd" id="2_camfeed"]
+[ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
 
 [sub_resource type="PlaneMesh" id="PlaneMesh_seabed"]
 size = Vector2(200, 200)
@@ -73,6 +74,43 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+script = ExtResource("3_hudtelemetry")
+depth_label_path = NodePath("DepthLabel")
+heading_label_path = NodePath("HeadingLabel")
+altitude_label_path = NodePath("AltitudeLabel")
+tether_label_path = NodePath("TetherLabel")
+
+[node name="DepthLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 20.0
+offset_top = 350.0
+offset_right = 220.0
+offset_bottom = 373.0
+text = "DEPTH: 0.0 M"
+
+[node name="HeadingLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 20.0
+offset_top = 374.0
+offset_right = 220.0
+offset_bottom = 397.0
+text = "HDG: 000°"
+
+[node name="AltitudeLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 20.0
+offset_top = 398.0
+offset_right = 220.0
+offset_bottom = 421.0
+text = "ALT: 0.0 M"
+
+[node name="TetherLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 20.0
+offset_top = 422.0
+offset_right = 220.0
+offset_bottom = 445.0
+text = "TETHER: 0.0 M"
 
 [node name="MainFeedTextureRect" type="TextureRect" parent="HUD/Control"]
 unique_name_in_owner = true
