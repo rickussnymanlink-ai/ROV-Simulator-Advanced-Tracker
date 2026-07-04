@@ -1,10 +1,11 @@
-[gd_scene load_steps=14 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=17 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
 [ext_resource type="Script" path="res://scripts/camera_view_toggle.gd" id="4_camtoggle"]
 [ext_resource type="Script" path="res://scripts/remote_camera_controller.gd" id="6_remotecam"]
 [ext_resource type="Script" path="res://scripts/onboard_camera_controller.gd" id="7_onboardcam"]
+[ext_resource type="Script" path="res://scripts/valve_interactable.gd" id="8_valve"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -31,6 +32,16 @@ size = Vector3(0.3, 4, 0.3)
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_valve_body"]
+top_radius = 0.08
+bottom_radius = 0.12
+height = 0.35
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_valve_wheel"]
+top_radius = 0.22
+bottom_radius = 0.22
+height = 0.06
 
 [node name="Main" type="Node3D"]
 script = ExtResource("4_camtoggle")
@@ -85,6 +96,23 @@ mesh = SubResource("BoxMesh_structure_post")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, 1.4)
 mesh = SubResource("BoxMesh_structure_post")
 
+[node name="Valve" type="Node3D" parent="SubseaStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, 0.9)
+script = ExtResource("8_valve")
+rov_path = NodePath("../../ROV")
+main_view_camera_path = NodePath("../../ROV/MainViewCameraPivot/SpringArm3D/MainViewCamera")
+onboard_camera_path = NodePath("../../ROV/OnboardCameraPivot/OnboardCamera")
+prompt_label_path = NodePath("../../HUD/Control/InteractPromptLabel")
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve"]
+position = Vector3(0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve"]
+position = Vector3(0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
 [node name="ROV" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
 gravity_scale = 0.0
@@ -110,7 +138,7 @@ transform = Transform3D(1, 0, 0, 0, 0.951057, 0.309017, 0, -0.309017, 0.951057, 
 current = true
 
 [node name="OnboardCameraPivot" type="Node3D" parent="ROV"]
-position = Vector3(0, 0.3, -0.6)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, -0.6)
 script = ExtResource("7_onboardcam")
 
 [node name="OnboardCamera" type="Camera3D" parent="ROV/OnboardCameraPivot"]
@@ -182,3 +210,12 @@ offset_top = 20.0
 offset_right = 1130.0
 offset_bottom = 42.0
 text = "CAMERA: CHASE"
+
+[node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 376.0
+offset_top = 580.0
+offset_right = 776.0
+offset_bottom = 610.0
+horizontal_alignment = 1
+text = "Press T to inspect valve — CLOSED"
