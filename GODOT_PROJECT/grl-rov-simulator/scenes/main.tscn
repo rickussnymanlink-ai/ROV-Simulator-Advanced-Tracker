@@ -4,6 +4,13 @@
 [ext_resource type="Script" path="res://scripts/camera_feed_manager.gd" id="2_camfeed"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
 
+[sub_resource type="Environment" id="Environment_underwater"]
+background_mode = 1
+background_color = Color(0.05, 0.15, 0.2, 1)
+fog_enabled = true
+fog_light_color = Color(0.05, 0.15, 0.2, 1)
+fog_density = 0.08
+
 [sub_resource type="PlaneMesh" id="PlaneMesh_seabed"]
 size = Vector2(200, 200)
 
@@ -13,13 +20,6 @@ size = Vector3(200, 1, 200)
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
-
-[sub_resource type="Environment" id="Environment_underwater"]
-background_mode = 1
-background_color = Color(0.05, 0.15, 0.2, 1)
-fog_enabled = true
-fog_light_color = Color(0.05, 0.15, 0.2, 1)
-fog_density = 0.08
 
 [node name="Main" type="Node3D"]
 
