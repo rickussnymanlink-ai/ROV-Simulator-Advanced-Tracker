@@ -1,11 +1,18 @@
 extends Node
-## Central coordinator for the valve interactables: each frame, asks
-## every valve whether the pilot currently qualifies to interact with
-## it (proximity + facing, see valve_interactable.gd), shows the shared
-## on-screen prompt for the single closest qualifying valve, and routes
-## the interact key to that one valve only. Also drives the task list
-## UI and the "all valves closed" completion indicator, kept in sync via
-## each valve's state_changed signal rather than polled every frame.
+## Central coordinator for the valve interactables of whichever
+## structure is currently active -- structure_selector.gd calls
+## load_valves() whenever the pilot switches structures. Each frame,
+## asks every currently-loaded valve whether the pilot qualifies to
+## interact with it (proximity + facing, see valve_interactable.gd),
+## shows the shared on-screen prompt for the single closest qualifying
+## valve, and routes the interact key to that one valve only.
+##
+## Also drives the task list UI and the completion indicator.
+## "Complete" means every loaded valve's is_open matches its own
+## target_state -- not simply "all closed" -- since different
+## structures can mix OPEN/CLOSED targets. The status label pool is
+## fixed-size (sized for the largest structure); entries beyond the
+## current structure's valve count are hidden rather than removed.
 ##
 ## Only Chase and Onboard count as "looking" -- RemoteCamera is a
 ## detached external observer, not the ROV's own viewpoint.
@@ -15,11 +22,10 @@ extends Node
 @export var onboard_camera_path: NodePath
 @export var prompt_label_path: NodePath
 @export var completion_label_path: NodePath
-@export var valve_paths: Array[NodePath] = []
 @export var valve_status_label_paths: Array[NodePath] = []
 
-const CLOSED_COLOR: Color = Color(0.4, 1.0, 0.4)
-const OPEN_COLOR: Color = Color(1.0, 0.5, 0.3)
+const OK_COLOR: Color = Color(0.4, 1.0, 0.4)
+const ATTENTION_COLOR: Color = Color(1.0, 0.5, 0.3)
 const COMPLETE_COLOR: Color = Color(0.4, 1.0, 0.4)
 const INCOMPLETE_COLOR: Color = Color(1.0, 1.0, 1.0)
 
@@ -28,8 +34,8 @@ var _main_view_camera: Camera3D
 var _onboard_camera: Camera3D
 var _prompt_label: Label
 var _completion_label: Label
-var _valves: Array[Node3D] = []
 var _valve_status_labels: Array[Label] = []
+var _valves: Array[Node3D] = []
 
 var _current_target: Node3D = null
 
@@ -40,15 +46,24 @@ func _ready() -> void:
 	_onboard_camera = get_node(onboard_camera_path)
 	_prompt_label = get_node(prompt_label_path)
 	_completion_label = get_node(completion_label_path)
-
-	for path in valve_paths:
-		var valve: Node3D = get_node(path)
-		_valves.append(valve)
-		valve.state_changed.connect(_on_valve_state_changed)
 	for path in valve_status_label_paths:
 		_valve_status_labels.append(get_node(path))
-
 	_prompt_label.visible = false
+
+
+## Swaps in a new set of valves to track (the active structure's), tidying
+## up signal connections from whatever was loaded before.
+func load_valves(valves: Array[Node3D]) -> void:
+	for valve in _valves:
+		if valve.state_changed.is_connected(_on_valve_state_changed):
+			valve.state_changed.disconnect(_on_valve_state_changed)
+
+	_valves = valves
+	_current_target = null
+
+	for valve in _valves:
+		valve.state_changed.connect(_on_valve_state_changed)
+
 	_update_task_list()
 
 
@@ -88,21 +103,23 @@ func _on_valve_state_changed(_valve: Node3D) -> void:
 
 
 func _update_task_list() -> void:
-	var all_closed: bool = true
-	for i in range(_valves.size()):
-		var valve: Node3D = _valves[i]
-		if i >= _valve_status_labels.size():
-			continue
+	var all_satisfied: bool = true
+	for i in range(_valve_status_labels.size()):
 		var label: Label = _valve_status_labels[i]
-		if valve.is_open:
-			all_closed = false
-			label.text = "%d. %s: OPEN" % [i + 1, valve.valve_name]
-			label.add_theme_color_override("font_color", OPEN_COLOR)
-		else:
-			label.text = "%d. %s: CLOSED" % [i + 1, valve.valve_name]
-			label.add_theme_color_override("font_color", CLOSED_COLOR)
+		if i >= _valves.size():
+			label.visible = false
+			continue
 
-	_completion_label.text = "TASK: COMPLETE" if all_closed else "TASK: INCOMPLETE"
+		label.visible = true
+		var valve: Node3D = _valves[i]
+		var satisfied: bool = valve.is_open == valve.target_state
+		if not satisfied:
+			all_satisfied = false
+
+		label.text = "%d. %s: %s" % [i + 1, valve.valve_name, "OPEN" if valve.is_open else "CLOSED"]
+		label.add_theme_color_override("font_color", OK_COLOR if satisfied else ATTENTION_COLOR)
+
+	_completion_label.text = "TASK: COMPLETE" if all_satisfied else "TASK: INCOMPLETE"
 	_completion_label.add_theme_color_override(
-		"font_color", COMPLETE_COLOR if all_closed else INCOMPLETE_COLOR
+		"font_color", COMPLETE_COLOR if all_satisfied else INCOMPLETE_COLOR
 	)

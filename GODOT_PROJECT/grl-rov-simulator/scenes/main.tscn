@@ -1,4 +1,4 @@
-[gd_scene load_steps=18 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=23 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -7,6 +7,7 @@
 [ext_resource type="Script" path="res://scripts/onboard_camera_controller.gd" id="7_onboardcam"]
 [ext_resource type="Script" path="res://scripts/valve_interactable.gd" id="8_valve"]
 [ext_resource type="Script" path="res://scripts/task_manager.gd" id="9_taskmgr"]
+[ext_resource type="Script" path="res://scripts/structure_selector.gd" id="10_structsel"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -40,6 +41,24 @@ top_radius = 0.22
 bottom_radius = 0.22
 height = 0.06
 
+[sub_resource type="CylinderMesh" id="CylinderMesh_wellhead_flange"]
+top_radius = 1.2
+bottom_radius = 1.2
+height = 0.3
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_wellhead_riser"]
+top_radius = 0.4
+bottom_radius = 0.4
+height = 3.5
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_wellhead_cap"]
+top_radius = 0.5
+bottom_radius = 0.5
+height = 0.4
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_wellhead"]
+size = Vector3(2.4, 4.3, 2.4)
+
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
@@ -66,162 +85,239 @@ mesh = SubResource("PlaneMesh_seabed")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("BoxShape3D_seabed")
 
-[node name="SubseaStructure" type="StaticBody3D" parent="."]
+[node name="ManifoldStructure" type="StaticBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -50, -18)
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="SubseaStructure"]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.3, 0)
 shape = SubResource("BoxShape3D_structure")
 
-[node name="BasePlatform" type="MeshInstance3D" parent="SubseaStructure"]
+[node name="BasePlatform" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 mesh = SubResource("BoxMesh_structure_plate")
 
-[node name="TopFrame" type="MeshInstance3D" parent="SubseaStructure"]
+[node name="TopFrame" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.45, 0)
 mesh = SubResource("BoxMesh_structure_plate")
 
-[node name="PostFrontLeft" type="MeshInstance3D" parent="SubseaStructure"]
+[node name="PostFrontLeft" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4, 2.3, -1.4)
 mesh = SubResource("BoxMesh_structure_post")
 
-[node name="PostFrontRight" type="MeshInstance3D" parent="SubseaStructure"]
+[node name="PostFrontRight" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, -1.4)
 mesh = SubResource("BoxMesh_structure_post")
 
-[node name="PostBackLeft" type="MeshInstance3D" parent="SubseaStructure"]
+[node name="PostBackLeft" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4, 2.3, 1.4)
 mesh = SubResource("BoxMesh_structure_post")
 
-[node name="PostBackRight" type="MeshInstance3D" parent="SubseaStructure"]
+[node name="PostBackRight" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, 1.4)
 mesh = SubResource("BoxMesh_structure_post")
 
-[node name="Valve1" type="Node3D" parent="SubseaStructure"]
+[node name="Valve1" type="Node3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
 valve_name = "Inlet Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve1"]
+[node name="ValveBody" type="MeshInstance3D" parent="ManifoldStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve1"]
+[node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
-[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve1"]
+[node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve1"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
-billboard = 1
-font_size = 32
 pixel_size = 0.006
+billboard = 1
 text = "1"
 
-[node name="Valve2" type="Node3D" parent="SubseaStructure"]
+[node name="Valve2" type="Node3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, 0.9)
 script = ExtResource("8_valve")
 valve_name = "Outlet Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve2"]
+[node name="ValveBody" type="MeshInstance3D" parent="ManifoldStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve2"]
+[node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
-[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve2"]
+[node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
-billboard = 1
-font_size = 32
 pixel_size = 0.006
+billboard = 1
 text = "2"
 
-[node name="Valve3" type="Node3D" parent="SubseaStructure"]
+[node name="Valve3" type="Node3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
 valve_name = "Bypass Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve3"]
+[node name="ValveBody" type="MeshInstance3D" parent="ManifoldStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve3"]
+[node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
-[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve3"]
+[node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve3"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
-billboard = 1
-font_size = 32
 pixel_size = 0.006
+billboard = 1
 text = "3"
 
-[node name="Valve4" type="Node3D" parent="SubseaStructure"]
+[node name="Valve4" type="Node3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.3, -0.9)
 script = ExtResource("8_valve")
 valve_name = "Drain Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve4"]
+[node name="ValveBody" type="MeshInstance3D" parent="ManifoldStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve4"]
+[node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
-[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve4"]
+[node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
-billboard = 1
-font_size = 32
 pixel_size = 0.006
+billboard = 1
 text = "4"
 
-[node name="Valve5" type="Node3D" parent="SubseaStructure"]
+[node name="Valve5" type="Node3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.65, 1.5, -1.4)
 script = ExtResource("8_valve")
 valve_name = "Vent Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve5"]
+[node name="ValveBody" type="MeshInstance3D" parent="ManifoldStructure/Valve5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve5"]
+[node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
-[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve5"]
+[node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
-billboard = 1
-font_size = 32
 pixel_size = 0.006
+billboard = 1
 text = "5"
 
-[node name="Valve6" type="Node3D" parent="SubseaStructure"]
+[node name="Valve6" type="Node3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.65, 3, 1.4)
 script = ExtResource("8_valve")
 valve_name = "Isolation Valve"
 wheel_path = NodePath("ValveWheel")
 
-[node name="ValveBody" type="MeshInstance3D" parent="SubseaStructure/Valve6"]
+[node name="ValveBody" type="MeshInstance3D" parent="ManifoldStructure/Valve6"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
 mesh = SubResource("CylinderMesh_valve_body")
 
-[node name="ValveWheel" type="MeshInstance3D" parent="SubseaStructure/Valve6"]
+[node name="ValveWheel" type="MeshInstance3D" parent="ManifoldStructure/Valve6"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
 mesh = SubResource("CylinderMesh_valve_wheel")
 
-[node name="NumberLabel" type="Label3D" parent="SubseaStructure/Valve6"]
+[node name="NumberLabel" type="Label3D" parent="ManifoldStructure/Valve6"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
-billboard = 1
-font_size = 32
 pixel_size = 0.006
+billboard = 1
 text = "6"
+
+[node name="WellheadStructure" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30, -50, -18)
+visible = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.1, 0)
+shape = SubResource("BoxShape3D_wellhead")
+
+[node name="BaseFlange" type="MeshInstance3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
+mesh = SubResource("CylinderMesh_wellhead_flange")
+
+[node name="Riser" type="MeshInstance3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.05, 0)
+mesh = SubResource("CylinderMesh_wellhead_riser")
+
+[node name="Cap" type="MeshInstance3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+mesh = SubResource("CylinderMesh_wellhead_cap")
+
+[node name="ValveW1" type="Node3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.55, 1.0, 0)
+script = ExtResource("8_valve")
+valve_name = "Master Valve"
+target_state = false
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="WellheadStructure/ValveW1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="WellheadStructure/ValveW1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "1"
+
+[node name="ValveW2" type="Node3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.275, 1.8, 0.4763)
+script = ExtResource("8_valve")
+valve_name = "Wing Valve"
+target_state = true
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="WellheadStructure/ValveW2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="WellheadStructure/ValveW2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "2"
+
+[node name="ValveW3" type="Node3D" parent="WellheadStructure"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.275, 2.6, -0.4763)
+script = ExtResource("8_valve")
+valve_name = "Choke Valve"
+target_state = true
+wheel_path = NodePath("ValveWheel")
+
+[node name="ValveBody" type="MeshInstance3D" parent="WellheadStructure/ValveW3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.175, 0)
+mesh = SubResource("CylinderMesh_valve_body")
+
+[node name="ValveWheel" type="MeshInstance3D" parent="WellheadStructure/ValveW3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+mesh = SubResource("CylinderMesh_valve_wheel")
+
+[node name="NumberLabel" type="Label3D" parent="WellheadStructure/ValveW3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+pixel_size = 0.006
+billboard = 1
+text = "3"
 
 [node name="ROV" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
@@ -272,8 +368,57 @@ main_view_camera_path = NodePath("../ROV/MainViewCameraPivot/SpringArm3D/MainVie
 onboard_camera_path = NodePath("../ROV/OnboardCameraPivot/OnboardCamera")
 prompt_label_path = NodePath("../HUD/Control/InteractPromptLabel")
 completion_label_path = NodePath("../HUD/Control/TaskCompletionLabel")
-valve_paths = Array[NodePath]([NodePath("../SubseaStructure/Valve1"), NodePath("../SubseaStructure/Valve2"), NodePath("../SubseaStructure/Valve3"), NodePath("../SubseaStructure/Valve4"), NodePath("../SubseaStructure/Valve5"), NodePath("../SubseaStructure/Valve6")])
 valve_status_label_paths = Array[NodePath]([NodePath("../HUD/Control/Valve1StatusLabel"), NodePath("../HUD/Control/Valve2StatusLabel"), NodePath("../HUD/Control/Valve3StatusLabel"), NodePath("../HUD/Control/Valve4StatusLabel"), NodePath("../HUD/Control/Valve5StatusLabel"), NodePath("../HUD/Control/Valve6StatusLabel")])
+
+[node name="StructureSelector" type="Node" parent="."]
+script = ExtResource("10_structsel")
+rov_path = NodePath("../ROV")
+task_manager_path = NodePath("../TaskManager")
+task_list_header_label_path = NodePath("../HUD/Control/TaskListHeaderLabel")
+manifold_structure_path = NodePath("../ManifoldStructure")
+manifold_valve_paths = Array[NodePath]([NodePath("../ManifoldStructure/Valve1"), NodePath("../ManifoldStructure/Valve2"), NodePath("../ManifoldStructure/Valve3"), NodePath("../ManifoldStructure/Valve4"), NodePath("../ManifoldStructure/Valve5"), NodePath("../ManifoldStructure/Valve6")])
+manifold_spawn_position = Vector3(0, -5, 0)
+wellhead_structure_path = NodePath("../WellheadStructure")
+wellhead_valve_paths = Array[NodePath]([NodePath("../WellheadStructure/ValveW1"), NodePath("../WellheadStructure/ValveW2"), NodePath("../WellheadStructure/ValveW3")])
+wellhead_spawn_position = Vector3(30, -5, 0)
+menu_panel_path = NodePath("../StructureMenuLayer/MenuPanel")
+manifold_button_path = NodePath("../StructureMenuLayer/MenuPanel/ManifoldButton")
+wellhead_button_path = NodePath("../StructureMenuLayer/MenuPanel/WellheadButton")
+
+[node name="StructureMenuLayer" type="CanvasLayer" parent="."]
+layer = 2
+
+[node name="MenuPanel" type="Panel" parent="StructureMenuLayer"]
+visible = false
+offset_left = 426.0
+offset_top = 224.0
+offset_right = 726.0
+offset_bottom = 424.0
+
+[node name="MenuTitleLabel" type="Label" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 20.0
+offset_top = 20.0
+offset_right = 280.0
+offset_bottom = 45.0
+text = "SELECT STRUCTURE"
+horizontal_alignment = 1
+
+[node name="ManifoldButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 50.0
+offset_top = 80.0
+offset_right = 250.0
+offset_bottom = 115.0
+text = "Manifold"
+
+[node name="WellheadButton" type="Button" parent="StructureMenuLayer/MenuPanel"]
+layout_mode = 0
+offset_left = 50.0
+offset_top = 130.0
+offset_right = 250.0
+offset_bottom = 165.0
+text = "Wellhead"
 
 [node name="HUD" type="CanvasLayer" parent="."]
 

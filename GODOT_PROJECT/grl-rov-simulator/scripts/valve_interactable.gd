@@ -15,6 +15,12 @@ extends Node3D
 @export var valve_name: String = "Valve"
 @export var wheel_path: NodePath
 
+## true = this valve's task target is OPEN, false = target is CLOSED.
+## Different structures can mix targets (see task_manager.gd, which
+## treats a valve as "satisfied" when is_open == target_state, not
+## simply "closed = good").
+@export var target_state: bool = false
+
 @export var interaction_distance: float = 3.5
 @export var facing_dot_threshold: float = 0.8  # ~37 degree half-angle cone
 @export var wheel_open_rotation_degrees: float = 45.0
@@ -46,3 +52,15 @@ func toggle() -> void:
 	if _wheel:
 		_wheel.rotation_degrees.y = wheel_open_rotation_degrees if is_open else 0.0
 	state_changed.emit(self)
+
+
+## Clears runtime state back to the default (closed), silently -- no
+## signal emitted, since this is only called by structure_selector.gd
+## right before handing a fresh valve list to task_manager.gd, which
+## rebuilds the task list UI directly afterward anyway. Ensures
+## switching structures never carries over a previous session's valve
+## states.
+func reset() -> void:
+	is_open = false
+	if _wheel:
+		_wheel.rotation_degrees.y = 0.0
