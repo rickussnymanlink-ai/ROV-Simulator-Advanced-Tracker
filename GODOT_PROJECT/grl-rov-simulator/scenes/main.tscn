@@ -18,9 +18,8 @@ size = Vector2(200, 200)
 [sub_resource type="BoxShape3D" id="BoxShape3D_seabed"]
 size = Vector3(200, 1, 200)
 
-[sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
-
-[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
+[sub_resource type="BoxShape3D" id="BoxShape3D_structure"]
+size = Vector3(3.5, 4.6, 3.5)
 
 [sub_resource type="BoxMesh" id="BoxMesh_structure_plate"]
 size = Vector3(3.5, 0.3, 3.5)
@@ -28,8 +27,9 @@ size = Vector3(3.5, 0.3, 3.5)
 [sub_resource type="BoxMesh" id="BoxMesh_structure_post"]
 size = Vector3(0.3, 4, 0.3)
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_structure"]
-size = Vector3(3.5, 4.6, 3.5)
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("4_camtoggle")
@@ -85,6 +85,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
 gravity_scale = 0.0
 linear_damp = 2.5
 angular_damp = 10.0
+continuous_cd = true
 script = ExtResource("1_rovctl")
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="ROV"]
@@ -211,8 +212,9 @@ offset_left = 820.0
 offset_top = 85.0
 offset_right = 970.0
 offset_bottom = 105.0
-min_value = 100.0
-max_value = 800.0
+min_value = 10.0
+max_value = 400.0
+step = 2.0
 value = 400.0
 
 [node name="SurgeValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
@@ -229,8 +231,9 @@ offset_left = 820.0
 offset_top = 115.0
 offset_right = 970.0
 offset_bottom = 135.0
-min_value = 100.0
-max_value = 600.0
+min_value = 10.0
+max_value = 300.0
+step = 2.0
 value = 300.0
 
 [node name="SwayValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
@@ -247,8 +250,9 @@ offset_left = 820.0
 offset_top = 145.0
 offset_right = 970.0
 offset_bottom = 165.0
-min_value = 100.0
-max_value = 600.0
+min_value = 10.0
+max_value = 300.0
+step = 2.0
 value = 300.0
 
 [node name="HeaveValueLabel" type="Label" parent="HUD/DebugTuningOverlay"]
