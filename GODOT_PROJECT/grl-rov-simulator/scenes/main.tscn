@@ -1,4 +1,4 @@
-[gd_scene load_steps=37 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=38 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -13,6 +13,7 @@
 [ext_resource type="Script" path="res://scripts/rov_lights.gd" id="13_rovlights"]
 [ext_resource type="Script" path="res://scripts/depth_lighting_controller.gd" id="14_depthlight"]
 [ext_resource type="Script" path="res://scripts/seabed_terrain_generator.gd" id="15_terraingen"]
+[ext_resource type="Script" path="res://scripts/diagnostic_camera_insets.gd" id="16_diagcaminsets"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -1989,6 +1990,29 @@ light_energy = 2.2
 omni_range = 18.0
 visible = false
 
+[node name="DiagnosticCameraInsets" type="Node" parent="ROV"]
+script = ExtResource("16_diagcaminsets")
+rear_viewport_path = NodePath("RearViewport")
+tms_viewport_path = NodePath("TmsViewport")
+rear_camera_path = NodePath("RearViewport/RearCamera")
+tms_camera_path = NodePath("TmsViewport/TmsCamera")
+rear_texture_rect_path = NodePath("../../HUD/Control/RearCameraTextureRect")
+tms_texture_rect_path = NodePath("../../HUD/Control/TmsCameraTextureRect")
+rear_label_path = NodePath("../../HUD/Control/RearCameraLabel")
+tms_label_path = NodePath("../../HUD/Control/TmsCameraLabel")
+
+[node name="RearViewport" type="SubViewport" parent="ROV/DiagnosticCameraInsets"]
+size = Vector2i(150, 110)
+
+[node name="RearCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/RearViewport"]
+current = true
+
+[node name="TmsViewport" type="SubViewport" parent="ROV/DiagnosticCameraInsets"]
+size = Vector2i(150, 110)
+
+[node name="TmsCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/TmsViewport"]
+current = true
+
 [node name="LightsController" type="Node" parent="ROV"]
 script = ExtResource("13_rovlights")
 light_paths = Array[NodePath]([NodePath("../Light1"), NodePath("../Light2"), NodePath("../Light3"), NodePath("../Light4"), NodePath("../Light5"), NodePath("../Light6")])
@@ -2526,3 +2550,43 @@ offset_bottom = 212.0
 max_value = 0.1
 step = 0.005
 value = 0.05
+
+[node name="RearCameraLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 820.0
+offset_top = 450.0
+offset_right = 970.0
+offset_bottom = 468.0
+theme_override_font_sizes/font_size = 14
+text = "REAR CAM (LIGHT 6)"
+visible = false
+
+[node name="RearCameraTextureRect" type="TextureRect" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 820.0
+offset_top = 470.0
+offset_right = 970.0
+offset_bottom = 580.0
+visible = false
+expand_mode = 1
+stretch_mode = 6
+
+[node name="TmsCameraLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 975.0
+offset_top = 450.0
+offset_right = 1140.0
+offset_bottom = 468.0
+theme_override_font_sizes/font_size = 14
+text = "TMS/DOCK CAM (LIGHT 5)"
+visible = false
+
+[node name="TmsCameraTextureRect" type="TextureRect" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 975.0
+offset_top = 470.0
+offset_right = 1140.0
+offset_bottom = 580.0
+visible = false
+expand_mode = 1
+stretch_mode = 6
