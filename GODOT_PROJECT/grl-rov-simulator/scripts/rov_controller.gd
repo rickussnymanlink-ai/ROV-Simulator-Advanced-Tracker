@@ -20,7 +20,7 @@ const DEPTH_CORRECTION_GAIN: float = 40.0
 const HEADING_CORRECTION_GAIN: float = 4.0
 const POSITION_HOLD_GAIN: float = 20.0
 const POSITION_HOLD_MAX_FORCE: float = 25.0
-const POSITION_HOLD_INPUT_DEADZONE: float = 0.05
+const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 
 ## linear_damp and angular_damp are native RigidBody3D properties —
 ## already tunable in the Inspector — set to ~2.5 / ~4.0 on the scene node.
@@ -40,6 +40,10 @@ func _physics_process(delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_position_hold"):
 		RovState.toggle_position_hold(global_position)
+	elif event.is_action_pressed("toggle_depth_hold"):
+		RovState.toggle_auto_depth()
+	elif event.is_action_pressed("toggle_heading_hold"):
+		RovState.toggle_auto_heading()
 
 
 func _apply_manual_and_auto_forces() -> void:
@@ -55,20 +59,30 @@ func _apply_manual_and_auto_forces() -> void:
 	apply_central_force(forward * surge_input * surge_force)
 	apply_central_force(right * sway_input * sway_force)
 
-	if RovState.auto_depth_enabled:
+	## Depth/heading hold follow the same override/re-lock shape as
+	## _apply_position_hold() below: input past the deadzone falls
+	## through to plain manual control and keeps dragging the target to
+	## the current value, so the moment input stops the target is
+	## already correct and holds there instead of snapping back.
+	if RovState.auto_depth_enabled and absf(heave_input) <= AUTO_HOLD_INPUT_DEADZONE:
 		var target_y: float = -RovState.auto_depth_target
 		var y_error: float = target_y - global_position.y
 		var force_y: float = clamp(y_error * DEPTH_CORRECTION_GAIN, -heave_force, heave_force)
 		apply_central_force(Vector3.UP * force_y)
 	else:
 		apply_central_force(up * heave_input * heave_force)
+		if RovState.auto_depth_enabled:
+			RovState.auto_depth_target = -global_position.y
 
-	if RovState.auto_heading_enabled:
-		var heading_error: float = wrapf(RovState.auto_heading_target - RovState.heading_degrees, -180.0, 180.0)
+	var current_heading: float = fposmod(rad_to_deg(atan2(forward.x, -forward.z)), 360.0)
+	if RovState.auto_heading_enabled and absf(yaw_input) <= AUTO_HOLD_INPUT_DEADZONE:
+		var heading_error: float = wrapf(RovState.auto_heading_target - current_heading, -180.0, 180.0)
 		var torque_amount: float = clamp(heading_error * HEADING_CORRECTION_GAIN, -yaw_torque, yaw_torque)
 		apply_torque(Vector3.UP * torque_amount)
 	else:
 		apply_torque(Vector3.UP * yaw_input * yaw_torque)
+		if RovState.auto_heading_enabled:
+			RovState.auto_heading_target = current_heading
 
 	_apply_position_hold(surge_input, sway_input, heave_input)
 
@@ -86,9 +100,9 @@ func _apply_position_hold(surge_input: float, sway_input: float, heave_input: fl
 		return
 
 	var has_manual_input: bool = (
-		absf(surge_input) > POSITION_HOLD_INPUT_DEADZONE
-		or absf(sway_input) > POSITION_HOLD_INPUT_DEADZONE
-		or absf(heave_input) > POSITION_HOLD_INPUT_DEADZONE
+		absf(surge_input) > AUTO_HOLD_INPUT_DEADZONE
+		or absf(sway_input) > AUTO_HOLD_INPUT_DEADZONE
+		or absf(heave_input) > AUTO_HOLD_INPUT_DEADZONE
 	)
 
 	if has_manual_input:

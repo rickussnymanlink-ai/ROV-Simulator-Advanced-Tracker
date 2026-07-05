@@ -2238,6 +2238,8 @@ tether_label_path = NodePath("TetherLabel")
 pitch_label_path = NodePath("PitchLabel")
 roll_label_path = NodePath("RollLabel")
 position_hold_label_path = NodePath("PositionHoldLabel")
+depth_hold_label_path = NodePath("DepthHoldLabel")
+heading_hold_label_path = NodePath("HeadingHoldLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2285,15 +2287,36 @@ text = "TETHER: 0.0 M"
 
 [node name="PositionHoldLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 190.0
-offset_top = -167.0
-offset_right = 390.0
-offset_bottom = -144.0
-grow_vertical = 0
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -364.0
+offset_top = 220.0
+offset_right = -174.0
+offset_bottom = 243.0
 text = "POSITION HOLD: OFF"
+
+[node name="DepthHoldLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -364.0
+offset_top = 247.0
+offset_right = -174.0
+offset_bottom = 270.0
+text = "DEPTH HOLD: OFF"
+
+[node name="HeadingHoldLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -364.0
+offset_top = 274.0
+offset_right = -174.0
+offset_bottom = 297.0
+text = "HEADING HOLD: OFF"
 
 [node name="PitchLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
