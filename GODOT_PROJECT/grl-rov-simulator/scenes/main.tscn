@@ -2256,11 +2256,13 @@ text = "HDG: 000°"
 
 [node name="CompassDial" type="Control" parent="HUD/Control"]
 layout_mode = 1
-anchors_preset = 0
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = 460.0
+offset_top = -188.0
 offset_right = 170.0
-offset_bottom = 610.0
+offset_bottom = -38.0
 script = ExtResource("11_compass")
 
 [node name="AltitudeLabel" type="Label" parent="HUD/Control"]
@@ -2281,18 +2283,24 @@ text = "TETHER: 0.0 M"
 
 [node name="PitchLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
 offset_left = 190.0
-offset_top = 505.0
+offset_top = -143.0
 offset_right = 390.0
-offset_bottom = 528.0
+offset_bottom = -120.0
 text = "PITCH: +0.0°"
 
 [node name="RollLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
 offset_left = 190.0
-offset_top = 529.0
+offset_top = -119.0
 offset_right = 390.0
-offset_bottom = 552.0
+offset_bottom = -96.0
 text = "ROLL: +0.0°"
 
 [node name="CameraModeLabel" type="Label" parent="HUD/Control"]
@@ -2305,10 +2313,15 @@ text = "CAMERA: CHASE"
 
 [node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 376.0
-offset_top = 580.0
-offset_right = 776.0
-offset_bottom = 610.0
+anchors_preset = 8
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = -200.0
+offset_top = -68.0
+offset_right = 200.0
+offset_bottom = -38.0
 text = "Press T to inspect valve — CLOSED"
 horizontal_alignment = 1
 
@@ -2568,36 +2581,48 @@ value = 0.05
 
 [node name="RearCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 990.0
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -162.0
 offset_top = 220.0
-offset_right = 1140.0
+offset_right = -12.0
 offset_bottom = 238.0
 theme_override_font_sizes/font_size = 14
 text = "REAR CAM (LIGHT 6)"
 
 [node name="RearCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 990.0
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -162.0
 offset_top = 240.0
-offset_right = 1140.0
+offset_right = -12.0
 offset_bottom = 350.0
 expand_mode = 1
 stretch_mode = 6
 
 [node name="TmsCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 990.0
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -162.0
 offset_top = 360.0
-offset_right = 1140.0
+offset_right = -12.0
 offset_bottom = 378.0
 theme_override_font_sizes/font_size = 12
 text = "TMS/DOCK (LIGHT 5)"
 
 [node name="TmsCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 990.0
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -162.0
 offset_top = 380.0
-offset_right = 1140.0
+offset_right = -12.0
 offset_bottom = 490.0
 expand_mode = 1
 stretch_mode = 6
