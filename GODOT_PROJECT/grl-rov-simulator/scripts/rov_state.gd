@@ -14,10 +14,12 @@ var auto_heading_enabled: bool = false
 var auto_altitude_enabled: bool = false
 var station_keeping_enabled: bool = false
 var position_keeping_enabled: bool = false
+var position_hold_enabled: bool = false
 
 var auto_depth_target: float = 0.0
 var auto_heading_target: float = 0.0
 var auto_altitude_target: float = 0.0
+var position_hold_target: Vector3 = Vector3.ZERO
 
 var tms_latched: bool = true
 var tms_door_open: bool = false
@@ -71,3 +73,13 @@ func toggle_station_keeping() -> void:
 
 func toggle_position_keeping() -> void:
 	position_keeping_enabled = not position_keeping_enabled
+
+
+## current_position is passed in rather than read from local state since
+## RovState only tracks depth/heading/altitude scalars, not the ROV's
+## full 3D position -- rov_controller.gd is the one node that actually
+## has it.
+func toggle_position_hold(current_position: Vector3) -> void:
+	position_hold_enabled = not position_hold_enabled
+	if position_hold_enabled:
+		position_hold_target = current_position

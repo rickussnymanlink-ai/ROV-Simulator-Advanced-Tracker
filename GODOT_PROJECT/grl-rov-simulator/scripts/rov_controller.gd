@@ -18,6 +18,9 @@ extends RigidBody3D
 
 const DEPTH_CORRECTION_GAIN: float = 40.0
 const HEADING_CORRECTION_GAIN: float = 4.0
+const POSITION_HOLD_GAIN: float = 20.0
+const POSITION_HOLD_MAX_FORCE: float = 25.0
+const POSITION_HOLD_INPUT_DEADZONE: float = 0.05
 
 ## linear_damp and angular_damp are native RigidBody3D properties —
 ## already tunable in the Inspector — set to ~2.5 / ~4.0 on the scene node.
@@ -32,6 +35,11 @@ func _physics_process(delta: float) -> void:
 	_apply_water_current()
 	_apply_upright_correction()
 	_update_rov_state()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("toggle_position_hold"):
+		RovState.toggle_position_hold(global_position)
 
 
 func _apply_manual_and_auto_forces() -> void:
@@ -61,6 +69,37 @@ func _apply_manual_and_auto_forces() -> void:
 		apply_torque(Vector3.UP * torque_amount)
 	else:
 		apply_torque(Vector3.UP * yaw_input * yaw_torque)
+
+	_apply_position_hold(surge_input, sway_input, heave_input)
+
+
+## Holds RovState.position_hold_target against drift (current, residual
+## momentum) with a simple clamped proportional force -- same style as
+## the depth-hold branch above. While the pilot is actually giving
+## surge/sway/heave input, the corrective force is suppressed entirely
+## (so the pilot can freely push through the hold) and the target is
+## continuously dragged to the ROV's current position; the moment input
+## stops, the target is already wherever the ROV ended up, so it
+## re-locks there instead of snapping back to the original point.
+func _apply_position_hold(surge_input: float, sway_input: float, heave_input: float) -> void:
+	if not RovState.position_hold_enabled:
+		return
+
+	var has_manual_input: bool = (
+		absf(surge_input) > POSITION_HOLD_INPUT_DEADZONE
+		or absf(sway_input) > POSITION_HOLD_INPUT_DEADZONE
+		or absf(heave_input) > POSITION_HOLD_INPUT_DEADZONE
+	)
+
+	if has_manual_input:
+		RovState.position_hold_target = global_position
+		return
+
+	var error: Vector3 = RovState.position_hold_target - global_position
+	var force: Vector3 = error * POSITION_HOLD_GAIN
+	if force.length() > POSITION_HOLD_MAX_FORCE:
+		force = force.normalized() * POSITION_HOLD_MAX_FORCE
+	apply_central_force(force)
 
 
 ## Constant horizontal push, same heading convention as

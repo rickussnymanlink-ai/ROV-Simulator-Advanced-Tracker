@@ -2237,6 +2237,7 @@ altitude_label_path = NodePath("AltitudeLabel")
 tether_label_path = NodePath("TetherLabel")
 pitch_label_path = NodePath("PitchLabel")
 roll_label_path = NodePath("RollLabel")
+position_hold_label_path = NodePath("PositionHoldLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2281,6 +2282,18 @@ offset_top = 422.0
 offset_right = 220.0
 offset_bottom = 445.0
 text = "TETHER: 0.0 M"
+
+[node name="PositionHoldLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 190.0
+offset_top = -167.0
+offset_right = 390.0
+offset_bottom = -144.0
+grow_vertical = 0
+text = "POSITION HOLD: OFF"
 
 [node name="PitchLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2605,7 +2618,6 @@ offset_right = 260.0
 offset_bottom = 258.0
 max_value = 5.0
 step = 0.1
-value = 0.0
 
 [node name="CurrentDirectionLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2623,8 +2635,6 @@ offset_top = 284.0
 offset_right = 260.0
 offset_bottom = 304.0
 max_value = 359.0
-step = 1.0
-value = 0.0
 
 [node name="RearCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1

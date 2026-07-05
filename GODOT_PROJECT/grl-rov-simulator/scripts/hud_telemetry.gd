@@ -8,6 +8,7 @@ extends Control
 @export var tether_label_path: NodePath
 @export var pitch_label_path: NodePath
 @export var roll_label_path: NodePath
+@export var position_hold_label_path: NodePath
 
 var depth_label: Label
 var heading_label: Label
@@ -15,6 +16,7 @@ var altitude_label: Label
 var tether_label: Label
 var pitch_label: Label
 var roll_label: Label
+var position_hold_label: Label
 
 
 func _ready() -> void:
@@ -24,6 +26,7 @@ func _ready() -> void:
 	tether_label = get_node(tether_label_path)
 	pitch_label = get_node(pitch_label_path)
 	roll_label = get_node(roll_label_path)
+	position_hold_label = get_node(position_hold_label_path)
 
 
 func _process(_delta: float) -> void:
@@ -33,3 +36,4 @@ func _process(_delta: float) -> void:
 	tether_label.text = "TETHER: %.1f M" % RovState.tether_out_meters
 	pitch_label.text = "PITCH: %+.1f°" % RovState.pitch_degrees
 	roll_label.text = "ROLL: %+.1f°" % RovState.roll_degrees
+	position_hold_label.text = "POSITION HOLD: %s" % ("ON" if RovState.position_hold_enabled else "OFF")
