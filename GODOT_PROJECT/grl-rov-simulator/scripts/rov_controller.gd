@@ -13,6 +13,8 @@ extends RigidBody3D
 @export var current_strength: float = 0.0
 @export var current_direction_degrees: float = 0.0
 
+@export var negative_buoyancy_force: float = 1.0
+
 @export var upright_correction_strength: float = 8.0
 @export var seabed_y: float = -50.0
 
@@ -33,6 +35,7 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	_apply_manual_and_auto_forces()
 	_apply_water_current()
+	_apply_negative_buoyancy()
 	_apply_upright_correction()
 	_update_rov_state()
 
@@ -77,7 +80,15 @@ func _apply_manual_and_auto_forces() -> void:
 	var current_heading: float = fposmod(rad_to_deg(atan2(forward.x, -forward.z)), 360.0)
 	if RovState.auto_heading_enabled and absf(yaw_input) <= AUTO_HOLD_INPUT_DEADZONE:
 		var heading_error: float = wrapf(RovState.auto_heading_target - current_heading, -180.0, 180.0)
-		var torque_amount: float = clamp(heading_error * HEADING_CORRECTION_GAIN, -yaw_torque, yaw_torque)
+		## Negated: a positive torque about +Y measurably *decreases*
+		## heading in this project's convention (confirmed empirically --
+		## holding yaw_right, which applies positive torque, drove heading
+		## from 0 down to 349 rather than up), so closing a positive
+		## heading_error (need to increase heading) requires negative
+		## torque, not positive. Without this the correction pushed away
+		## from the target instead of toward it, compounding drift instead
+		## of arresting it.
+		var torque_amount: float = clamp(-heading_error * HEADING_CORRECTION_GAIN, -yaw_torque, yaw_torque)
 		apply_torque(Vector3.UP * torque_amount)
 	else:
 		apply_torque(Vector3.UP * yaw_input * yaw_torque)
@@ -125,6 +136,17 @@ func _apply_water_current() -> void:
 	var direction_rad: float = deg_to_rad(current_direction_degrees)
 	var current_direction: Vector3 = Vector3(sin(direction_rad), 0.0, -cos(direction_rad))
 	apply_central_force(current_direction * current_strength)
+
+
+## A gentle constant downward pull, same as gravity_scale=0 means there
+## is otherwise none at all -- the ROV should slowly sink unless
+## something actively counters it (manual heave, Depth Hold, Position
+## Hold), matching a real ROV that's slightly negatively buoyant rather
+## than perfectly neutral. Unconditional, like the water current force:
+## any active hold naturally cancels it out as just another disturbance
+## rather than needing special-cased handling.
+func _apply_negative_buoyancy() -> void:
+	apply_central_force(Vector3.DOWN * negative_buoyancy_force)
 
 
 func _apply_upright_correction() -> void:
