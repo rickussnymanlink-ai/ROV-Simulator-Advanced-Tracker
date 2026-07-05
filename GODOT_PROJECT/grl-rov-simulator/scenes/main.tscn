@@ -2006,16 +2006,28 @@ size = Vector2i(150, 110)
 
 [node name="RearCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/RearViewport"]
 current = true
+cull_mask = 3
 
 [node name="TmsViewport" type="SubViewport" parent="ROV/DiagnosticCameraInsets"]
 size = Vector2i(150, 110)
 
 [node name="TmsCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/TmsViewport"]
 current = true
+cull_mask = 3
 
 [node name="LightsController" type="Node" parent="ROV"]
 script = ExtResource("13_rovlights")
 light_paths = Array[NodePath]([NodePath("../Light1"), NodePath("../Light2"), NodePath("../Light3"), NodePath("../Light4"), NodePath("../Light5"), NodePath("../Light6")])
+
+[node name="RearLightTarget" type="MeshInstance3D" parent="ROV"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 0.1, 1.8)
+mesh = SubResource("BoxMesh_unit")
+layers = 2
+
+[node name="TmsLightTarget" type="MeshInstance3D" parent="ROV"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 1.2, 2.0)
+mesh = SubResource("BoxMesh_unit")
+layers = 2
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
@@ -2026,12 +2038,14 @@ spring_length = 4.5
 [node name="MainViewCamera" type="Camera3D" parent="ROV/MainViewCameraPivot/SpringArm3D"]
 transform = Transform3D(1, 0, 0, 0, 0.951057, 0.309017, 0, -0.309017, 0.951057, 0, 0, 0)
 current = true
+cull_mask = 1
 
 [node name="OnboardCameraPivot" type="Node3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, -0.6)
 script = ExtResource("7_onboardcam")
 
 [node name="OnboardCamera" type="Camera3D" parent="ROV/OnboardCameraPivot"]
+cull_mask = 1
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 0, 0)
@@ -2044,6 +2058,7 @@ script = ExtResource("6_remotecam")
 camera_path = NodePath("RemoteCamera")
 
 [node name="RemoteCamera" type="Camera3D" parent="RemoteCameraPivot"]
+cull_mask = 1
 
 [node name="TaskManager" type="Node" parent="."]
 script = ExtResource("9_taskmgr")
@@ -2553,36 +2568,36 @@ value = 0.05
 
 [node name="RearCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 820.0
-offset_top = 450.0
-offset_right = 970.0
-offset_bottom = 468.0
+offset_left = 990.0
+offset_top = 220.0
+offset_right = 1140.0
+offset_bottom = 238.0
 theme_override_font_sizes/font_size = 14
 text = "REAR CAM (LIGHT 6)"
 
 [node name="RearCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 820.0
-offset_top = 470.0
-offset_right = 970.0
-offset_bottom = 580.0
+offset_left = 990.0
+offset_top = 240.0
+offset_right = 1140.0
+offset_bottom = 350.0
 expand_mode = 1
 stretch_mode = 6
 
 [node name="TmsCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 975.0
-offset_top = 450.0
+offset_left = 990.0
+offset_top = 360.0
 offset_right = 1140.0
-offset_bottom = 468.0
-theme_override_font_sizes/font_size = 14
-text = "TMS/DOCK CAM (LIGHT 5)"
+offset_bottom = 378.0
+theme_override_font_sizes/font_size = 12
+text = "TMS/DOCK (LIGHT 5)"
 
 [node name="TmsCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 975.0
-offset_top = 470.0
+offset_left = 990.0
+offset_top = 380.0
 offset_right = 1140.0
-offset_bottom = 580.0
+offset_bottom = 490.0
 expand_mode = 1
 stretch_mode = 6
