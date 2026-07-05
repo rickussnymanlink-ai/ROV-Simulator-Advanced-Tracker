@@ -1941,13 +1941,27 @@ shape = SubResource("CapsuleShape3D_rov")
 [node name="ROVLight" type="SpotLight3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, -0.5)
 light_color = Color(1, 1, 0.9, 1)
-light_energy = 3.0
-spot_range = 15.0
-spot_angle = 35.0
+light_energy = 2.5
+spot_range = 16.0
+spot_angle = 45.0
+
+[node name="ROVLightLeft" type="SpotLight3D" parent="ROV"]
+transform = Transform3D(0.9511, 0, 0.309, 0, 1, 0, -0.309, 0, 0.9511, -0.28, 0.2, -0.45)
+light_color = Color(1, 1, 0.9, 1)
+light_energy = 2.0
+spot_range = 14.0
+spot_angle = 38.0
+
+[node name="ROVLightRight" type="SpotLight3D" parent="ROV"]
+transform = Transform3D(0.9511, 0, -0.309, 0, 1, 0, 0.309, 0, 0.9511, 0.28, 0.2, -0.45)
+light_color = Color(1, 1, 0.9, 1)
+light_energy = 2.0
+spot_range = 14.0
+spot_angle = 38.0
 
 [node name="LightsController" type="Node" parent="ROV"]
 script = ExtResource("13_rovlights")
-light_path = NodePath("../ROVLight")
+light_paths = Array[NodePath]([NodePath("../ROVLight"), NodePath("../ROVLightLeft"), NodePath("../ROVLightRight")])
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
