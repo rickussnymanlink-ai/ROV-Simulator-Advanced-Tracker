@@ -10,6 +10,9 @@ extends RigidBody3D
 @export var heave_force: float = 10.0
 @export var yaw_torque: float = 0.05
 
+@export var current_strength: float = 0.0
+@export var current_direction_degrees: float = 0.0
+
 @export var upright_correction_strength: float = 8.0
 @export var seabed_y: float = -50.0
 
@@ -26,6 +29,7 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	_apply_manual_and_auto_forces()
+	_apply_water_current()
 	_apply_upright_correction()
 	_update_rov_state()
 
@@ -57,6 +61,17 @@ func _apply_manual_and_auto_forces() -> void:
 		apply_torque(Vector3.UP * torque_amount)
 	else:
 		apply_torque(Vector3.UP * yaw_input * yaw_torque)
+
+
+## Constant horizontal push, same heading convention as
+## RovState.heading_degrees (0 deg = -Z, sin/cos giving the world-space
+## direction the current flows toward) -- current_strength at 0 yields
+## a zero-length force vector, so this is a no-op rather than needing a
+## separate enabled flag.
+func _apply_water_current() -> void:
+	var direction_rad: float = deg_to_rad(current_direction_degrees)
+	var current_direction: Vector3 = Vector3(sin(direction_rad), 0.0, -cos(direction_rad))
+	apply_central_force(current_direction * current_strength)
 
 
 func _apply_upright_correction() -> void:

@@ -1985,10 +1985,10 @@ spot_angle = 35.0
 
 [node name="ExternalViewFillLight" type="OmniLight3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 0)
+visible = false
 light_color = Color(0.85, 0.92, 1, 1)
 light_energy = 2.2
 omni_range = 18.0
-visible = false
 
 [node name="DiagnosticCameraInsets" type="Node" parent="ROV"]
 script = ExtResource("16_diagcaminsets")
@@ -2005,15 +2005,15 @@ tms_label_path = NodePath("../../HUD/Control/TmsCameraLabel")
 size = Vector2i(150, 110)
 
 [node name="RearCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/RearViewport"]
-current = true
 cull_mask = 3
+current = true
 
 [node name="TmsViewport" type="SubViewport" parent="ROV/DiagnosticCameraInsets"]
 size = Vector2i(150, 110)
 
 [node name="TmsCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/TmsViewport"]
-current = true
 cull_mask = 3
+current = true
 
 [node name="LightsController" type="Node" parent="ROV"]
 script = ExtResource("13_rovlights")
@@ -2021,13 +2021,13 @@ light_paths = Array[NodePath]([NodePath("../Light1"), NodePath("../Light2"), Nod
 
 [node name="RearLightTarget" type="MeshInstance3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 0.1, 1.8)
-mesh = SubResource("BoxMesh_unit")
 layers = 2
+mesh = SubResource("BoxMesh_unit")
 
 [node name="TmsLightTarget" type="MeshInstance3D" parent="ROV"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 1.2, 2.0)
-mesh = SubResource("BoxMesh_unit")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 1.2, 2)
 layers = 2
+mesh = SubResource("BoxMesh_unit")
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
@@ -2037,8 +2037,8 @@ spring_length = 4.5
 
 [node name="MainViewCamera" type="Camera3D" parent="ROV/MainViewCameraPivot/SpringArm3D"]
 transform = Transform3D(1, 0, 0, 0, 0.951057, 0.309017, 0, -0.309017, 0.951057, 0, 0, 0)
-current = true
 cull_mask = 1
+current = true
 
 [node name="OnboardCameraPivot" type="Node3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, -0.6)
@@ -2263,6 +2263,7 @@ offset_left = 20.0
 offset_top = -188.0
 offset_right = 170.0
 offset_bottom = -38.0
+grow_vertical = 0
 script = ExtResource("11_compass")
 
 [node name="AltitudeLabel" type="Label" parent="HUD/Control"]
@@ -2290,6 +2291,7 @@ offset_left = 190.0
 offset_top = -143.0
 offset_right = 390.0
 offset_bottom = -120.0
+grow_vertical = 0
 text = "PITCH: +0.0°"
 
 [node name="RollLabel" type="Label" parent="HUD/Control"]
@@ -2301,6 +2303,7 @@ offset_left = 190.0
 offset_top = -119.0
 offset_right = 390.0
 offset_bottom = -96.0
+grow_vertical = 0
 text = "ROLL: +0.0°"
 
 [node name="CameraModeLabel" type="Label" parent="HUD/Control"]
@@ -2313,15 +2316,17 @@ text = "CAMERA: CHASE"
 
 [node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-anchors_preset = 8
+anchors_preset = 7
 anchor_left = 0.5
-anchor_right = 0.5
 anchor_top = 1.0
+anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = -200.0
 offset_top = -68.0
 offset_right = 200.0
 offset_bottom = -38.0
+grow_horizontal = 2
+grow_vertical = 2
 text = "Press T to inspect valve — CLOSED"
 horizontal_alignment = 1
 
@@ -2480,17 +2485,21 @@ layout_mode = 1
 offset_left = 10.0
 offset_top = 10.0
 offset_right = 280.0
-offset_bottom = 235.0
+offset_bottom = 327.0
 script = ExtResource("12_speedpanel")
 rov_path = NodePath("../../../ROV")
 forward_slider_path = NodePath("ForwardSlider")
 lateral_slider_path = NodePath("LateralSlider")
 vertical_slider_path = NodePath("VerticalSlider")
 turn_slider_path = NodePath("TurnSlider")
+current_strength_slider_path = NodePath("CurrentStrengthSlider")
+current_direction_slider_path = NodePath("CurrentDirectionSlider")
 forward_value_label_path = NodePath("ForwardLabel")
 lateral_value_label_path = NodePath("LateralLabel")
 vertical_value_label_path = NodePath("VerticalLabel")
 turn_value_label_path = NodePath("TurnLabel")
+current_strength_value_label_path = NodePath("CurrentStrengthLabel")
+current_direction_value_label_path = NodePath("CurrentDirectionLabel")
 
 [node name="TitleLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2579,6 +2588,44 @@ max_value = 0.1
 step = 0.005
 value = 0.05
 
+[node name="CurrentStrengthLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 218.0
+offset_right = 260.0
+offset_bottom = 236.0
+theme_override_font_sizes/font_size = 14
+text = "CURRENT STRENGTH: 0.0"
+
+[node name="CurrentStrengthSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 238.0
+offset_right = 260.0
+offset_bottom = 258.0
+max_value = 5.0
+step = 0.1
+value = 0.0
+
+[node name="CurrentDirectionLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 264.0
+offset_right = 260.0
+offset_bottom = 282.0
+theme_override_font_sizes/font_size = 14
+text = "CURRENT DIRECTION: 0"
+
+[node name="CurrentDirectionSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 284.0
+offset_right = 260.0
+offset_bottom = 304.0
+max_value = 359.0
+step = 1.0
+value = 0.0
+
 [node name="RearCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 anchors_preset = 1
@@ -2588,6 +2635,7 @@ offset_left = -162.0
 offset_top = 220.0
 offset_right = -12.0
 offset_bottom = 238.0
+grow_horizontal = 0
 theme_override_font_sizes/font_size = 14
 text = "REAR CAM (LIGHT 6)"
 
@@ -2600,6 +2648,7 @@ offset_left = -162.0
 offset_top = 240.0
 offset_right = -12.0
 offset_bottom = 350.0
+grow_horizontal = 0
 expand_mode = 1
 stretch_mode = 6
 
@@ -2612,6 +2661,7 @@ offset_left = -162.0
 offset_top = 360.0
 offset_right = -12.0
 offset_bottom = 378.0
+grow_horizontal = 0
 theme_override_font_sizes/font_size = 12
 text = "TMS/DOCK (LIGHT 5)"
 
@@ -2624,5 +2674,6 @@ offset_left = -162.0
 offset_top = 380.0
 offset_right = -12.0
 offset_bottom = 490.0
+grow_horizontal = 0
 expand_mode = 1
 stretch_mode = 6

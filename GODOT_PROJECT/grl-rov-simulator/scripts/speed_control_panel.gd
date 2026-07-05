@@ -14,6 +14,11 @@ extends Control
 ## noticeably different turn rates. Each slider's label decimal
 ## precision follows its own range (1 place for the linear three, 2 for
 ## turn, since a step of 0.005 needs the extra digit to read cleanly).
+##
+## Current Strength (0-5) and Current Direction (0-359, same compass
+## convention as heading) drive rov_controller.gd's constant water
+## current force -- 0 strength is a no-op, so this stays fully
+## backward compatible with the pre-current flight feel.
 
 @export var rov_path: NodePath
 
@@ -21,11 +26,15 @@ extends Control
 @export var lateral_slider_path: NodePath
 @export var vertical_slider_path: NodePath
 @export var turn_slider_path: NodePath
+@export var current_strength_slider_path: NodePath
+@export var current_direction_slider_path: NodePath
 
 @export var forward_value_label_path: NodePath
 @export var lateral_value_label_path: NodePath
 @export var vertical_value_label_path: NodePath
 @export var turn_value_label_path: NodePath
+@export var current_strength_value_label_path: NodePath
+@export var current_direction_value_label_path: NodePath
 
 var _rov: Node
 
@@ -37,6 +46,8 @@ func _ready() -> void:
 	_wire_slider(lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force", 1)
 	_wire_slider(vertical_slider_path, vertical_value_label_path, "VERTICAL SPEED", "heave_force", 1)
 	_wire_slider(turn_slider_path, turn_value_label_path, "TURN SPEED", "yaw_torque", 2)
+	_wire_slider(current_strength_slider_path, current_strength_value_label_path, "CURRENT STRENGTH", "current_strength", 1)
+	_wire_slider(current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
 
 
 func _wire_slider(slider_path: NodePath, label_path: NodePath, prefix: String, property_name: String, decimals: int) -> void:
