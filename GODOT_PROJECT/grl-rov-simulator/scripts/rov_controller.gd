@@ -73,7 +73,7 @@ func _update_rov_state() -> void:
 	var heading: float = fposmod(rad_to_deg(atan2(forward.x, -forward.z)), 360.0)
 	RovState.set_heading(heading)
 
-	RovState.set_altitude(clamp(global_position.y - seabed_y, 0.0, INF))
+	RovState.set_altitude(_measure_altitude())
 
 	## Pitch from forward.y and roll from right.y rather than
 	## Basis.get_euler() -- each is a direct, unambiguous geometric
@@ -88,3 +88,21 @@ func _update_rov_state() -> void:
 	var roll: float = rad_to_deg(asin(clamp(-right.y, -1.0, 1.0)))
 	RovState.set_pitch(pitch)
 	RovState.set_roll(roll)
+
+
+## Casts straight down to whatever's actually below the ROV (seabed
+## terrain, or a structure if hovering over one) rather than assuming a
+## fixed, flat seabed_y -- stays accurate now that the seabed has gentle
+## height variation instead of being a perfectly flat plane. Falls back
+## to the old fixed-offset calculation if the ray hits nothing (e.g.
+## seabed_y itself, kept as a sane default rather than reachable code).
+func _measure_altitude() -> float:
+	var space_state := get_world_3d().direct_space_state
+	var query := PhysicsRayQueryParameters3D.create(
+		global_position, global_position + Vector3.DOWN * 200.0
+	)
+	query.exclude = [self]
+	var result: Dictionary = space_state.intersect_ray(query)
+	if result.is_empty():
+		return clamp(global_position.y - seabed_y, 0.0, INF)
+	return clamp(global_position.y - result.position.y, 0.0, INF)

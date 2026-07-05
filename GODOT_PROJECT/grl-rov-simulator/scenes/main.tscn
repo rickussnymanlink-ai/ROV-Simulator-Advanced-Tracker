@@ -1,4 +1,4 @@
-[gd_scene load_steps=35 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=37 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -11,6 +11,8 @@
 [ext_resource type="Script" path="res://scripts/compass_dial.gd" id="11_compass"]
 [ext_resource type="Script" path="res://scripts/speed_control_panel.gd" id="12_speedpanel"]
 [ext_resource type="Script" path="res://scripts/rov_lights.gd" id="13_rovlights"]
+[ext_resource type="Script" path="res://scripts/depth_lighting_controller.gd" id="14_depthlight"]
+[ext_resource type="Script" path="res://scripts/seabed_terrain_generator.gd" id="15_terraingen"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -112,15 +114,30 @@ camera_mode_label_path = NodePath("HUD/Control/CameraModeLabel")
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_underwater")
 
+[node name="DepthLightingController" type="Node" parent="."]
+script = ExtResource("14_depthlight")
+environment_path = NodePath("../WorldEnvironment")
+directional_light_path = NodePath("../DirectionalLight3D")
+
 [node name="Seabed" type="StaticBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -50, 0)
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="Seabed"]
 mesh = SubResource("PlaneMesh_seabed")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Seabed"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+[node name="TerrainCollisionShape3D" type="CollisionShape3D" parent="Seabed"]
+
+[node name="SafetyFloorCollisionShape3D" type="CollisionShape3D" parent="Seabed"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -2.5, 0)
 shape = SubResource("BoxShape3D_seabed")
+
+[node name="DebrisContainer" type="Node3D" parent="Seabed"]
+
+[node name="TerrainGenerator" type="Node" parent="Seabed"]
+script = ExtResource("15_terraingen")
+mesh_instance_path = NodePath("../MeshInstance3D")
+collision_shape_path = NodePath("../TerrainCollisionShape3D")
+debris_container_path = NodePath("../DebrisContainer")
 
 [node name="ManifoldStructure" type="StaticBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -50, -18)
