@@ -69,7 +69,22 @@ func _update_rov_state() -> void:
 	RovState.set_depth(clamp(-global_position.y, 0.0, INF))
 
 	var forward: Vector3 = -global_transform.basis.z
+	var right: Vector3 = global_transform.basis.x
 	var heading: float = fposmod(rad_to_deg(atan2(forward.x, -forward.z)), 360.0)
 	RovState.set_heading(heading)
 
 	RovState.set_altitude(clamp(global_position.y - seabed_y, 0.0, INF))
+
+	## Pitch from forward.y and roll from right.y rather than
+	## Basis.get_euler() -- each is a direct, unambiguous geometric
+	## readout decoupled from the other two rotation axes (pitching
+	## doesn't move the right vector; rolling doesn't move the forward
+	## vector; yaw doesn't move either one's Y component), so there's no
+	## Euler-order/sign convention to get backwards. forward.y > 0 means
+	## the nose is literally pointing above horizontal -- nose up.
+	## right.y < 0 means the right side has dropped below horizontal --
+	## rolled right -- hence the negation.
+	var pitch: float = rad_to_deg(asin(clamp(forward.y, -1.0, 1.0)))
+	var roll: float = rad_to_deg(asin(clamp(-right.y, -1.0, 1.0)))
+	RovState.set_pitch(pitch)
+	RovState.set_roll(roll)

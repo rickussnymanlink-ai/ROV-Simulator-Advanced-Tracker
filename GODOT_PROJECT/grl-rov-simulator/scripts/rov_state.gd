@@ -6,6 +6,8 @@ var depth_meters: float = 0.0
 var heading_degrees: float = 0.0
 var altitude_meters: float = 0.0
 var tether_out_meters: float = 0.0
+var pitch_degrees: float = 0.0
+var roll_degrees: float = 0.0
 
 var auto_depth_enabled: bool = false
 var auto_heading_enabled: bool = false
@@ -35,6 +37,14 @@ func set_altitude(m: float) -> void:
 
 func set_tether_out(m: float) -> void:
 	tether_out_meters = m
+
+
+func set_pitch(deg: float) -> void:
+	pitch_degrees = deg
+
+
+func set_roll(deg: float) -> void:
+	roll_degrees = deg
 
 
 func toggle_auto_depth() -> void:
