@@ -2559,7 +2559,6 @@ offset_right = 970.0
 offset_bottom = 468.0
 theme_override_font_sizes/font_size = 14
 text = "REAR CAM (LIGHT 6)"
-visible = false
 
 [node name="RearCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
@@ -2567,7 +2566,6 @@ offset_left = 820.0
 offset_top = 470.0
 offset_right = 970.0
 offset_bottom = 580.0
-visible = false
 expand_mode = 1
 stretch_mode = 6
 
@@ -2579,7 +2577,6 @@ offset_right = 1140.0
 offset_bottom = 468.0
 theme_override_font_sizes/font_size = 14
 text = "TMS/DOCK CAM (LIGHT 5)"
-visible = false
 
 [node name="TmsCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
@@ -2587,6 +2584,5 @@ offset_left = 975.0
 offset_top = 470.0
 offset_right = 1140.0
 offset_bottom = 580.0
-visible = false
 expand_mode = 1
 stretch_mode = 6

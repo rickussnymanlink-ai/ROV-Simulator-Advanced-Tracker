@@ -1,11 +1,11 @@
 extends Node
-## Two small picture-in-picture camera insets, purely to visually
-## confirm Light5 (top-rear, TMS/docking) and Light6 (rear) actually
-## illuminate what they're aimed at -- none of the main Chase/Onboard/
-## Remote cameras look backward, so there was previously no way to see
-## either light at all. Off by default; toggled together via
-## toggle_camera_insets (V key). Not part of the main camera mode
-## cycle -- purely a diagnostic/docking-assistance tool.
+## Two small, permanent picture-in-picture camera feeds -- primarily to
+## keep Light5 (top-rear, TMS/docking) and Light6 (rear) visually
+## confirmable, since none of the main Chase/Onboard/Remote cameras
+## look backward. On by default, like a real ROV console showing
+## several simultaneous camera views at once; toggled together via
+## toggle_camera_insets (V key) only if the pilot wants to hide them.
+## Not part of the main camera mode cycle.
 ##
 ## Reuses the SubViewport + TextureRect pattern from
 ## camera_feed_manager.gd's earlier feed work: a Camera3D inside a
@@ -64,7 +64,7 @@ func _ready() -> void:
 		Vector3(0, 0.55, 0.25)
 	)
 
-	set_insets_active(false)
+	set_insets_active(true)
 
 
 func _process(_delta: float) -> void:
