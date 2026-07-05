@@ -8,12 +8,12 @@
 [ext_resource type="Script" path="res://scripts/valve_interactable.gd" id="8_valve"]
 [ext_resource type="Script" path="res://scripts/task_manager.gd" id="9_taskmgr"]
 [ext_resource type="Script" path="res://scripts/structure_selector.gd" id="10_structsel"]
-[ext_resource type="Script" path="res://scripts/compass_dial.gd" id="11_compass"]
 [ext_resource type="Script" path="res://scripts/speed_control_panel.gd" id="12_speedpanel"]
 [ext_resource type="Script" path="res://scripts/rov_lights.gd" id="13_rovlights"]
 [ext_resource type="Script" path="res://scripts/depth_lighting_controller.gd" id="14_depthlight"]
 [ext_resource type="Script" path="res://scripts/seabed_terrain_generator.gd" id="15_terraingen"]
 [ext_resource type="Script" path="res://scripts/diagnostic_camera_insets.gd" id="16_diagcaminsets"]
+[ext_resource type="Script" path="res://scripts/heading_sphere.gd" id="17_headingsphere"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -2263,11 +2263,11 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = -188.0
-offset_right = 170.0
+offset_top = -396.0
+offset_right = 320.0
 offset_bottom = -38.0
 grow_vertical = 0
-script = ExtResource("11_compass")
+script = ExtResource("17_headingsphere")
 
 [node name="AltitudeLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2294,6 +2294,7 @@ offset_left = -364.0
 offset_top = 220.0
 offset_right = -174.0
 offset_bottom = 243.0
+grow_horizontal = 0
 text = "POSITION HOLD: OFF"
 
 [node name="DepthHoldLabel" type="Label" parent="HUD/Control"]
@@ -2305,6 +2306,7 @@ offset_left = -364.0
 offset_top = 247.0
 offset_right = -174.0
 offset_bottom = 270.0
+grow_horizontal = 0
 text = "DEPTH HOLD: OFF"
 
 [node name="HeadingHoldLabel" type="Label" parent="HUD/Control"]
@@ -2316,6 +2318,7 @@ offset_left = -364.0
 offset_top = 274.0
 offset_right = -174.0
 offset_bottom = 297.0
+grow_horizontal = 0
 text = "HEADING HOLD: OFF"
 
 [node name="PitchLabel" type="Label" parent="HUD/Control"]
