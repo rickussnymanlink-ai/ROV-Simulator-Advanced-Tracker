@@ -24,12 +24,12 @@ const RIM_WIDTH: float = 4.0
 
 const RIM_TICK_STEP_DEGREES: int = 1
 const RIM_TICK_MAJOR_STEP_DEGREES: int = 10
-const RIM_TICK_MINOR_LENGTH: float = 5.0
-const RIM_TICK_MINOR_WIDTH: float = 1.0
-const RIM_TICK_MINOR_COLOR: Color = Color(1, 1, 1, 0.45)
-const RIM_TICK_MAJOR_LENGTH: float = 10.0
-const RIM_TICK_MAJOR_WIDTH: float = 2.0
-const RIM_TICK_MAJOR_COLOR: Color = Color(1, 1, 1, 0.9)
+const RIM_TICK_MINOR_LENGTH: float = 7.0
+const RIM_TICK_MINOR_WIDTH: float = 1.5
+const RIM_TICK_MINOR_COLOR: Color = Color(1, 1, 1, 0.55)
+const RIM_TICK_MAJOR_LENGTH: float = 13.0
+const RIM_TICK_MAJOR_WIDTH: float = 2.5
+const RIM_TICK_MAJOR_COLOR: Color = Color(1, 1, 1, 0.95)
 
 const GRIDLINE_COLOR: Color = Color(1, 1, 1, 0.45)
 const GRIDLINE_WIDTH: float = 1.0
@@ -53,8 +53,8 @@ const HEADING_COLOR: Color = Color(1, 1, 1, 1)
 const RECIPROCAL_FONT_SIZE: int = 24
 const RECIPROCAL_COLOR: Color = Color(1, 1, 1, 0.85)
 
-const TOP_TEXT_HEIGHT: float = 48.0
-const BOTTOM_TEXT_HEIGHT: float = 34.0
+const TOP_TEXT_HEIGHT: float = 38.0
+const BOTTOM_TEXT_HEIGHT: float = 24.0
 const CIRCLE_ARC_POINTS: int = 48
 
 var _sphere_center: Vector2
