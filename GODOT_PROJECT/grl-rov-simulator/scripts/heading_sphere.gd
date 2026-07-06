@@ -123,6 +123,13 @@ const BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM: float = 30.0
 const BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM: float = 48.0
 const BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM: float = 66.0
 
+## This Control's own left edge coincides with DEPTH/HDG/ALT/TETHER's
+## left edge in the scene (both offset_left = 20), so every text
+## readout in this cluster starts flush here for one clean left edge
+## running the whole bottom-left cluster top to bottom. Only the
+## sphere itself (a circle, not text) stays horizontally centered.
+const TEXT_LEFT_X: float = 0.0
+
 const CIRCLE_ARC_POINTS: int = 48
 
 var _sphere_center: Vector2
@@ -224,13 +231,15 @@ func _draw() -> void:
 	## Heading stacked above the sphere -- positioned as an offset from
 	## the sphere's own top edge (not the reserved area's nominal
 	## height) so it stays correctly clear of the rotating rim labels,
-	## which sit just outside that same top edge.
+	## which sit just outside that same top edge. Left-aligned at
+	## TEXT_LEFT_X (this Control's own left edge) rather than centered,
+	## so it lines up with the DEPTH/HDG/ALT/TETHER telemetry above,
+	## which shares this Control's left edge in the scene.
 	var heading_font_size: int = _scaled_font_size(BASE_HEADING_FONT_SIZE)
 	var sphere_top: float = _sphere_center.y - _sphere_radius
 	var heading_text: String = "%03.1f°" % heading
-	var heading_size: Vector2 = _font.get_string_size(heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - heading_size.x / 2.0, sphere_top - BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP * _scale),
+		_font, Vector2(TEXT_LEFT_X, sphere_top - BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP * _scale),
 		heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size, HEADING_COLOR
 	)
 
@@ -242,34 +251,32 @@ func _draw() -> void:
 	var reciprocal_font_size: int = _scaled_font_size(BASE_RECIPROCAL_FONT_SIZE)
 	var reciprocal_heading: float = fposmod(heading + 180.0, 360.0)
 	var reciprocal_text: String = "%03.1f" % reciprocal_heading
-	var reciprocal_size: Vector2 = _font.get_string_size(reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - reciprocal_size.x / 2.0, sphere_bottom + BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		_font, Vector2(TEXT_LEFT_X, sphere_bottom + BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
 		reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size, RECIPROCAL_COLOR
 	)
 
 	var pitch_font_size: int = _scaled_font_size(BASE_PITCH_FONT_SIZE)
 	var pitch_text: String = "PITCH: %+.1f°" % RovState.pitch_degrees
-	var pitch_size: Vector2 = _font.get_string_size(pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - pitch_size.x / 2.0, sphere_bottom + BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		_font, Vector2(TEXT_LEFT_X, sphere_bottom + BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
 		pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size, PITCH_COLOR
 	)
 
 	var roll_font_size: int = _scaled_font_size(BASE_ROLL_FONT_SIZE)
 	var roll_text: String = "ROLL: %+.1f°" % RovState.roll_degrees
-	var roll_size: Vector2 = _font.get_string_size(roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - roll_size.x / 2.0, sphere_bottom + BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		_font, Vector2(TEXT_LEFT_X, sphere_bottom + BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
 		roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size, ROLL_COLOR
 	)
 
 
 ## The three auto-hold states, stacked in this Control's own top
-## margin (above the heading number) and centered on the sphere's own
-## x-axis so the whole cluster reads as one column. A colored dot
-## (green enabled, red disabled) reads faster at a glance than an
-## ON/OFF text suffix.
+## margin (above the heading number) and left-aligned at TEXT_LEFT_X
+## like the rest of the cluster's text, with a trailing colored dot
+## (green enabled, red disabled) after each label -- reads faster at
+## a glance than an ON/OFF text suffix, without disrupting the shared
+## left edge the way a leading dot would.
 func _draw_hold_rows() -> void:
 	var font_size: int = _scaled_font_size(BASE_HOLD_FONT_SIZE)
 	var dot_radius: float = BASE_HOLD_DOT_RADIUS * _scale
@@ -280,12 +287,10 @@ func _draw_hold_rows() -> void:
 		var label: String = HOLD_ROWS[i]
 		var row_center_y: float = row_height * (i + 0.5)
 		var text_size: Vector2 = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
-		var total_width: float = dot_radius * 2.0 + dot_text_gap + text_size.x
-		var row_left: float = _sphere_center.x - total_width / 2.0
-		var dot_center: Vector2 = Vector2(row_left + dot_radius, row_center_y)
-		draw_circle(dot_center, dot_radius, HOLD_ON_COLOR if states[i] else HOLD_OFF_COLOR)
-		var text_origin: Vector2 = Vector2(row_left + dot_radius * 2.0 + dot_text_gap, row_center_y + text_size.y / 4.0)
+		var text_origin: Vector2 = Vector2(TEXT_LEFT_X, row_center_y + text_size.y / 4.0)
 		draw_string(_font, text_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, HOLD_LABEL_COLOR)
+		var dot_center: Vector2 = Vector2(TEXT_LEFT_X + text_size.x + dot_text_gap + dot_radius, row_center_y)
+		draw_circle(dot_center, dot_radius, HOLD_ON_COLOR if states[i] else HOLD_OFF_COLOR)
 
 
 ## A latitude line's chord shortens toward the rim exactly like it
