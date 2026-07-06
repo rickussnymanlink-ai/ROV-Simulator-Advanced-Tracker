@@ -2307,7 +2307,6 @@ offset_right = 1050.0
 offset_bottom = 340.0
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_font_sizes/font_size = 16
-text = ""
 script = ExtResource("19_gamepadcalib")
 
 [node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
