@@ -14,10 +14,12 @@ extends Control
 ## Pitch/roll and the three auto-hold indicators are drawn here too
 ## rather than as separate Labels elsewhere, since the whole point is
 ## one connected instrument cluster, top to bottom: hold status dots,
-## heading number, sphere, reciprocal heading, then PITCH and ROLL --
-## all sharing this Control's own layout math instead of being
-## independently positioned and drifting out of alignment whenever
-## it's resized.
+## heading number, sphere, reciprocal heading, then PITCH and ROLL side
+## by side -- all sharing this Control's own layout math instead of
+## being independently positioned and drifting out of alignment
+## whenever it's resized. The sphere's own West edge sits flush with
+## the same left edge as the hold/telemetry text (TEXT_LEFT_X) so the
+## whole cluster -- circle included -- reads as one flush-left column.
 ##
 ## Every size in the cluster (sphere radius, font sizes, gaps, tick
 ## lengths) is expressed as a BASE_* constant tuned at _scale == 1.0,
@@ -100,7 +102,9 @@ const BASE_HOLD_ROW_HEIGHT: float = 24.0
 const BASE_SPHERE_RADIUS: float = 100.0
 const BASE_HOLD_AREA_HEIGHT: float = 78.0
 const BASE_HEADING_AREA_HEIGHT: float = 58.0
-const BASE_BOTTOM_CLUSTER_HEIGHT: float = 76.0
+## Only needs to fit reciprocal + one PITCH/ROLL row now that they're
+## side by side instead of stacked (was 76 when ROLL had its own row).
+const BASE_BOTTOM_CLUSTER_HEIGHT: float = 60.0
 ## Never shrink past this fraction of full size -- below it the text
 ## would stop being legible regardless of how little room is left.
 const MIN_SCALE: float = 0.45
@@ -113,21 +117,25 @@ const MIN_SCALE: float = 0.45
 ## correct gap regardless of how big the sphere ends up being, instead
 ## of an independent guess that only happens to not collide at one
 ## particular size. Reciprocal/PITCH/ROLL below the sphere follow the
-## same reasoning, anchored to the sphere's bottom edge.
-const BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP: float = 42.0
-## The rim's own "S" label sits just below the sphere's bottom edge
-## too (radius + COMPASS_LABEL_OUTSET), so the reciprocal baseline
-## needs enough clearance past that label's own extent to not overlap
-## it -- 30px covers the label's ascent plus a small gap.
+## same reasoning, anchored to the sphere's bottom edge. Heading and
+## reciprocal use the same offset so both sit equally close to the
+## sphere (N and S respectively) -- 30px clears the rotating N/S rim
+## label's own ascent/descent plus a small gap regardless of which
+## side it's on.
+const BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP: float = 30.0
 const BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM: float = 30.0
-const BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM: float = 48.0
-const BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM: float = 66.0
+## PITCH and ROLL sit side by side on one row rather than stacked, to
+## save vertical space -- ROLL's x is derived from PITCH's own text
+## width at draw time (see _draw()) rather than a fixed offset, so it
+## never overlaps PITCH regardless of the live pitch value's width.
+const BASE_PITCH_ROLL_BASELINE_BELOW_SPHERE_BOTTOM: float = 48.0
+const BASE_PITCH_ROLL_GAP: float = 16.0
 
 ## This Control's own left edge coincides with DEPTH/HDG/ALT/TETHER's
 ## left edge in the scene (both offset_left = 20), so every text
-## readout in this cluster starts flush here for one clean left edge
-## running the whole bottom-left cluster top to bottom. Only the
-## sphere itself (a circle, not text) stays horizontally centered.
+## readout -- and the sphere's own West edge -- starts flush here for
+## one clean left edge running the whole bottom-left cluster top to
+## bottom.
 const TEXT_LEFT_X: float = 0.0
 
 const CIRCLE_ARC_POINTS: int = 48
@@ -159,7 +167,11 @@ func _recompute_static_geometry() -> void:
 	_sphere_radius = BASE_SPHERE_RADIUS * _scale
 	var hold_area_height: float = BASE_HOLD_AREA_HEIGHT * _scale
 	var heading_area_height: float = BASE_HEADING_AREA_HEIGHT * _scale
-	_sphere_center = Vector2(size.x / 2.0, hold_area_height + heading_area_height + _sphere_radius)
+	## x = TEXT_LEFT_X + radius puts the sphere's West edge (center.x -
+	## radius) exactly at TEXT_LEFT_X, flush with the rest of the
+	## cluster's left edge, rather than centered across the Control's
+	## full (wider, unused-space-on-the-right) width.
+	_sphere_center = Vector2(TEXT_LEFT_X + _sphere_radius, hold_area_height + heading_area_height + _sphere_radius)
 
 	_gridlines = []
 	var offset_degrees: int = GRIDLINE_STEP_DEGREES
@@ -181,7 +193,10 @@ func _recompute_static_geometry() -> void:
 		_rim_ticks.append({
 			"bearing": float(tick_degrees),
 			"length": (BASE_RIM_TICK_MAJOR_LENGTH if is_major else BASE_RIM_TICK_MINOR_LENGTH) * _scale,
-			"width": (BASE_RIM_TICK_MAJOR_WIDTH if is_major else BASE_RIM_TICK_MINOR_WIDTH) * _scale,
+			## Floored at 1px -- below that a scaled-down minor tick's
+			## line width rounds away to nothing and the fine 1-degree
+			## detail visually disappears instead of just shrinking.
+			"width": max(1.0, (BASE_RIM_TICK_MAJOR_WIDTH if is_major else BASE_RIM_TICK_MINOR_WIDTH) * _scale),
 			"color": RIM_TICK_MAJOR_COLOR if is_major else RIM_TICK_MINOR_COLOR,
 		})
 
@@ -236,6 +251,8 @@ func _draw() -> void:
 	## sits directly in line with the N mark, rather than left-aligned
 	## with the telemetry text -- only the telemetry/hold readouts
 	## share that left edge, not the heading numbers tied to the dial.
+	## (The sphere's own West edge is what actually sits flush with
+	## that shared left edge -- see _recompute_static_geometry.)
 	var heading_font_size: int = _scaled_font_size(BASE_HEADING_FONT_SIZE)
 	var sphere_top: float = _sphere_center.y - _sphere_radius
 	var heading_text: String = "%03.1f°" % heading
@@ -245,9 +262,9 @@ func _draw() -> void:
 		heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size, HEADING_COLOR
 	)
 
-	## Reciprocal heading, then PITCH and ROLL stacked directly beneath
-	## it, below the sphere -- one connected readout rather than PITCH
-	## and ROLL floating elsewhere, each anchored to the sphere's own
+	## Reciprocal heading, then PITCH and ROLL side by side beneath it,
+	## below the sphere -- one connected readout rather than PITCH and
+	## ROLL floating elsewhere, each anchored to the sphere's own
 	## bottom edge for the same resize-safe reasoning as the heading.
 	var sphere_bottom: float = _sphere_center.y + _sphere_radius
 	var reciprocal_font_size: int = _scaled_font_size(BASE_RECIPROCAL_FONT_SIZE)
@@ -258,17 +275,24 @@ func _draw() -> void:
 		reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size, RECIPROCAL_COLOR
 	)
 
+	## PITCH and ROLL side by side on one row -- ROLL's x follows
+	## PITCH's actual rendered text width so the two never overlap
+	## regardless of live value/sign width, rather than a fixed offset
+	## tuned for one particular string length.
+	var pitch_roll_y: float = sphere_bottom + BASE_PITCH_ROLL_BASELINE_BELOW_SPHERE_BOTTOM * _scale
 	var pitch_font_size: int = _scaled_font_size(BASE_PITCH_FONT_SIZE)
 	var pitch_text: String = "PITCH: %+.1f°" % RovState.pitch_degrees
+	var pitch_size: Vector2 = _font.get_string_size(pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size)
 	draw_string(
-		_font, Vector2(TEXT_LEFT_X, sphere_bottom + BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		_font, Vector2(TEXT_LEFT_X, pitch_roll_y),
 		pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size, PITCH_COLOR
 	)
 
 	var roll_font_size: int = _scaled_font_size(BASE_ROLL_FONT_SIZE)
 	var roll_text: String = "ROLL: %+.1f°" % RovState.roll_degrees
+	var roll_x: float = TEXT_LEFT_X + pitch_size.x + BASE_PITCH_ROLL_GAP * _scale
 	draw_string(
-		_font, Vector2(TEXT_LEFT_X, sphere_bottom + BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		_font, Vector2(roll_x, pitch_roll_y),
 		roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size, ROLL_COLOR
 	)
 
@@ -307,7 +331,7 @@ func _draw_hold_rows() -> void:
 func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign: float) -> void:
 	draw_line(
 		Vector2(_sphere_center.x - half_width, y), Vector2(_sphere_center.x + half_width, y),
-		GRIDLINE_COLOR, BASE_GRIDLINE_WIDTH * _scale
+		GRIDLINE_COLOR, max(1.0, BASE_GRIDLINE_WIDTH * _scale)
 	)
 	var font_size: int = _scaled_font_size(BASE_GRIDLINE_LABEL_FONT_SIZE)
 	var gap: float = BASE_GRIDLINE_LABEL_GAP * _scale
