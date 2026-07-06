@@ -1,0 +1,30 @@
+Gamepad Axis Calibration Results
+============================================================
+
+BEFORE Mode toggle:
+  RIGHT stick FORWARD/BACK     -> axis 0, positive=unknown, negative=unknown (range=0.000)
+  RIGHT stick LEFT/RIGHT       -> axis 0, positive=unknown, negative=unknown (range=0.000)
+  LEFT stick FORWARD/BACK      -> axis 1, positive=backward, negative=forward (range=2.000)
+  LEFT stick LEFT/RIGHT        -> axis 0, positive=right, negative=left (range=2.000)
+  WARNING: same axis detected in multiple steps:
+    axis 0: right_fb, right_lr, left_lr
+
+AFTER Mode toggle:
+  RIGHT stick FORWARD/BACK     -> axis 3, positive=backward, negative=forward (range=2.000)
+  RIGHT stick LEFT/RIGHT       -> axis 2, positive=right, negative=left (range=2.000)
+  LEFT stick FORWARD/BACK      -> axis 1, positive=backward, negative=forward (range=2.000)
+  LEFT stick LEFT/RIGHT        -> axis 0, positive=right, negative=left (range=2.000)
+
+Buttons / D-pad / Triggers:
+  Face button 1 (top-left of the 4 main face buttons) -> button 0
+  Face button 2 (top-right)                     -> button 1
+  Face button 3 (bottom-left)                   -> button 2
+  Face button 4 (bottom-right)                  -> button 3
+  L1 (left shoulder)                            -> button 4
+  L2 (left trigger)                             -> button 6
+  R1 (right shoulder)                           -> button 5
+  R2 (right trigger)                            -> button 7
+  D-pad Up                                      -> hat 0=(0, 1)
+  D-pad Down                                    -> hat 0=(0, -1)
+  D-pad Left                                    -> hat 0=(-1, 0)
+  D-pad Right                                   -> hat 0=(1, 0)
