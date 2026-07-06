@@ -2258,18 +2258,19 @@ offset_left = 226.0
 offset_top = 350.0
 offset_right = 256.0
 offset_bottom = 372.0
+focus_mode = 0
 theme_override_font_sizes/font_size = 12
-flat = true
 text = "RST"
+flat = true
 
 [node name="DepthResetFlashLabel" type="Label" parent="HUD/Control"]
+visible = false
 layout_mode = 1
 offset_left = 262.0
 offset_top = 350.0
 offset_right = 460.0
 offset_bottom = 372.0
-theme_override_colors/font_color = Color(1.0, 0.85, 0.3, 1.0)
-visible = false
+theme_override_colors/font_color = Color(1, 0.85, 0.3, 1)
 text = "DEPTH RESET"
 
 [node name="HeadingLabel" type="Label" parent="HUD/Control"]
@@ -2321,18 +2322,19 @@ offset_left = 226.0
 offset_top = 402.0
 offset_right = 256.0
 offset_bottom = 424.0
+focus_mode = 0
 theme_override_font_sizes/font_size = 12
-flat = true
 text = "RST"
+flat = true
 
 [node name="TurnsResetFlashLabel" type="Label" parent="HUD/Control"]
+visible = false
 layout_mode = 1
 offset_left = 262.0
 offset_top = 402.0
 offset_right = 460.0
 offset_bottom = 424.0
-theme_override_colors/font_color = Color(1.0, 0.85, 0.3, 1.0)
-visible = false
+theme_override_colors/font_color = Color(1, 0.85, 0.3, 1)
 text = "TURNS RESET"
 
 [node name="CameraModeLabel" type="Label" parent="HUD/Control"]

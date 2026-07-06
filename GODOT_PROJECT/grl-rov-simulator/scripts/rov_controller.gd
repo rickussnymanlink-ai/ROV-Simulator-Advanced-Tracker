@@ -24,6 +24,15 @@ const POSITION_HOLD_GAIN: float = 20.0
 const POSITION_HOLD_MAX_FORCE: float = 25.0
 const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 
+## Current-induced weathervaning (see _apply_weathervaning_torque) --
+## deliberately gentle relative to yaw_torque's own 0.02-0.25 range
+## (see speed_control_panel.gd): at max CURRENT STRENGTH (5.0) this
+## caps out at 0.075, comparable to yaw_torque's own default (0.05),
+## so passive drag never seriously overpowers the pilot's own thruster
+## authority at any normal turn-speed setting.
+const WEATHERVANE_GAIN: float = 0.01
+const WEATHERVANE_MAX_TORQUE_PER_STRENGTH: float = 0.015
+
 ## linear_damp and angular_damp are native RigidBody3D properties —
 ## already tunable in the Inspector — set to ~2.5 / ~4.0 on the scene node.
 
@@ -83,14 +92,20 @@ func _apply_manual_and_auto_forces() -> void:
 	## the current value, so the moment input stops the target is
 	## already correct and holds there instead of snapping back.
 	if RovState.auto_depth_enabled and absf(heave_input) <= AUTO_HOLD_INPUT_DEADZONE:
-		var target_y: float = -RovState.auto_depth_target
+		## _depth_zero_y, not a bare 0, converts the held depth back to a
+		## world Y -- auto_depth_target is expressed in the *current*
+		## depth-zero reference (see reset_depth_reference()), and this
+		## has to stay in lockstep with however that reference last
+		## moved or the hold pulls toward a stale world position instead
+		## of the depth it's actually supposed to be holding.
+		var target_y: float = _depth_zero_y - RovState.auto_depth_target
 		var y_error: float = target_y - global_position.y
 		var force_y: float = clamp(y_error * DEPTH_CORRECTION_GAIN, -heave_force, heave_force)
 		apply_central_force(Vector3.UP * force_y)
 	else:
 		apply_central_force(up * heave_input * heave_force)
 		if RovState.auto_depth_enabled:
-			RovState.auto_depth_target = -global_position.y
+			RovState.auto_depth_target = _depth_zero_y - global_position.y
 
 	var current_heading: float = fposmod(rad_to_deg(atan2(forward.x, -forward.z)), 360.0)
 	if RovState.auto_heading_enabled and absf(yaw_input) <= AUTO_HOLD_INPUT_DEADZONE:
@@ -109,8 +124,42 @@ func _apply_manual_and_auto_forces() -> void:
 		apply_torque(Vector3.UP * yaw_input * yaw_torque)
 		if RovState.auto_heading_enabled:
 			RovState.auto_heading_target = current_heading
+		else:
+			_apply_weathervaning_torque(current_heading)
 
 	_apply_position_hold(surge_input, sway_input, heave_input)
+
+
+## Passive drag effect, not a thruster: with Heading Hold off, current
+## slowly turns the nose to face into it (like a boat or any tethered
+## body weathervanes), on top of whatever manual yaw input is doing --
+## same always-on-and-stacks-with-manual-control shape as
+## _apply_water_current()'s linear push. Only runs from the branch
+## above where auto_heading_enabled is actually false, so Heading Hold
+## being on always wins outright, exactly as before this was added.
+func _apply_weathervaning_torque(current_heading: float) -> void:
+	if current_strength <= 0.0:
+		return
+
+	## Facing INTO the current means facing the direction it's coming
+	## FROM -- the reciprocal of current_direction_degrees, which is
+	## where the current flows TOWARD (see _apply_water_current()).
+	var target_heading: float = fposmod(current_direction_degrees + 180.0, 360.0)
+	var heading_error: float = wrapf(target_heading - current_heading, -180.0, 180.0)
+
+	## Same sign convention as the Heading Hold correction above:
+	## closing a positive heading_error takes negative torque here too.
+	## The gain is deliberately large relative to the clamp below, so
+	## the clamp (not the gain) sets the actual turn rate for anything
+	## but the last degree or so of approach -- a steady, gentle turn-
+	## in that eases to a stop right at the target instead of either
+	## crawling for a large initial error or snapping/overshooting a
+	## small one.
+	var max_torque: float = WEATHERVANE_MAX_TORQUE_PER_STRENGTH * current_strength
+	var torque_amount: float = clamp(
+		-heading_error * WEATHERVANE_GAIN * current_strength, -max_torque, max_torque
+	)
+	apply_torque(Vector3.UP * torque_amount)
 
 
 ## Holds RovState.position_hold_target against drift (current, residual
@@ -170,13 +219,19 @@ func _apply_upright_correction() -> void:
 	apply_torque(correction_axis * upright_correction_strength)
 
 
-## Called by hud_telemetry.gd's DEPTH reset button. Does not touch
-## RovState.auto_depth_target -- if Depth Hold is active when this is
-## pressed, the hold keeps its existing target in the old depth scale
-## rather than silently re-deriving it, since the pilot didn't ask to
-## change where the ROV is holding, only where the gauge reads zero.
+## Called by hud_telemetry.gd's DEPTH reset button. If Depth Hold is
+## active, its target is re-expressed as 0.0 in the new reference --
+## since the ROV is (to within the hold's own tolerance) already
+## sitting at the position that's about to become the new zero, this
+## holds it right where it already was rather than fighting to reach
+## a stale target computed against the old reference. Re-engaging the
+## hold on its own doesn't work here: auto_depth_target is expressed
+## in whatever reference was active when it was captured, and
+## _depth_zero_y is about to change out from under it.
 func reset_depth_reference() -> void:
 	_depth_zero_y = global_position.y
+	if RovState.auto_depth_enabled:
+		RovState.auto_depth_target = 0.0
 
 
 func _update_rov_state() -> void:
