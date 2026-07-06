@@ -3,15 +3,25 @@ extends Label
 ## controller's actual axis/button numbering has been confirmed to
 ## match the InputMap bindings in project.godot.
 ##
-## Those bindings assume Godot's standard SDL-mapped "Xbox-style"
-## joypad abstraction: axis 0/1 = left stick X/Y, axis 2/3 = right
-## stick X/Y, axis 4/5 = left/right trigger; button 0-3 = A/B/X/Y
-## (Cross/Circle/Square/Triangle on a PlayStation-shaped pad), 4 =
-## Back/Select, 6 = Start, 7/8 = L3/R3 (stick clicks), 9/10 = L1/R1,
-## 11-14 = D-pad Up/Down/Left/Right. A generic/unbranded USB pad isn't
-## guaranteed to match that layout -- push each stick to its extremes
-## and press each button while watching this readout to confirm (or
-## find and correct) which physical control produces which index.
+## The connected test unit (VID 0079 / PID 0006, a very common
+## unbranded "12-button" PlayStation-shaped USB pad) came back with
+## Input.is_joy_known() == false, meaning Godot has no SDL gamepad-DB
+## entry for it and is NOT applying its usual Xbox-style abstraction --
+## axis/button indices are raw hardware values, not remapped.
+##
+## Finalized gamepad mapping (project.godot):
+##   Axis 0/1 = left stick X/Y (yaw / heave, heave inverted -- see
+##   rov_controller.gd), axis 2/3 = right stick X/Y (lateral / surge).
+##   Button 0/1/2 = face buttons -> Position/Depth/Heading Hold.
+##   Button 4 (L1) = interact (valve/bolt toggle).
+##   Everything else (face button 3, R1, L2, R2, L3, R3, Select,
+##   Start, D-pad) is intentionally left UNBOUND, reserved for future
+##   functions (camera cycle, manipulator arm, etc.). Lights (1-6 and
+##   master) are keyboard-only by design, not on the gamepad at all.
+##
+## Push each stick to its extremes and press each button while
+## watching this readout to confirm which physical control produces
+## which index still matches the above.
 
 const AXIS_COUNT: int = 6
 const BUTTON_COUNT: int = 21
@@ -25,7 +35,13 @@ func _process(_delta: float) -> void:
 
 	var device: int = joypads[0]
 	var lines: PackedStringArray = []
-	lines.append("[GAMEPAD DEBUG] Device %d: %s" % [device, Input.get_joy_name(device)])
+	## is_joy_known: whether Godot has a recognized SDL gamepad mapping
+	## for this exact device. When false, the standard Xbox-style
+	## abstraction (named A/B/X/Y, L1/R1, trigger axes, etc.) does NOT
+	## apply -- axis/button indices below are raw hardware values, not
+	## remapped, so they may not match the assumptions the InputMap
+	## bindings in project.godot were built on.
+	lines.append("[GAMEPAD DEBUG] Device %d: %s (known mapping: %s)" % [device, Input.get_joy_name(device), "YES" if Input.is_joy_known(device) else "NO -- raw/unmapped, indices below are hardware-raw"])
 
 	var axis_parts: PackedStringArray = []
 	for axis in range(AXIS_COUNT):
