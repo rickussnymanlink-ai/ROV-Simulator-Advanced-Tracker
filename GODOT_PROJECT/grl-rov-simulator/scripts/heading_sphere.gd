@@ -231,15 +231,17 @@ func _draw() -> void:
 	## Heading stacked above the sphere -- positioned as an offset from
 	## the sphere's own top edge (not the reserved area's nominal
 	## height) so it stays correctly clear of the rotating rim labels,
-	## which sit just outside that same top edge. Left-aligned at
-	## TEXT_LEFT_X (this Control's own left edge) rather than centered,
-	## so it lines up with the DEPTH/HDG/ALT/TETHER telemetry above,
-	## which shares this Control's left edge in the scene.
+	## which sit just outside that same top edge. Centered on the
+	## sphere's own x-axis (like the reciprocal heading below it) so it
+	## sits directly in line with the N mark, rather than left-aligned
+	## with the telemetry text -- only the telemetry/hold readouts
+	## share that left edge, not the heading numbers tied to the dial.
 	var heading_font_size: int = _scaled_font_size(BASE_HEADING_FONT_SIZE)
 	var sphere_top: float = _sphere_center.y - _sphere_radius
 	var heading_text: String = "%03.1f°" % heading
+	var heading_size: Vector2 = _font.get_string_size(heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size)
 	draw_string(
-		_font, Vector2(TEXT_LEFT_X, sphere_top - BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP * _scale),
+		_font, Vector2(_sphere_center.x - heading_size.x / 2.0, sphere_top - BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP * _scale),
 		heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size, HEADING_COLOR
 	)
 
