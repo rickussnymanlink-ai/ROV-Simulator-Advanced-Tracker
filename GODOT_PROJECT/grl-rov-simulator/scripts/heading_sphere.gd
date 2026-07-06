@@ -266,12 +266,15 @@ func _draw() -> void:
 	## below the sphere -- one connected readout rather than PITCH and
 	## ROLL floating elsewhere, each anchored to the sphere's own
 	## bottom edge for the same resize-safe reasoning as the heading.
+	## Centered on the sphere's own x-axis, matching the heading number
+	## above (in line with N) so this one lines up with S.
 	var sphere_bottom: float = _sphere_center.y + _sphere_radius
 	var reciprocal_font_size: int = _scaled_font_size(BASE_RECIPROCAL_FONT_SIZE)
 	var reciprocal_heading: float = fposmod(heading + 180.0, 360.0)
 	var reciprocal_text: String = "%03.1f" % reciprocal_heading
+	var reciprocal_size: Vector2 = _font.get_string_size(reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size)
 	draw_string(
-		_font, Vector2(TEXT_LEFT_X, sphere_bottom + BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		_font, Vector2(_sphere_center.x - reciprocal_size.x / 2.0, sphere_bottom + BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
 		reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size, RECIPROCAL_COLOR
 	)
 
