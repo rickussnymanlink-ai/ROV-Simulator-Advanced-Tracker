@@ -7,6 +7,14 @@ extends Control
 ## cluster (roll above the sphere, pitch beside it), so they need the
 ## same tightly-coupled layout math as the sphere itself rather than
 ## independently-anchored Control nodes.
+##
+## The three hold indicators are RichTextLabels rather than plain
+## Labels so the status dot can be colored independently of the
+## label text (a plain Label only has one font color for its whole
+## string).
+
+const HOLD_ON_COLOR: String = "#2ecc71"
+const HOLD_OFF_COLOR: String = "#e74c3c"
 
 @export var depth_label_path: NodePath
 @export var heading_label_path: NodePath
@@ -20,9 +28,9 @@ var depth_label: Label
 var heading_label: Label
 var altitude_label: Label
 var tether_label: Label
-var position_hold_label: Label
-var depth_hold_label: Label
-var heading_hold_label: Label
+var position_hold_label: RichTextLabel
+var depth_hold_label: RichTextLabel
+var heading_hold_label: RichTextLabel
 
 
 func _ready() -> void:
@@ -40,6 +48,6 @@ func _process(_delta: float) -> void:
 	heading_label.text = "HDG: %03d°" % (int(round(RovState.heading_degrees)) % 360)
 	altitude_label.text = "ALT: %.1f M" % RovState.altitude_meters
 	tether_label.text = "TETHER: %.1f M" % RovState.tether_out_meters
-	position_hold_label.text = "POSITION HOLD: %s" % ("ON" if RovState.position_hold_enabled else "OFF")
-	depth_hold_label.text = "DEPTH HOLD: %s" % ("ON" if RovState.auto_depth_enabled else "OFF")
-	heading_hold_label.text = "HEADING HOLD: %s" % ("ON" if RovState.auto_heading_enabled else "OFF")
+	position_hold_label.text = "[color=%s]●[/color] POSITION HOLD" % (HOLD_ON_COLOR if RovState.position_hold_enabled else HOLD_OFF_COLOR)
+	depth_hold_label.text = "[color=%s]●[/color] DEPTH HOLD" % (HOLD_ON_COLOR if RovState.auto_depth_enabled else HOLD_OFF_COLOR)
+	heading_hold_label.text = "[color=%s]●[/color] HEADING HOLD" % (HOLD_ON_COLOR if RovState.auto_heading_enabled else HOLD_OFF_COLOR)

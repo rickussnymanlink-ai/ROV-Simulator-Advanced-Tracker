@@ -45,7 +45,13 @@ const GRIDLINE_STEP_DEGREES: int = 10
 const GRIDLINE_MAX_DEGREES: int = 50
 const GRIDLINE_LABEL_FONT_SIZE: int = 11
 const GRIDLINE_LABEL_COLOR: Color = Color(1, 1, 1, 0.8)
-const GRIDLINE_LABEL_INSET: float = 16.0
+## Further in from the line's rim-side end than before, so the number
+## sits comfortably clear of the outer rim ticks and N/NE/... labels.
+const GRIDLINE_LABEL_INSET: float = 22.0
+## Clear space kept between a gridline and its number -- applied on
+## the side of the line facing the sphere's center (see inward_sign in
+## _draw_gridline_row), so the line never runs through the digits.
+const GRIDLINE_LABEL_GAP: float = 3.0
 
 const COMPASS_POINTS: Array = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 const COMPASS_LABEL_FONT_SIZE: int = 13
@@ -117,7 +123,11 @@ func _ready() -> void:
 func _recompute_static_geometry() -> void:
 	var sphere_area_width: float = size.x - SIDE_MARGIN * 2.0
 	var sphere_area_height: float = size.y - HEADING_AREA_HEIGHT - BOTTOM_CLUSTER_HEIGHT
-	_sphere_radius = min(sphere_area_width, sphere_area_height) / 2.0 - 2.0
+	## Clamped to 0 rather than going negative -- the CompassDial's own
+	## anchors already keep sphere_area_height positive at any sane
+	## window size, but this keeps a pathologically squashed window
+	## from feeding draw_circle/draw_arc a negative radius.
+	_sphere_radius = max(min(sphere_area_width, sphere_area_height) / 2.0 - 2.0, 0.0)
 	_sphere_center = Vector2(size.x / 2.0, HEADING_AREA_HEIGHT + sphere_area_height / 2.0)
 
 	_gridlines = []
@@ -152,9 +162,12 @@ func _process(_delta: float) -> void:
 func _draw() -> void:
 	draw_circle(_sphere_center, _sphere_radius, FACE_COLOR)
 
+	## inward_sign points each label toward the sphere's center rather
+	## than letting it straddle its own line -- above-center rows push
+	## their label down, below-center rows push theirs up.
 	for grid in _gridlines:
-		_draw_gridline_row(_sphere_center.y - grid["y_offset"], grid["half_width"], grid["label"])
-		_draw_gridline_row(_sphere_center.y + grid["y_offset"], grid["half_width"], grid["label"])
+		_draw_gridline_row(_sphere_center.y - grid["y_offset"], grid["half_width"], grid["label"], 1.0)
+		_draw_gridline_row(_sphere_center.y + grid["y_offset"], grid["half_width"], grid["label"], -1.0)
 
 	## Rim ticks rotate with the compass rose (bearing - heading), same
 	## as the compass point labels, since they're finer detail on the
@@ -221,16 +234,28 @@ func _draw() -> void:
 ## would on an actual sphere viewed face-on (half_width = radius *
 ## cos(offset)) rather than being evenly spaced -- the label sits
 ## inset from the line's own right end so it stays inside the circle
-## rather than spilling past the rim.
-func _draw_gridline_row(y: float, half_width: float, label: String) -> void:
+## rather than spilling past the rim. Its baseline is offset using the
+## font's actual ascent/descent (not a fraction-of-height guess) so
+## the gridline never runs through the digits -- inward_sign picks
+## which side of the line (+1 below, -1 above) keeps the label facing
+## the sphere's center.
+func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign: float) -> void:
 	draw_line(
 		Vector2(_sphere_center.x - half_width, y), Vector2(_sphere_center.x + half_width, y),
 		GRIDLINE_COLOR, GRIDLINE_WIDTH
 	)
-	var label_size: Vector2 = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, GRIDLINE_LABEL_FONT_SIZE)
-	var label_origin: Vector2 = Vector2(
-		_sphere_center.x + half_width - GRIDLINE_LABEL_INSET, y + label_size.y / 4.0
-	)
+	var ascent: float = _font.get_ascent(GRIDLINE_LABEL_FONT_SIZE)
+	var descent: float = _font.get_descent(GRIDLINE_LABEL_FONT_SIZE)
+	var clearance: float = ascent if inward_sign > 0 else descent
+	var baseline_y: float = y + inward_sign * (GRIDLINE_LABEL_GAP + clearance)
+	## The innermost ring's two mirrored rows sit close enough to the
+	## center that pushing both inward would run them into each other
+	## -- clamp so each stays entirely on its own half of the sphere.
+	if inward_sign > 0:
+		baseline_y = min(baseline_y, _sphere_center.y - descent - GRIDLINE_LABEL_GAP)
+	else:
+		baseline_y = max(baseline_y, _sphere_center.y + ascent + GRIDLINE_LABEL_GAP)
+	var label_origin: Vector2 = Vector2(_sphere_center.x + half_width - GRIDLINE_LABEL_INSET, baseline_y)
 	draw_string(_font, label_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, GRIDLINE_LABEL_FONT_SIZE, GRIDLINE_LABEL_COLOR)
 
 
