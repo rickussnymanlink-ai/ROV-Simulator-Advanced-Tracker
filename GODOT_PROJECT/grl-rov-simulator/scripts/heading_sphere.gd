@@ -324,13 +324,14 @@ func _draw_hold_rows() -> void:
 
 ## A latitude line's chord shortens toward the rim exactly like it
 ## would on an actual sphere viewed face-on (half_width = radius *
-## cos(offset)) rather than being evenly spaced -- the label sits
-## inset from the line's own right end so it stays inside the circle
-## rather than spilling past the rim. Its baseline is offset using the
-## font's actual ascent/descent (not a fraction-of-height guess) so
-## the gridline never runs through the digits -- inward_sign picks
-## which side of the line (+1 below, -1 above) keeps the label facing
-## the sphere's center.
+## cos(offset)) rather than being evenly spaced -- a label sits inset
+## from EACH end of the chord (mirrored left and right) so the numbers
+## wrap symmetrically all the way around the face instead of only
+## down one side. Each label's baseline is offset using the font's
+## actual ascent/descent (not a fraction-of-height guess) so the
+## gridline never runs through the digits -- inward_sign picks which
+## side of the line (+1 below, -1 above) keeps the label facing the
+## sphere's center.
 func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign: float) -> void:
 	draw_line(
 		Vector2(_sphere_center.x - half_width, y), Vector2(_sphere_center.x + half_width, y),
@@ -350,8 +351,15 @@ func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign:
 		baseline_y = min(baseline_y, _sphere_center.y - descent - gap)
 	else:
 		baseline_y = max(baseline_y, _sphere_center.y + ascent + gap)
-	var label_origin: Vector2 = Vector2(_sphere_center.x + half_width - inset, baseline_y)
-	draw_string(_font, label_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GRIDLINE_LABEL_COLOR)
+	var label_width: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var right_origin: Vector2 = Vector2(_sphere_center.x + half_width - inset, baseline_y)
+	draw_string(_font, right_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GRIDLINE_LABEL_COLOR)
+	## Mirror of right_origin: same inset gap from the chord's left end,
+	## but measured from the label's right edge (hence -label_width)
+	## since draw_string still lays the text out left-to-right from
+	## whatever origin it's given.
+	var left_origin: Vector2 = Vector2(_sphere_center.x - half_width + inset - label_width, baseline_y)
+	draw_string(_font, left_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GRIDLINE_LABEL_COLOR)
 
 
 ## Same clockwise, 0-degrees-up convention as the rim ticks --
