@@ -1,15 +1,14 @@
 extends Control
-## Procedurally-drawn "heading sphere" gauge, replacing the flat 2D
-## compass dial with something closer to a real ROV pilot console: a
-## plain black instrument face with latitude-style gridlines every 10
-## degrees out to 50 (foreshortened the way lines of latitude are on
-## an actual sphere viewed face-on, not evenly spaced), fine 1-degree
-## rim ticks, and compass-point labels printed just OUTSIDE the rim
-## that rotate as the vehicle turns -- current heading always sits at
-## the top ("lubber line"), exactly like a real gyro heading ball,
-## rather than a needle sweeping around a fixed card. Gridlines/ticks
-## stay inside the face (fine degree detail); N/NE/E/... sit outside
-## it (coarse direction reference) so the two don't visually compete.
+## Procedurally-drawn "heading sphere" gauge: a standard compass rose,
+## the kind seen on any ship's compass or aircraft heading indicator --
+## a plain black instrument face with 1-degree rim ticks (major every
+## 10), a numbered degree scale every 30 degrees (000/030/060/.../330)
+## just inside the rim, and compass-point letters (N/NE/E/...) just
+## outside it. All three rotate together as the vehicle turns, in
+## clockwise/true-bearing order -- current heading always sits at the
+## top ("lubber line"), exactly like a real gyro heading ball, rather
+## than a needle sweeping around a fixed card. Numbers sit inside the
+## rim and letters outside it so the two don't visually compete.
 ##
 ## Pitch/roll and the three auto-hold indicators are drawn here too
 ## rather than as separate Labels elsewhere, since the whole point is
@@ -29,11 +28,12 @@ extends Control
 ## shrinks together proportionally instead of clipping or overlapping
 ## while a small window keeps forcing full-size text into less room.
 ##
-## The rim ticks and gridlines only depend on _sphere_radius, not
-## heading, so they're computed once in _ready() (and again only via
-## the resized signal) rather than rebuilt every _draw() call -- only
-## the compass labels, lubber line, hold dots, and live text values
-## actually depend on RovState and need recomputing as it changes.
+## The rim ticks only depend on _sphere_radius, not heading, so
+## they're computed once in _ready() (and again only via the resized
+## signal) rather than rebuilt every _draw() call -- only the degree
+## scale, compass labels, lubber line, hold dots, and live text values
+## actually depend on RovState (current heading) and need recomputing
+## every frame.
 
 const FACE_COLOR: Color = Color(0, 0, 0, 1)
 const RIM_COLOR: Color = Color(1, 1, 1, 1)
@@ -48,19 +48,14 @@ const BASE_RIM_TICK_MAJOR_LENGTH: float = 8.0
 const BASE_RIM_TICK_MAJOR_WIDTH: float = 2.0
 const RIM_TICK_MAJOR_COLOR: Color = Color(1, 1, 1, 0.95)
 
-const GRIDLINE_COLOR: Color = Color(1, 1, 1, 0.45)
-const BASE_GRIDLINE_WIDTH: float = 1.0
-const GRIDLINE_STEP_DEGREES: int = 10
-const GRIDLINE_MAX_DEGREES: int = 50
-const BASE_GRIDLINE_LABEL_FONT_SIZE: int = 11
-const GRIDLINE_LABEL_COLOR: Color = Color(1, 1, 1, 0.8)
-## Further in from the line's rim-side end than before, so the number
-## sits comfortably clear of the outer rim ticks and N/NE/... labels.
-const BASE_GRIDLINE_LABEL_INSET: float = 22.0
-## Clear space kept between a gridline and its number -- applied on
-## the side of the line facing the sphere's center (see inward_sign in
-## _draw_gridline_row), so the line never runs through the digits.
-const BASE_GRIDLINE_LABEL_GAP: float = 3.0
+## Standard compass-rose degree scale -- 000/030/060/.../330, printed
+## just inside the rim, rotating with the card the same as the rim
+## ticks and compass-point letters (not a specialized gauge with
+## foreshortened/mirrored gridlines).
+const DEGREE_LABEL_STEP_DEGREES: int = 30
+const BASE_DEGREE_LABEL_FONT_SIZE: int = 11
+const DEGREE_LABEL_COLOR: Color = Color(1, 1, 1, 0.8)
+const BASE_DEGREE_LABEL_INSET: float = 18.0
 
 const COMPASS_POINTS: Array = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 const BASE_COMPASS_LABEL_FONT_SIZE: int = 13
@@ -143,7 +138,6 @@ const CIRCLE_ARC_POINTS: int = 48
 var _sphere_center: Vector2
 var _sphere_radius: float
 var _scale: float = 1.0
-var _gridlines: Array
 var _rim_ticks: Array
 var _font: Font
 
@@ -172,17 +166,6 @@ func _recompute_static_geometry() -> void:
 	## cluster's left edge, rather than centered across the Control's
 	## full (wider, unused-space-on-the-right) width.
 	_sphere_center = Vector2(TEXT_LEFT_X + _sphere_radius, hold_area_height + heading_area_height + _sphere_radius)
-
-	_gridlines = []
-	var offset_degrees: int = GRIDLINE_STEP_DEGREES
-	while offset_degrees <= GRIDLINE_MAX_DEGREES:
-		var phi: float = deg_to_rad(float(offset_degrees))
-		_gridlines.append({
-			"y_offset": sin(phi) * _sphere_radius,
-			"half_width": cos(phi) * _sphere_radius,
-			"label": str(offset_degrees),
-		})
-		offset_degrees += GRIDLINE_STEP_DEGREES
 
 	## Rim tick geometry only depends on _sphere_radius, not heading --
 	## the rose rotation is applied at draw time as a per-frame angular
@@ -214,13 +197,6 @@ func _draw() -> void:
 
 	draw_circle(_sphere_center, _sphere_radius, FACE_COLOR)
 
-	## inward_sign points each label toward the sphere's center rather
-	## than letting it straddle its own line -- above-center rows push
-	## their label down, below-center rows push theirs up.
-	for grid in _gridlines:
-		_draw_gridline_row(_sphere_center.y - grid["y_offset"], grid["half_width"], grid["label"], 1.0)
-		_draw_gridline_row(_sphere_center.y + grid["y_offset"], grid["half_width"], grid["label"], -1.0)
-
 	## Rim ticks rotate with the compass rose (bearing - heading), same
 	## as the compass point labels, since they're finer detail on the
 	## same rotating card rather than a separate fixed reference.
@@ -233,6 +209,14 @@ func _draw() -> void:
 		draw_line(inner, outer, tick["color"], tick["width"])
 
 	draw_arc(_sphere_center, _sphere_radius, 0, TAU, CIRCLE_ARC_POINTS, RIM_COLOR, BASE_RIM_WIDTH * _scale)
+
+	## Standard clockwise 000-330 degree scale, just inside the rim --
+	## same rotating-card convention as the ticks and compass letters,
+	## not tied to those letters' 45-degree spacing.
+	var degree_label_font_size: int = _scaled_font_size(BASE_DEGREE_LABEL_FONT_SIZE)
+	for bearing_degrees in range(0, 360, DEGREE_LABEL_STEP_DEGREES):
+		var degree_text: String = "%03d" % bearing_degrees
+		_draw_degree_label(bearing_degrees - heading, degree_text, degree_label_font_size)
 
 	var compass_label_font_size: int = _scaled_font_size(BASE_COMPASS_LABEL_FONT_SIZE)
 	for i in range(COMPASS_POINTS.size()):
@@ -322,52 +306,28 @@ func _draw_hold_rows() -> void:
 		draw_circle(dot_center, dot_radius, HOLD_ON_COLOR if states[i] else HOLD_OFF_COLOR)
 
 
-## A latitude line's chord shortens toward the rim exactly like it
-## would on an actual sphere viewed face-on (half_width = radius *
-## cos(offset)) rather than being evenly spaced -- a label sits inset
-## from EACH end of the chord (mirrored left and right) so the numbers
-## wrap symmetrically all the way around the face instead of only
-## down one side. Each label's baseline is offset using the font's
-## actual ascent/descent (not a fraction-of-height guess) so the
-## gridline never runs through the digits -- inward_sign picks which
-## side of the line (+1 below, -1 above) keeps the label facing the
-## sphere's center.
-func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign: float) -> void:
-	draw_line(
-		Vector2(_sphere_center.x - half_width, y), Vector2(_sphere_center.x + half_width, y),
-		GRIDLINE_COLOR, max(1.0, BASE_GRIDLINE_WIDTH * _scale)
-	)
-	var font_size: int = _scaled_font_size(BASE_GRIDLINE_LABEL_FONT_SIZE)
-	var gap: float = BASE_GRIDLINE_LABEL_GAP * _scale
-	var inset: float = BASE_GRIDLINE_LABEL_INSET * _scale
-	var ascent: float = _font.get_ascent(font_size)
-	var descent: float = _font.get_descent(font_size)
-	var clearance: float = ascent if inward_sign > 0 else descent
-	var baseline_y: float = y + inward_sign * (gap + clearance)
-	## The innermost ring's two mirrored rows sit close enough to the
-	## center that pushing both inward would run them into each other
-	## -- clamp so each stays entirely on its own half of the sphere.
-	if inward_sign > 0:
-		baseline_y = min(baseline_y, _sphere_center.y - descent - gap)
-	else:
-		baseline_y = max(baseline_y, _sphere_center.y + ascent + gap)
-	var label_width: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var right_origin: Vector2 = Vector2(_sphere_center.x + half_width - inset, baseline_y)
-	draw_string(_font, right_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GRIDLINE_LABEL_COLOR)
-	## Mirror of right_origin: same inset gap from the chord's left end,
-	## but measured from the label's right edge (hence -label_width)
-	## since draw_string still lays the text out left-to-right from
-	## whatever origin it's given.
-	var left_origin: Vector2 = Vector2(_sphere_center.x - half_width + inset - label_width, baseline_y)
-	draw_string(_font, left_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GRIDLINE_LABEL_COLOR)
+## Same clockwise, 0-degrees-up convention as the rim ticks and
+## compass-point letters -- angle_degrees is this bearing minus current
+## heading, so the number matching the current heading lands at the
+## top, under the lubber line. Placed just INSIDE the rim (radius -
+## inset), the mirror image of _draw_rim_label's outside placement, so
+## the numeric scale and the letter scale sit on opposite sides of the
+## rim instead of competing for the same space.
+func _draw_degree_label(angle_degrees: float, text: String, font_size: int) -> void:
+	var inset: float = BASE_DEGREE_LABEL_INSET * _scale
+	var angle_rad: float = deg_to_rad(angle_degrees)
+	var point: Vector2 = _sphere_center + Vector2(sin(angle_rad), -cos(angle_rad)) * (_sphere_radius - inset)
+	var text_size: Vector2 = _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+	var origin: Vector2 = Vector2(point.x - text_size.x / 2.0, point.y + text_size.y / 4.0)
+	draw_string(_font, origin, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, DEGREE_LABEL_COLOR)
 
 
 ## Same clockwise, 0-degrees-up convention as the rim ticks --
 ## angle_degrees is the compass point's bearing minus current heading,
 ## so whichever point matches the current heading lands at the top,
 ## under the lubber line. Placed just OUTSIDE the rim (radius + outset)
-## rather than inside, so the coarse compass points and the fine
-## gridline/tick detail don't visually compete for the same space.
+## rather than inside, so the letters and the numeric degree scale
+## (just inside the rim) don't visually compete for the same space.
 func _draw_rim_label(angle_degrees: float, text: String, font_size: int) -> void:
 	var outset: float = BASE_COMPASS_LABEL_OUTSET * _scale
 	var angle_rad: float = deg_to_rad(angle_degrees)
