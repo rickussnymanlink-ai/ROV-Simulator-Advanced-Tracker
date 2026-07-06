@@ -2235,8 +2235,6 @@ depth_label_path = NodePath("DepthLabel")
 heading_label_path = NodePath("HeadingLabel")
 altitude_label_path = NodePath("AltitudeLabel")
 tether_label_path = NodePath("TetherLabel")
-pitch_label_path = NodePath("PitchLabel")
-roll_label_path = NodePath("RollLabel")
 position_hold_label_path = NodePath("PositionHoldLabel")
 depth_hold_label_path = NodePath("DepthHoldLabel")
 heading_hold_label_path = NodePath("HeadingHoldLabel")
@@ -2245,44 +2243,43 @@ heading_hold_label_path = NodePath("HeadingHoldLabel")
 layout_mode = 1
 offset_left = 20.0
 offset_top = 350.0
-offset_right = 220.0
-offset_bottom = 373.0
+offset_right = 118.0
+offset_bottom = 372.0
 text = "DEPTH: 0.0 M"
 
 [node name="HeadingLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 20.0
-offset_top = 374.0
+offset_left = 122.0
+offset_top = 350.0
 offset_right = 220.0
-offset_bottom = 397.0
+offset_bottom = 372.0
 text = "HDG: 000°"
 
 [node name="CompassDial" type="Control" parent="HUD/Control"]
 layout_mode = 1
-anchors_preset = 2
-anchor_top = 1.0
+anchors_preset = -1
 anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = -308.0
-offset_right = 232.0
-offset_bottom = -38.0
-grow_vertical = 0
+offset_top = 408.0
+offset_right = 285.0
+offset_bottom = -20.0
+grow_vertical = 2
 script = ExtResource("17_headingsphere")
 
 [node name="AltitudeLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 offset_left = 20.0
-offset_top = 398.0
-offset_right = 220.0
-offset_bottom = 421.0
+offset_top = 376.0
+offset_right = 118.0
+offset_bottom = 398.0
 text = "ALT: 0.0 M"
 
 [node name="TetherLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 20.0
-offset_top = 422.0
+offset_left = 122.0
+offset_top = 376.0
 offset_right = 220.0
-offset_bottom = 445.0
+offset_bottom = 398.0
 text = "TETHER: 0.0 M"
 
 [node name="PositionHoldLabel" type="Label" parent="HUD/Control"]
@@ -2320,30 +2317,6 @@ offset_right = -174.0
 offset_bottom = 297.0
 grow_horizontal = 0
 text = "HEADING HOLD: OFF"
-
-[node name="PitchLabel" type="Label" parent="HUD/Control"]
-layout_mode = 1
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 570.0
-offset_top = -190.0
-offset_right = 770.0
-offset_bottom = -167.0
-grow_vertical = 0
-text = "PITCH: +0.0°"
-
-[node name="RollLabel" type="Label" parent="HUD/Control"]
-layout_mode = 1
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 570.0
-offset_top = -166.0
-offset_right = 770.0
-offset_bottom = -143.0
-grow_vertical = 0
-text = "ROLL: +0.0°"
 
 [node name="CameraModeLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
