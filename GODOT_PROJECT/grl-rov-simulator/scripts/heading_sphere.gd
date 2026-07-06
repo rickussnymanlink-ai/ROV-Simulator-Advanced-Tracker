@@ -11,78 +11,99 @@ extends Control
 ## stay inside the face (fine degree detail); N/NE/E/... sit outside
 ## it (coarse direction reference) so the two don't visually compete.
 ##
-## Pitch and roll are drawn here too rather than as separate Labels
-## elsewhere, since the whole point is one connected instrument
-## cluster: heading number above the sphere, reciprocal heading below
-## it, then PITCH and ROLL stacked underneath that -- all sharing this
-## Control's own layout math instead of being independently positioned
-## and drifting out of alignment with the sphere whenever it's resized.
-## PITCH and ROLL each get their own color so the two numbers are
-## distinguishable at a glance without reading the labels.
+## Pitch/roll and the three auto-hold indicators are drawn here too
+## rather than as separate Labels elsewhere, since the whole point is
+## one connected instrument cluster, top to bottom: hold status dots,
+## heading number, sphere, reciprocal heading, then PITCH and ROLL --
+## all sharing this Control's own layout math instead of being
+## independently positioned and drifting out of alignment whenever
+## it's resized.
 ##
-## The rim ticks and gridlines never change once the Control's size is
-## set, so they're computed once in _ready() (and again only via the
-## resized signal) rather than rebuilt every _draw() call -- only the
-## compass labels, lubber line, and the five live text values actually
-## depend on RovState and need recomputing as it changes.
+## Every size in the cluster (sphere radius, font sizes, gaps, tick
+## lengths) is expressed as a BASE_* constant tuned at _scale == 1.0,
+## then multiplied by _scale at draw/layout time. _scale itself is
+## how much of the full design's total height actually fits in this
+## Control's current size -- so on a short window the whole cluster
+## shrinks together proportionally instead of clipping or overlapping
+## while a small window keeps forcing full-size text into less room.
+##
+## The rim ticks and gridlines only depend on _sphere_radius, not
+## heading, so they're computed once in _ready() (and again only via
+## the resized signal) rather than rebuilt every _draw() call -- only
+## the compass labels, lubber line, hold dots, and live text values
+## actually depend on RovState and need recomputing as it changes.
 
 const FACE_COLOR: Color = Color(0, 0, 0, 1)
 const RIM_COLOR: Color = Color(1, 1, 1, 1)
-const RIM_WIDTH: float = 3.0
+const BASE_RIM_WIDTH: float = 3.0
 
 const RIM_TICK_STEP_DEGREES: int = 1
 const RIM_TICK_MAJOR_STEP_DEGREES: int = 10
-const RIM_TICK_MINOR_LENGTH: float = 4.0
-const RIM_TICK_MINOR_WIDTH: float = 1.0
+const BASE_RIM_TICK_MINOR_LENGTH: float = 4.0
+const BASE_RIM_TICK_MINOR_WIDTH: float = 1.0
 const RIM_TICK_MINOR_COLOR: Color = Color(1, 1, 1, 0.55)
-const RIM_TICK_MAJOR_LENGTH: float = 8.0
-const RIM_TICK_MAJOR_WIDTH: float = 2.0
+const BASE_RIM_TICK_MAJOR_LENGTH: float = 8.0
+const BASE_RIM_TICK_MAJOR_WIDTH: float = 2.0
 const RIM_TICK_MAJOR_COLOR: Color = Color(1, 1, 1, 0.95)
 
 const GRIDLINE_COLOR: Color = Color(1, 1, 1, 0.45)
-const GRIDLINE_WIDTH: float = 1.0
+const BASE_GRIDLINE_WIDTH: float = 1.0
 const GRIDLINE_STEP_DEGREES: int = 10
 const GRIDLINE_MAX_DEGREES: int = 50
-const GRIDLINE_LABEL_FONT_SIZE: int = 11
+const BASE_GRIDLINE_LABEL_FONT_SIZE: int = 11
 const GRIDLINE_LABEL_COLOR: Color = Color(1, 1, 1, 0.8)
 ## Further in from the line's rim-side end than before, so the number
 ## sits comfortably clear of the outer rim ticks and N/NE/... labels.
-const GRIDLINE_LABEL_INSET: float = 22.0
+const BASE_GRIDLINE_LABEL_INSET: float = 22.0
 ## Clear space kept between a gridline and its number -- applied on
 ## the side of the line facing the sphere's center (see inward_sign in
 ## _draw_gridline_row), so the line never runs through the digits.
-const GRIDLINE_LABEL_GAP: float = 3.0
+const BASE_GRIDLINE_LABEL_GAP: float = 3.0
 
 const COMPASS_POINTS: Array = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-const COMPASS_LABEL_FONT_SIZE: int = 13
+const BASE_COMPASS_LABEL_FONT_SIZE: int = 13
 const COMPASS_LABEL_COLOR: Color = Color(1, 1, 1, 0.9)
-const COMPASS_LABEL_OUTSET: float = 8.0
+const BASE_COMPASS_LABEL_OUTSET: float = 8.0
 
 const LUBBER_LINE_COLOR: Color = Color(1.0, 0.5, 0.3, 1.0)
-const LUBBER_LINE_LENGTH: float = 10.0
-const LUBBER_LINE_WIDTH: float = 3.0
+const BASE_LUBBER_LINE_LENGTH: float = 10.0
+const BASE_LUBBER_LINE_WIDTH: float = 3.0
 
-const HEADING_FONT_SIZE: int = 24
+const BASE_HEADING_FONT_SIZE: int = 24
 const HEADING_COLOR: Color = Color(1, 1, 1, 1)
-const RECIPROCAL_FONT_SIZE: int = 16
+const BASE_RECIPROCAL_FONT_SIZE: int = 16
 const RECIPROCAL_COLOR: Color = Color(1, 1, 1, 0.85)
-const PITCH_FONT_SIZE: int = 14
+const BASE_PITCH_FONT_SIZE: int = 14
 ## Cyan -- distinct from ROLL_COLOR and from the orange lubber line.
 const PITCH_COLOR: Color = Color(0.3, 0.85, 1.0, 1.0)
-const ROLL_FONT_SIZE: int = 14
+const BASE_ROLL_FONT_SIZE: int = 14
 ## Yellow -- distinct from PITCH_COLOR and from the orange lubber line.
 const ROLL_COLOR: Color = Color(1.0, 0.85, 0.2, 1.0)
 
-## Vertical space above/below the sphere reserved for the heading
-## number and for the reciprocal+PITCH+ROLL stack respectively --
-## the sphere itself fills whatever is left after these two are
-## subtracted from the Control's size.
-const HEADING_AREA_HEIGHT: float = 58.0
-const BOTTOM_CLUSTER_HEIGHT: float = 76.0
-## Keeps the rotating N/E/S/W rim labels (radius + COMPASS_LABEL_OUTSET
-## plus their own text width) clear of this Control's own left/right
-## edges now that the sphere is centered across the full width.
-const SIDE_MARGIN: float = 30.0
+## The three auto-hold indicators, stacked above the heading number --
+## grouped into this same cluster (rather than floating elsewhere on
+## the HUD) since they're all ROV-state readouts belonging with the
+## heading/pitch/roll instrument, and need the same scaling.
+const HOLD_ROWS: Array = ["POSITION HOLD", "DEPTH HOLD", "HEADING HOLD"]
+const BASE_HOLD_FONT_SIZE: int = 16
+const HOLD_LABEL_COLOR: Color = Color(1, 1, 1, 1)
+const HOLD_ON_COLOR: Color = Color(0.18, 0.8, 0.44, 1.0)
+const HOLD_OFF_COLOR: Color = Color(0.91, 0.3, 0.24, 1.0)
+const BASE_HOLD_DOT_RADIUS: float = 5.0
+const BASE_HOLD_DOT_TEXT_GAP: float = 8.0
+const BASE_HOLD_ROW_HEIGHT: float = 24.0
+
+## "Design" (_scale == 1.0) dimensions this whole cluster is tuned
+## for. _scale shrinks every one of these in lockstep when the
+## available viewport height can't fit the full design, instead of
+## letting a small window clip or overlap it.
+const BASE_SPHERE_RADIUS: float = 100.0
+const BASE_HOLD_AREA_HEIGHT: float = 78.0
+const BASE_HEADING_AREA_HEIGHT: float = 58.0
+const BASE_BOTTOM_CLUSTER_HEIGHT: float = 76.0
+## Never shrink past this fraction of full size -- below it the text
+## would stop being legible regardless of how little room is left.
+const MIN_SCALE: float = 0.45
 
 ## Heading text is positioned as an offset from the sphere's own top
 ## edge (computed at draw time) rather than from the top of the
@@ -93,19 +114,20 @@ const SIDE_MARGIN: float = 30.0
 ## of an independent guess that only happens to not collide at one
 ## particular size. Reciprocal/PITCH/ROLL below the sphere follow the
 ## same reasoning, anchored to the sphere's bottom edge.
-const HEADING_BASELINE_ABOVE_SPHERE_TOP: float = 42.0
+const BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP: float = 42.0
 ## The rim's own "S" label sits just below the sphere's bottom edge
 ## too (radius + COMPASS_LABEL_OUTSET), so the reciprocal baseline
 ## needs enough clearance past that label's own extent to not overlap
 ## it -- 30px covers the label's ascent plus a small gap.
-const RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM: float = 30.0
-const PITCH_BASELINE_BELOW_SPHERE_BOTTOM: float = 48.0
-const ROLL_BASELINE_BELOW_SPHERE_BOTTOM: float = 66.0
+const BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM: float = 30.0
+const BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM: float = 48.0
+const BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM: float = 66.0
 
 const CIRCLE_ARC_POINTS: int = 48
 
 var _sphere_center: Vector2
 var _sphere_radius: float
+var _scale: float = 1.0
 var _gridlines: Array
 var _rim_ticks: Array
 var _font: Font
@@ -121,14 +143,16 @@ func _ready() -> void:
 ## heading, so it only needs to run once at startup (and again if the
 ## element is ever resized) rather than every frame.
 func _recompute_static_geometry() -> void:
-	var sphere_area_width: float = size.x - SIDE_MARGIN * 2.0
-	var sphere_area_height: float = size.y - HEADING_AREA_HEIGHT - BOTTOM_CLUSTER_HEIGHT
-	## Clamped to 0 rather than going negative -- the CompassDial's own
-	## anchors already keep sphere_area_height positive at any sane
-	## window size, but this keeps a pathologically squashed window
-	## from feeding draw_circle/draw_arc a negative radius.
-	_sphere_radius = max(min(sphere_area_width, sphere_area_height) / 2.0 - 2.0, 0.0)
-	_sphere_center = Vector2(size.x / 2.0, HEADING_AREA_HEIGHT + sphere_area_height / 2.0)
+	var base_total_height: float = BASE_HOLD_AREA_HEIGHT + BASE_HEADING_AREA_HEIGHT + BASE_SPHERE_RADIUS * 2.0 + BASE_BOTTOM_CLUSTER_HEIGHT
+	## Capped at 1.0 so a generously tall window doesn't blow the
+	## cluster up past its tuned design size -- only shrinking below
+	## that design ever kicks in, on short windows.
+	_scale = clamp(size.y / base_total_height, MIN_SCALE, 1.0)
+
+	_sphere_radius = BASE_SPHERE_RADIUS * _scale
+	var hold_area_height: float = BASE_HOLD_AREA_HEIGHT * _scale
+	var heading_area_height: float = BASE_HEADING_AREA_HEIGHT * _scale
+	_sphere_center = Vector2(size.x / 2.0, hold_area_height + heading_area_height + _sphere_radius)
 
 	_gridlines = []
 	var offset_degrees: int = GRIDLINE_STEP_DEGREES
@@ -149,8 +173,8 @@ func _recompute_static_geometry() -> void:
 		var is_major: bool = tick_degrees % RIM_TICK_MAJOR_STEP_DEGREES == 0
 		_rim_ticks.append({
 			"bearing": float(tick_degrees),
-			"length": RIM_TICK_MAJOR_LENGTH if is_major else RIM_TICK_MINOR_LENGTH,
-			"width": RIM_TICK_MAJOR_WIDTH if is_major else RIM_TICK_MINOR_WIDTH,
+			"length": (BASE_RIM_TICK_MAJOR_LENGTH if is_major else BASE_RIM_TICK_MINOR_LENGTH) * _scale,
+			"width": (BASE_RIM_TICK_MAJOR_WIDTH if is_major else BASE_RIM_TICK_MINOR_WIDTH) * _scale,
 			"color": RIM_TICK_MAJOR_COLOR if is_major else RIM_TICK_MINOR_COLOR,
 		})
 
@@ -159,7 +183,13 @@ func _process(_delta: float) -> void:
 	queue_redraw()
 
 
+func _scaled_font_size(base_size: int) -> int:
+	return max(1, int(round(base_size * _scale)))
+
+
 func _draw() -> void:
+	_draw_hold_rows()
+
 	draw_circle(_sphere_center, _sphere_radius, FACE_COLOR)
 
 	## inward_sign points each label toward the sphere's center rather
@@ -180,26 +210,28 @@ func _draw() -> void:
 		var inner: Vector2 = _sphere_center + direction * (_sphere_radius - tick["length"])
 		draw_line(inner, outer, tick["color"], tick["width"])
 
-	draw_arc(_sphere_center, _sphere_radius, 0, TAU, CIRCLE_ARC_POINTS, RIM_COLOR, RIM_WIDTH)
+	draw_arc(_sphere_center, _sphere_radius, 0, TAU, CIRCLE_ARC_POINTS, RIM_COLOR, BASE_RIM_WIDTH * _scale)
 
+	var compass_label_font_size: int = _scaled_font_size(BASE_COMPASS_LABEL_FONT_SIZE)
 	for i in range(COMPASS_POINTS.size()):
 		var bearing: float = i * 45.0
-		_draw_rim_label(bearing - heading, COMPASS_POINTS[i])
+		_draw_rim_label(bearing - heading, COMPASS_POINTS[i], compass_label_font_size)
 
 	var lubber_inner: Vector2 = _sphere_center + Vector2(0, -_sphere_radius)
-	var lubber_outer: Vector2 = _sphere_center + Vector2(0, -_sphere_radius - LUBBER_LINE_LENGTH)
-	draw_line(lubber_inner, lubber_outer, LUBBER_LINE_COLOR, LUBBER_LINE_WIDTH)
+	var lubber_outer: Vector2 = _sphere_center + Vector2(0, -_sphere_radius - BASE_LUBBER_LINE_LENGTH * _scale)
+	draw_line(lubber_inner, lubber_outer, LUBBER_LINE_COLOR, BASE_LUBBER_LINE_WIDTH * _scale)
 
 	## Heading stacked above the sphere -- positioned as an offset from
 	## the sphere's own top edge (not the reserved area's nominal
 	## height) so it stays correctly clear of the rotating rim labels,
 	## which sit just outside that same top edge.
+	var heading_font_size: int = _scaled_font_size(BASE_HEADING_FONT_SIZE)
 	var sphere_top: float = _sphere_center.y - _sphere_radius
 	var heading_text: String = "%03.1f°" % heading
-	var heading_size: Vector2 = _font.get_string_size(heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, HEADING_FONT_SIZE)
+	var heading_size: Vector2 = _font.get_string_size(heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - heading_size.x / 2.0, sphere_top - HEADING_BASELINE_ABOVE_SPHERE_TOP),
-		heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, HEADING_FONT_SIZE, HEADING_COLOR
+		_font, Vector2(_sphere_center.x - heading_size.x / 2.0, sphere_top - BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP * _scale),
+		heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size, HEADING_COLOR
 	)
 
 	## Reciprocal heading, then PITCH and ROLL stacked directly beneath
@@ -207,27 +239,53 @@ func _draw() -> void:
 	## and ROLL floating elsewhere, each anchored to the sphere's own
 	## bottom edge for the same resize-safe reasoning as the heading.
 	var sphere_bottom: float = _sphere_center.y + _sphere_radius
+	var reciprocal_font_size: int = _scaled_font_size(BASE_RECIPROCAL_FONT_SIZE)
 	var reciprocal_heading: float = fposmod(heading + 180.0, 360.0)
 	var reciprocal_text: String = "%03.1f" % reciprocal_heading
-	var reciprocal_size: Vector2 = _font.get_string_size(reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, RECIPROCAL_FONT_SIZE)
+	var reciprocal_size: Vector2 = _font.get_string_size(reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - reciprocal_size.x / 2.0, sphere_bottom + RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM),
-		reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, RECIPROCAL_FONT_SIZE, RECIPROCAL_COLOR
+		_font, Vector2(_sphere_center.x - reciprocal_size.x / 2.0, sphere_bottom + BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size, RECIPROCAL_COLOR
 	)
 
+	var pitch_font_size: int = _scaled_font_size(BASE_PITCH_FONT_SIZE)
 	var pitch_text: String = "PITCH: %+.1f°" % RovState.pitch_degrees
-	var pitch_size: Vector2 = _font.get_string_size(pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, PITCH_FONT_SIZE)
+	var pitch_size: Vector2 = _font.get_string_size(pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - pitch_size.x / 2.0, sphere_bottom + PITCH_BASELINE_BELOW_SPHERE_BOTTOM),
-		pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, PITCH_FONT_SIZE, PITCH_COLOR
+		_font, Vector2(_sphere_center.x - pitch_size.x / 2.0, sphere_bottom + BASE_PITCH_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size, PITCH_COLOR
 	)
 
+	var roll_font_size: int = _scaled_font_size(BASE_ROLL_FONT_SIZE)
 	var roll_text: String = "ROLL: %+.1f°" % RovState.roll_degrees
-	var roll_size: Vector2 = _font.get_string_size(roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, ROLL_FONT_SIZE)
+	var roll_size: Vector2 = _font.get_string_size(roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size)
 	draw_string(
-		_font, Vector2(_sphere_center.x - roll_size.x / 2.0, sphere_bottom + ROLL_BASELINE_BELOW_SPHERE_BOTTOM),
-		roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, ROLL_FONT_SIZE, ROLL_COLOR
+		_font, Vector2(_sphere_center.x - roll_size.x / 2.0, sphere_bottom + BASE_ROLL_BASELINE_BELOW_SPHERE_BOTTOM * _scale),
+		roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size, ROLL_COLOR
 	)
+
+
+## The three auto-hold states, stacked in this Control's own top
+## margin (above the heading number) and centered on the sphere's own
+## x-axis so the whole cluster reads as one column. A colored dot
+## (green enabled, red disabled) reads faster at a glance than an
+## ON/OFF text suffix.
+func _draw_hold_rows() -> void:
+	var font_size: int = _scaled_font_size(BASE_HOLD_FONT_SIZE)
+	var dot_radius: float = BASE_HOLD_DOT_RADIUS * _scale
+	var dot_text_gap: float = BASE_HOLD_DOT_TEXT_GAP * _scale
+	var row_height: float = BASE_HOLD_ROW_HEIGHT * _scale
+	var states: Array = [RovState.position_hold_enabled, RovState.auto_depth_enabled, RovState.auto_heading_enabled]
+	for i in range(HOLD_ROWS.size()):
+		var label: String = HOLD_ROWS[i]
+		var row_center_y: float = row_height * (i + 0.5)
+		var text_size: Vector2 = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+		var total_width: float = dot_radius * 2.0 + dot_text_gap + text_size.x
+		var row_left: float = _sphere_center.x - total_width / 2.0
+		var dot_center: Vector2 = Vector2(row_left + dot_radius, row_center_y)
+		draw_circle(dot_center, dot_radius, HOLD_ON_COLOR if states[i] else HOLD_OFF_COLOR)
+		var text_origin: Vector2 = Vector2(row_left + dot_radius * 2.0 + dot_text_gap, row_center_y + text_size.y / 4.0)
+		draw_string(_font, text_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, HOLD_LABEL_COLOR)
 
 
 ## A latitude line's chord shortens toward the rim exactly like it
@@ -242,21 +300,24 @@ func _draw() -> void:
 func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign: float) -> void:
 	draw_line(
 		Vector2(_sphere_center.x - half_width, y), Vector2(_sphere_center.x + half_width, y),
-		GRIDLINE_COLOR, GRIDLINE_WIDTH
+		GRIDLINE_COLOR, BASE_GRIDLINE_WIDTH * _scale
 	)
-	var ascent: float = _font.get_ascent(GRIDLINE_LABEL_FONT_SIZE)
-	var descent: float = _font.get_descent(GRIDLINE_LABEL_FONT_SIZE)
+	var font_size: int = _scaled_font_size(BASE_GRIDLINE_LABEL_FONT_SIZE)
+	var gap: float = BASE_GRIDLINE_LABEL_GAP * _scale
+	var inset: float = BASE_GRIDLINE_LABEL_INSET * _scale
+	var ascent: float = _font.get_ascent(font_size)
+	var descent: float = _font.get_descent(font_size)
 	var clearance: float = ascent if inward_sign > 0 else descent
-	var baseline_y: float = y + inward_sign * (GRIDLINE_LABEL_GAP + clearance)
+	var baseline_y: float = y + inward_sign * (gap + clearance)
 	## The innermost ring's two mirrored rows sit close enough to the
 	## center that pushing both inward would run them into each other
 	## -- clamp so each stays entirely on its own half of the sphere.
 	if inward_sign > 0:
-		baseline_y = min(baseline_y, _sphere_center.y - descent - GRIDLINE_LABEL_GAP)
+		baseline_y = min(baseline_y, _sphere_center.y - descent - gap)
 	else:
-		baseline_y = max(baseline_y, _sphere_center.y + ascent + GRIDLINE_LABEL_GAP)
-	var label_origin: Vector2 = Vector2(_sphere_center.x + half_width - GRIDLINE_LABEL_INSET, baseline_y)
-	draw_string(_font, label_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, GRIDLINE_LABEL_FONT_SIZE, GRIDLINE_LABEL_COLOR)
+		baseline_y = max(baseline_y, _sphere_center.y + ascent + gap)
+	var label_origin: Vector2 = Vector2(_sphere_center.x + half_width - inset, baseline_y)
+	draw_string(_font, label_origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GRIDLINE_LABEL_COLOR)
 
 
 ## Same clockwise, 0-degrees-up convention as the rim ticks --
@@ -265,9 +326,10 @@ func _draw_gridline_row(y: float, half_width: float, label: String, inward_sign:
 ## under the lubber line. Placed just OUTSIDE the rim (radius + outset)
 ## rather than inside, so the coarse compass points and the fine
 ## gridline/tick detail don't visually compete for the same space.
-func _draw_rim_label(angle_degrees: float, text: String) -> void:
+func _draw_rim_label(angle_degrees: float, text: String, font_size: int) -> void:
+	var outset: float = BASE_COMPASS_LABEL_OUTSET * _scale
 	var angle_rad: float = deg_to_rad(angle_degrees)
-	var point: Vector2 = _sphere_center + Vector2(sin(angle_rad), -cos(angle_rad)) * (_sphere_radius + COMPASS_LABEL_OUTSET)
-	var text_size: Vector2 = _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, COMPASS_LABEL_FONT_SIZE)
+	var point: Vector2 = _sphere_center + Vector2(sin(angle_rad), -cos(angle_rad)) * (_sphere_radius + outset)
+	var text_size: Vector2 = _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
 	var origin: Vector2 = Vector2(point.x - text_size.x / 2.0, point.y + text_size.y / 4.0)
-	draw_string(_font, origin, text, HORIZONTAL_ALIGNMENT_LEFT, -1, COMPASS_LABEL_FONT_SIZE, COMPASS_LABEL_COLOR)
+	draw_string(_font, origin, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, COMPASS_LABEL_COLOR)
