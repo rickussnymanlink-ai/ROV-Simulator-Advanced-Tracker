@@ -1,58 +1,67 @@
 extends Label
-## TEMPORARY DEBUG DISPLAY -- remove this node/script once the
-## controller's actual axis/button numbering has been confirmed to
-## match the InputMap bindings in project.godot.
+## TEMPORARY RAW INPUT LISTENER/CAPTURE -- pure diagnostic. Reads raw
+## joypad state directly (Input.get_joy_axis / Input.is_joy_button_pressed
+## on every possible index) and only reports it -- it does NOT read or
+## trigger any InputMap action, so nothing here can move the ROV, toggle
+## a hold, or interfere with gameplay in any way. Remove this node/script
+## once the controller's real axis/button indices have been captured and
+## project.godot's bindings updated to match.
 ##
-## The connected test unit (VID 0079 / PID 0006, a very common
-## unbranded "12-button" PlayStation-shaped USB pad) came back with
-## Input.is_joy_known() == false, meaning Godot has no SDL gamepad-DB
-## entry for it and is NOT applying its usual Xbox-style abstraction --
-## axis/button indices are raw hardware values, not remapped.
+## HOW TO VIEW:
+##  - On screen: this label, in the HUD (yellow text, upper-middle area).
+##    Updates every frame with whatever axes are currently past the
+##    threshold and whatever buttons are currently held.
+##  - Console: Godot's Output panel if running from the editor, or this
+##    process's stdout if running from the command line. Every axis
+##    crossing +/-0.3 (in either direction, and back to rest) and every
+##    button press/release is printed there the instant it happens, so
+##    scrolling back gives an exact, ordered log of what fired.
 ##
-## Finalized gamepad mapping (project.godot):
-##   Axis 0/1 = left stick X/Y (yaw / heave, heave inverted -- see
-##   rov_controller.gd), axis 2/3 = right stick X/Y (lateral / surge).
-##   Button 0/1/2 = face buttons -> Position/Depth/Heading Hold.
-##   Button 4 (L1) = interact (valve/bolt toggle).
-##   Everything else (face button 3, R1, L2, R2, L3, R3, Select,
-##   Start, D-pad) is intentionally left UNBOUND, reserved for future
-##   functions (camera cycle, manipulator arm, etc.). Lights (1-6 and
-##   master) are keyboard-only by design, not on the gamepad at all.
-##
-## Push each stick to its extremes and press each button while
-## watching this readout to confirm which physical control produces
-## which index still matches the above.
+## To capture a specific control: watch the console, perform ONE stick
+## push or button press, release, then read back which axis/button index
+## printed and its value -- the on-screen text only shows the current
+## instant, but the console keeps every transition.
 
-const AXIS_COUNT: int = 6
+const AXIS_COUNT: int = 8
 const BUTTON_COUNT: int = 21
+const AXIS_THRESHOLD: float = 0.3
+
+var _axis_active: Dictionary = {}
+var _button_down: Dictionary = {}
 
 
 func _process(_delta: float) -> void:
 	var joypads: Array = Input.get_connected_joypads()
 	if joypads.is_empty():
-		text = "[GAMEPAD DEBUG] No joypad connected."
+		text = "[RAW INPUT LISTENER] No joypad connected."
 		return
 
 	var device: int = joypads[0]
-	var lines: PackedStringArray = []
-	## is_joy_known: whether Godot has a recognized SDL gamepad mapping
-	## for this exact device. When false, the standard Xbox-style
-	## abstraction (named A/B/X/Y, L1/R1, trigger axes, etc.) does NOT
-	## apply -- axis/button indices below are raw hardware values, not
-	## remapped, so they may not match the assumptions the InputMap
-	## bindings in project.godot were built on.
-	lines.append("[GAMEPAD DEBUG] Device %d: %s (known mapping: %s)" % [device, Input.get_joy_name(device), "YES" if Input.is_joy_known(device) else "NO -- raw/unmapped, indices below are hardware-raw"])
+	var active_axes: PackedStringArray = []
 
-	var axis_parts: PackedStringArray = []
 	for axis in range(AXIS_COUNT):
-		axis_parts.append("A%d=%+.2f" % [axis, Input.get_joy_axis(device, axis)])
-	lines.append("Axes -- " + " ".join(axis_parts))
+		var value: float = Input.get_joy_axis(device, axis)
+		var is_active: bool = absf(value) > AXIS_THRESHOLD
+		if is_active:
+			active_axes.append("A%d=%+.2f" % [axis, value])
+		if is_active != _axis_active.get(axis, false):
+			_axis_active[axis] = is_active
+			if is_active:
+				print("[RAW INPUT] axis %d ACTIVE, value=%+.3f" % [axis, value])
+			else:
+				print("[RAW INPUT] axis %d back to rest" % axis)
 
 	var pressed_buttons: PackedStringArray = []
 	for button in range(BUTTON_COUNT):
-		if Input.is_joy_button_pressed(device, button):
+		var is_down: bool = Input.is_joy_button_pressed(device, button)
+		if is_down:
 			pressed_buttons.append(str(button))
-	var pressed_text: String = ", ".join(pressed_buttons) if not pressed_buttons.is_empty() else "(none)"
-	lines.append("Buttons pressed -- " + pressed_text)
+		if is_down != _button_down.get(button, false):
+			_button_down[button] = is_down
+			print("[RAW INPUT] button %d %s" % [button, "PRESSED" if is_down else "released"])
 
+	var lines: PackedStringArray = []
+	lines.append("[RAW INPUT LISTENER] Device %d: %s" % [device, Input.get_joy_name(device)])
+	lines.append("Active axes (|value| > %.1f): %s" % [AXIS_THRESHOLD, ", ".join(active_axes) if not active_axes.is_empty() else "(none)"])
+	lines.append("Buttons held: " + (", ".join(pressed_buttons) if not pressed_buttons.is_empty() else "(none)"))
 	text = "\n".join(lines)
