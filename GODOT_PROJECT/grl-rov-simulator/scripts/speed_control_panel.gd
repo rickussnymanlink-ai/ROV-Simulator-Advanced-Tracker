@@ -5,20 +5,28 @@ extends Control
 ## first tuned. Directly drives the ROV's own exported force/torque
 ## properties (rov_controller.gd), not a separate copy of the values.
 ##
-## Lateral and vertical share a 0.5-10 range; forward got a wider
-## 0.5-30 (see the ForwardSlider node) for faster transit speeds, since
-## surge is the axis the pilot actually travels distance on. Turn is on
-## its own much finer 0.00-0.10 range (see the TurnSlider node) since
-## rotation is far more sensitive to yaw_torque than the linear forces
-## are to their own values -- small yaw_torque changes produce
-## noticeably different turn rates. Each slider's label decimal
-## precision follows its own range (1 place for the linear three, 2 for
-## turn, since a step of 0.005 needs the extra digit to read cleanly).
+## Lateral and vertical share a 0.5-10 range; forward and turn both
+## got a wider 0.5-30 range (see the ForwardSlider/TurnSlider nodes)
+## for UI consistency -- surge because it's the axis the pilot
+## actually travels distance on, turn just to match forward's feel
+## even though its underlying yaw_torque doesn't scale 1:1 with the
+## slider (see _turn_slider_to_yaw_torque). Current Strength (0-5) and
+## Current Direction (0-359, same compass convention as heading) drive
+## rov_controller.gd's constant water current force -- 0 strength is a
+## no-op, so this stays fully backward compatible with the pre-current
+## flight feel.
 ##
-## Current Strength (0-5) and Current Direction (0-359, same compass
-## convention as heading) drive rov_controller.gd's constant water
-## current force -- 0 strength is a no-op, so this stays fully
-## backward compatible with the pre-current flight feel.
+## Every slider here has focus_mode = FOCUS_NONE in the scene. Godot's
+## built-in ui_left/ui_right/ui_up/ui_down actions carry default
+## joypad-axis bindings (left stick X/Y), and a *focused* Slider
+## consumes those actions directly to change its own value -- so a
+## slider clicked once and left focused would silently get dragged
+## around by whichever stick axis happens to double as ui_left/right
+## or ui_up/down, independent of what the gamepad code does with that
+## axis. That's exactly what was happening to TURN SPEED (yaw reads
+## the same raw axis as ui_left/right). Disabling focus is the fix --
+## mouse click-and-drag doesn't need focus, so manual adjustment is
+## unaffected.
 
 @export var rov_path: NodePath
 
@@ -36,6 +44,17 @@ extends Control
 @export var current_strength_value_label_path: NodePath
 @export var current_direction_value_label_path: NodePath
 
+## TurnSlider's displayed range, matching ForwardSlider (see header
+## comment above).
+const TURN_SLIDER_MIN: float = 0.5
+const TURN_SLIDER_MAX: float = 30.0
+
+## yaw_torque's actual physics-sensible range. 4.3 on the slider (its
+## configured default in the scene) maps to ~0.0496 here, matching
+## rov_controller.gd's own yaw_torque default of 0.05.
+const YAW_TORQUE_MIN: float = 0.02
+const YAW_TORQUE_MAX: float = 0.25
+
 var _rov: Node
 
 
@@ -45,7 +64,7 @@ func _ready() -> void:
 	_wire_slider(forward_slider_path, forward_value_label_path, "FORWARD SPEED", "surge_force", 1)
 	_wire_slider(lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force", 1)
 	_wire_slider(vertical_slider_path, vertical_value_label_path, "VERTICAL SPEED", "heave_force", 1)
-	_wire_slider(turn_slider_path, turn_value_label_path, "TURN SPEED", "yaw_torque", 2)
+	_wire_turn_slider(turn_slider_path, turn_value_label_path)
 	_wire_slider(current_strength_slider_path, current_strength_value_label_path, "CURRENT STRENGTH", "current_strength", 1)
 	_wire_slider(current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
 
@@ -67,3 +86,30 @@ func _wire_slider(slider_path: NodePath, label_path: NodePath, prefix: String, p
 		_rov.set(property_name, v)
 		label.text = format % [prefix, v]
 	)
+
+
+## Turn is wired separately from _wire_slider: its slider displays and
+## ranges like FORWARD SPEED (0.5-30, matched for a consistent feel),
+## but that raw value can't be written to yaw_torque directly -- yaw
+## needs to stay in a much smaller, physics-sensible range, since
+## rotation is far more sensitive to yaw_torque than the linear forces
+## are to their own values. _turn_slider_to_yaw_torque scales one to
+## the other; the label still shows the slider's own 0.5-30 value, not
+## yaw_torque, so it reads the same way FORWARD SPEED does.
+func _wire_turn_slider(slider_path: NodePath, label_path: NodePath) -> void:
+	var slider: HSlider = get_node(slider_path)
+	var label: Label = get_node(label_path)
+	var format: String = "TURN SPEED: %.1f"
+
+	_rov.set("yaw_torque", _turn_slider_to_yaw_torque(slider.value))
+	label.text = format % slider.value
+
+	slider.value_changed.connect(func(v: float) -> void:
+		_rov.set("yaw_torque", _turn_slider_to_yaw_torque(v))
+		label.text = format % v
+	)
+
+
+func _turn_slider_to_yaw_torque(slider_value: float) -> float:
+	var t: float = (slider_value - TURN_SLIDER_MIN) / (TURN_SLIDER_MAX - TURN_SLIDER_MIN)
+	return lerpf(YAW_TORQUE_MIN, YAW_TORQUE_MAX, t)
