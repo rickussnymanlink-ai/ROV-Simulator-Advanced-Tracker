@@ -92,5 +92,10 @@ func _select_structure(index: int) -> void:
 	_rov.rotation = Vector3.ZERO
 	_rov.linear_velocity = Vector3.ZERO
 	_rov.angular_velocity = Vector3.ZERO
+	## Turns persist across structure switches for the whole dive (only
+	## the HUD's manual TURNS button zeroes it) -- this just re-arms
+	## heading delta tracking so the rotation snap above isn't counted
+	## as a phantom partial turn.
+	RovState.resync_heading_baseline()
 
 	_menu_panel.visible = false

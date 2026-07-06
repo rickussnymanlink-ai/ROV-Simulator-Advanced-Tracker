@@ -27,6 +27,14 @@ const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 ## linear_damp and angular_damp are native RigidBody3D properties —
 ## already tunable in the Inspector — set to ~2.5 / ~4.0 on the scene node.
 
+## World-space Y currently treated as the zero-depth reference. 0.0 by
+## default matches the original "world Y=0 is the surface" assumption
+## exactly. Reset via reset_depth_reference() -- the HUD's DEPTH reset
+## button -- simulating the real-world practice of zeroing a depth
+## gauge at the surface right before a dive, rather than always
+## reading true distance below world Y=0.
+var _depth_zero_y: float = 0.0
+
 
 func _ready() -> void:
 	gravity_scale = 0.0
@@ -162,8 +170,17 @@ func _apply_upright_correction() -> void:
 	apply_torque(correction_axis * upright_correction_strength)
 
 
+## Called by hud_telemetry.gd's DEPTH reset button. Does not touch
+## RovState.auto_depth_target -- if Depth Hold is active when this is
+## pressed, the hold keeps its existing target in the old depth scale
+## rather than silently re-deriving it, since the pilot didn't ask to
+## change where the ROV is holding, only where the gauge reads zero.
+func reset_depth_reference() -> void:
+	_depth_zero_y = global_position.y
+
+
 func _update_rov_state() -> void:
-	RovState.set_depth(clamp(-global_position.y, 0.0, INF))
+	RovState.set_depth(clamp(_depth_zero_y - global_position.y, 0.0, INF))
 
 	var forward: Vector3 = -global_transform.basis.z
 	var right: Vector3 = global_transform.basis.x

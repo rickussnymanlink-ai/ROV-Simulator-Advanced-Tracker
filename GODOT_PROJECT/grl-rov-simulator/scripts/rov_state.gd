@@ -9,6 +9,13 @@ var tether_out_meters: float = 0.0
 var pitch_degrees: float = 0.0
 var roll_degrees: float = 0.0
 
+## Cumulative signed tether twist, in full 360-degree turns --
+## clockwise-positive, never reset by heading_degrees wrapping through
+## 0/360 (see set_heading). Purely a readout for the HUD; nothing here
+## enforces a limit.
+var turns_accumulated: float = 0.0
+var _heading_tracking_initialized: bool = false
+
 var auto_depth_enabled: bool = false
 var auto_heading_enabled: bool = false
 var auto_altitude_enabled: bool = false
@@ -29,8 +36,23 @@ func set_depth(m: float) -> void:
 	depth_meters = m
 
 
+## Also accumulates turns_accumulated from the shortest-path delta
+## against the previous heading -- wrapf gives a signed delta in
+## (-180, 180], so a step across the 0/360 boundary (e.g. 359 -> 1)
+## comes out as a small +2, not a -358 discontinuity. Negated before
+## accumulating: clockwise (yaw_right) measurably *decreases*
+## heading_degrees in this project's convention (see the heading-hold
+## comment in rov_controller.gd), so a negative wrapped delta is what
+## a clockwise turn actually produces here, and turns_accumulated is
+## defined clockwise-positive.
 func set_heading(deg: float) -> void:
-	heading_degrees = fposmod(deg, 360.0)
+	var new_heading: float = fposmod(deg, 360.0)
+	if _heading_tracking_initialized:
+		var delta: float = wrapf(new_heading - heading_degrees, -180.0, 180.0)
+		turns_accumulated -= delta / 360.0
+	else:
+		_heading_tracking_initialized = true
+	heading_degrees = new_heading
 
 
 func set_altitude(m: float) -> void:
@@ -83,3 +105,25 @@ func toggle_position_hold(current_position: Vector3) -> void:
 	position_hold_enabled = not position_hold_enabled
 	if position_hold_enabled:
 		position_hold_target = current_position
+
+
+## Called by the HUD's manual TURNS reset button only -- turns persist
+## across structure switches for the whole dive (see
+## resync_heading_baseline for the respawn case), so this is the one
+## deliberate, pilot-initiated zero point.
+func reset_turns_counter() -> void:
+	turns_accumulated = 0.0
+	_heading_tracking_initialized = false
+
+
+## Called by structure_selector.gd right after it snaps the ROV's
+## rotation back to zero on respawn. Deliberately does NOT touch
+## turns_accumulated -- unlike reset_turns_counter(), this only
+## re-arms set_heading()'s delta tracking so the next call establishes
+## a fresh baseline instead of computing a delta against whatever
+## heading the ROV had a moment ago. Without this, that instantaneous
+## teleport (not a real cable twist) would get counted as a phantom
+## partial turn, quietly corrupting the persisted total every time the
+## pilot switches structures.
+func resync_heading_baseline() -> void:
+	_heading_tracking_initialized = false

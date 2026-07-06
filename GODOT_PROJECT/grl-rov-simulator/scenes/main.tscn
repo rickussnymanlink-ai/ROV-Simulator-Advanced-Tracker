@@ -2233,10 +2233,16 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("3_hudtelemetry")
+rov_path = NodePath("../../ROV")
 depth_label_path = NodePath("DepthLabel")
 heading_label_path = NodePath("HeadingLabel")
 altitude_label_path = NodePath("AltitudeLabel")
 tether_label_path = NodePath("TetherLabel")
+turns_label_path = NodePath("TurnsLabel")
+depth_reset_button_path = NodePath("DepthResetButton")
+turns_reset_button_path = NodePath("TurnsResetButton")
+depth_reset_flash_label_path = NodePath("DepthResetFlashLabel")
+turns_reset_flash_label_path = NodePath("TurnsResetFlashLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2245,6 +2251,26 @@ offset_top = 350.0
 offset_right = 118.0
 offset_bottom = 372.0
 text = "DEPTH: 0.0 M"
+
+[node name="DepthResetButton" type="Button" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 226.0
+offset_top = 350.0
+offset_right = 256.0
+offset_bottom = 372.0
+theme_override_font_sizes/font_size = 12
+flat = true
+text = "RST"
+
+[node name="DepthResetFlashLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 262.0
+offset_top = 350.0
+offset_right = 460.0
+offset_bottom = 372.0
+theme_override_colors/font_color = Color(1.0, 0.85, 0.3, 1.0)
+visible = false
+text = "DEPTH RESET"
 
 [node name="HeadingLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2259,7 +2285,7 @@ layout_mode = 1
 anchors_preset = 9
 anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = 408.0
+offset_top = 434.0
 offset_right = 285.0
 offset_bottom = -20.0
 grow_vertical = 2
@@ -2280,6 +2306,34 @@ offset_top = 376.0
 offset_right = 220.0
 offset_bottom = 398.0
 text = "TETHER: 0.0 M"
+
+[node name="TurnsLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 20.0
+offset_top = 402.0
+offset_right = 220.0
+offset_bottom = 424.0
+text = "TURNS: +0.0"
+
+[node name="TurnsResetButton" type="Button" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 226.0
+offset_top = 402.0
+offset_right = 256.0
+offset_bottom = 424.0
+theme_override_font_sizes/font_size = 12
+flat = true
+text = "RST"
+
+[node name="TurnsResetFlashLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 262.0
+offset_top = 402.0
+offset_right = 460.0
+offset_bottom = 424.0
+theme_override_colors/font_color = Color(1.0, 0.85, 0.3, 1.0)
+visible = false
+text = "TURNS RESET"
 
 [node name="CameraModeLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
