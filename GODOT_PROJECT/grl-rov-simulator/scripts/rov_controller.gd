@@ -54,10 +54,17 @@ func _apply_manual_and_auto_forces() -> void:
 	var right: Vector3 = global_transform.basis.x
 	var up: Vector3 = global_transform.basis.y
 
-	var surge_input: float = Input.get_axis("move_back", "move_forward")
-	var sway_input: float = Input.get_axis("move_left", "move_right")
-	var heave_input: float = Input.get_axis("heave_down", "heave_up")
-	var yaw_input: float = Input.get_axis("yaw_left", "yaw_right")
+	## Keyboard still goes entirely through the normal named actions;
+	## gamepad movement is added on top from GamepadCalibration instead
+	## of a static InputMap axis binding, since this controller's raw
+	## axis indices aren't stable across sessions (see
+	## gamepad_calibration.gd). Clamped since a pilot holding a keyboard
+	## key AND the stick in the same direction shouldn't be able to
+	## exceed the normal +/-1 input range.
+	var surge_input: float = clampf(Input.get_axis("move_back", "move_forward") + GamepadCalibration.get_surge(), -1.0, 1.0)
+	var sway_input: float = clampf(Input.get_axis("move_left", "move_right") + GamepadCalibration.get_sway(), -1.0, 1.0)
+	var heave_input: float = clampf(Input.get_axis("heave_down", "heave_up") + GamepadCalibration.get_heave(), -1.0, 1.0)
+	var yaw_input: float = clampf(Input.get_axis("yaw_left", "yaw_right") + GamepadCalibration.get_yaw(), -1.0, 1.0)
 
 	apply_central_force(forward * surge_input * surge_force)
 	apply_central_force(right * sway_input * sway_force)

@@ -1,4 +1,4 @@
-[gd_scene load_steps=39 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=40 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -15,6 +15,7 @@
 [ext_resource type="Script" path="res://scripts/diagnostic_camera_insets.gd" id="16_diagcaminsets"]
 [ext_resource type="Script" path="res://scripts/heading_sphere.gd" id="17_headingsphere"]
 [ext_resource type="Script" path="res://scripts/_debug_gamepad_display.gd" id="18_gamepaddebug"]
+[ext_resource type="Script" path="res://scripts/gamepad_calibration_display.gd" id="19_gamepadcalib"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -2297,6 +2298,17 @@ theme_override_colors/font_color = Color(1, 0.85, 0.2, 1)
 theme_override_font_sizes/font_size = 14
 text = "[GAMEPAD DEBUG] No joypad connected."
 script = ExtResource("18_gamepaddebug")
+
+[node name="GamepadCalibrationLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 310.0
+offset_right = 1050.0
+offset_bottom = 340.0
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_font_sizes/font_size = 16
+text = ""
+script = ExtResource("19_gamepadcalib")
 
 [node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
