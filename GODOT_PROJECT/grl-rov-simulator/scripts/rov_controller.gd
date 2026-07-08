@@ -22,6 +22,8 @@ const DEPTH_CORRECTION_GAIN: float = 40.0
 const HEADING_CORRECTION_GAIN: float = 4.0
 const POSITION_HOLD_GAIN: float = 20.0
 const POSITION_HOLD_MAX_FORCE: float = 25.0
+const ALTITUDE_HOLD_GAIN: float = 20.0
+const ALTITUDE_HOLD_MAX_FORCE: float = 25.0
 const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 
 ## Current-induced weathervaning (see _apply_weathervaning_torque) --
@@ -64,6 +66,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		RovState.toggle_auto_depth()
 	elif event.is_action_pressed("toggle_heading_hold"):
 		RovState.toggle_auto_heading()
+	elif event.is_action_pressed("toggle_altitude_hold"):
+		RovState.toggle_auto_altitude()
 
 
 func _apply_manual_and_auto_forces() -> void:
@@ -128,6 +132,7 @@ func _apply_manual_and_auto_forces() -> void:
 			_apply_weathervaning_torque(current_heading)
 
 	_apply_position_hold(surge_input, sway_input, heave_input)
+	_apply_altitude_hold(heave_input)
 
 
 ## Passive drag effect, not a thruster: with Heading Hold off, current
@@ -189,6 +194,29 @@ func _apply_position_hold(surge_input: float, sway_input: float, heave_input: fl
 	if force.length() > POSITION_HOLD_MAX_FORCE:
 		force = force.normalized() * POSITION_HOLD_MAX_FORCE
 	apply_central_force(force)
+
+
+## Holds RovState.auto_altitude_target against drift, same
+## override/re-lock shape as _apply_position_hold() above -- but
+## sourced from RovState.altitude_meters (the HUD's ALT readout,
+## height above whatever's directly below the ROV via
+## _measure_altitude()'s raycast) rather than depth-below-surface, so
+## it tracks seabed terrain instead of a fixed world reference. While
+## the pilot gives real heave input the correction is suppressed
+## entirely and the target is continuously dragged to the current
+## altitude, so releasing the stick re-locks at whatever height the
+## ROV ended up instead of snapping back to the original one.
+func _apply_altitude_hold(heave_input: float) -> void:
+	if not RovState.auto_altitude_enabled:
+		return
+
+	if absf(heave_input) > AUTO_HOLD_INPUT_DEADZONE:
+		RovState.auto_altitude_target = RovState.altitude_meters
+		return
+
+	var altitude_error: float = RovState.auto_altitude_target - RovState.altitude_meters
+	var force_y: float = clamp(altitude_error * ALTITUDE_HOLD_GAIN, -ALTITUDE_HOLD_MAX_FORCE, ALTITUDE_HOLD_MAX_FORCE)
+	apply_central_force(Vector3.UP * force_y)
 
 
 ## Constant horizontal push, same heading convention as

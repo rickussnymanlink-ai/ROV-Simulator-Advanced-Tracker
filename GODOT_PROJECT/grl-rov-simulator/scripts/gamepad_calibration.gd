@@ -30,8 +30,8 @@ extends Node
 ##
 ## Button reservations (see project.godot for the ones actually
 ## wired up):
-##   Button 0/1/2 (3 of the 4 face buttons) -> Position/Depth/Heading
-##     Hold toggles.
+##   Button 0/1/2/3 (all 4 face buttons) -> Position/Depth/Heading/
+##     Altitude Hold toggles.
 ##   Button 4 (L1) -> interact/inspect (valve/bolt toggle).
 ##   Button 6 (L2) -> RESERVED for future tether pay-in/pay-out, once
 ##     tether physics exists. No behavior yet.

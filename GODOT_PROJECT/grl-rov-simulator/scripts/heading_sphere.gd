@@ -10,15 +10,16 @@ extends Control
 ## than a needle sweeping around a fixed card. Numbers sit inside the
 ## rim and letters outside it so the two don't visually compete.
 ##
-## Pitch/roll and the three auto-hold indicators are drawn here too
+## Pitch/roll and the four auto-hold indicators are drawn here too
 ## rather than as separate Labels elsewhere, since the whole point is
 ## one connected instrument cluster, top to bottom: hold status dots,
-## heading number, sphere, reciprocal heading, then PITCH and ROLL side
-## by side -- all sharing this Control's own layout math instead of
-## being independently positioned and drifting out of alignment
-## whenever it's resized. The sphere's own West edge sits flush with
-## the same left edge as the hold/telemetry text (TEXT_LEFT_X) so the
-## whole cluster -- circle included -- reads as one flush-left column.
+## heading number, sphere (with PITCH/ROLL stacked in its own open
+## center, clear of the rim's ticks/labels), reciprocal heading -- all
+## sharing this Control's own layout math instead of being
+## independently positioned and drifting out of alignment whenever
+## it's resized. The sphere's own West edge sits flush with the same
+## left edge as the hold/telemetry text (TEXT_LEFT_X) so the whole
+## cluster -- circle included -- reads as one flush-left column.
 ##
 ## Every size in the cluster (sphere radius, font sizes, gaps, tick
 ## lengths) is expressed as a BASE_* constant tuned at _scale == 1.0,
@@ -77,11 +78,11 @@ const BASE_ROLL_FONT_SIZE: int = 14
 ## Yellow -- distinct from PITCH_COLOR and from the orange lubber line.
 const ROLL_COLOR: Color = Color(1.0, 0.85, 0.2, 1.0)
 
-## The three auto-hold indicators, stacked above the heading number --
+## The four auto-hold indicators, stacked above the heading number --
 ## grouped into this same cluster (rather than floating elsewhere on
 ## the HUD) since they're all ROV-state readouts belonging with the
 ## heading/pitch/roll instrument, and need the same scaling.
-const HOLD_ROWS: Array = ["POSITION HOLD", "DEPTH HOLD", "HEADING HOLD"]
+const HOLD_ROWS: Array = ["POSITION HOLD", "DEPTH HOLD", "HEADING HOLD", "ALTITUDE HOLD"]
 const BASE_HOLD_FONT_SIZE: int = 16
 const HOLD_LABEL_COLOR: Color = Color(1, 1, 1, 1)
 const HOLD_ON_COLOR: Color = Color(0.18, 0.8, 0.44, 1.0)
@@ -94,12 +95,26 @@ const BASE_HOLD_ROW_HEIGHT: float = 24.0
 ## for. _scale shrinks every one of these in lockstep when the
 ## available viewport height can't fit the full design, instead of
 ## letting a small window clip or overlap it.
-const BASE_SPHERE_RADIUS: float = 100.0
-const BASE_HOLD_AREA_HEIGHT: float = 78.0
+## Bumped from 100 -- with PITCH/ROLL relocated into the dial's own
+## open center (see _draw_center_attitude_readouts), the space that
+## used to be reserved for them below the sphere goes toward a
+## noticeably bigger, more legible dial instead. Capped at 120 rather
+## than pushed further: the compass-point labels sit OUTSET from the
+## rim (see BASE_COMPASS_LABEL_OUTSET / _draw_rim_label), so their
+## reach grows with the radius -- past ~125 a diagonal label (NE/SE/
+## SW/NW) rotating to due-east on screen starts overlapping the HUD's
+## valve-status list column immediately to this cluster's right
+## (scenes/main.tscn: CompassDial sits at x=20..285, valve labels
+## start at x=290 -- only a few px of headroom).
+const BASE_SPHERE_RADIUS: float = 120.0
+## 4 rows * BASE_HOLD_ROW_HEIGHT (24) + a small fixed pad, same ratio
+## the 3-row layout used (78 for 3 rows).
+const BASE_HOLD_AREA_HEIGHT: float = 102.0
 const BASE_HEADING_AREA_HEIGHT: float = 58.0
-## Only needs to fit reciprocal + one PITCH/ROLL row now that they're
-## side by side instead of stacked (was 76 when ROLL had its own row).
-const BASE_BOTTOM_CLUSTER_HEIGHT: float = 60.0
+## Only needs to fit the reciprocal heading now -- PITCH/ROLL moved
+## into the sphere's own center (was 60, sized for reciprocal + a
+## PITCH/ROLL row, before that move).
+const BASE_BOTTOM_CLUSTER_HEIGHT: float = 40.0
 ## Never shrink past this fraction of full size -- below it the text
 ## would stop being legible regardless of how little room is left.
 const MIN_SCALE: float = 0.45
@@ -111,20 +126,22 @@ const MIN_SCALE: float = 0.45
 ## anchoring the baseline directly to the top edge keeps a consistent,
 ## correct gap regardless of how big the sphere ends up being, instead
 ## of an independent guess that only happens to not collide at one
-## particular size. Reciprocal/PITCH/ROLL below the sphere follow the
-## same reasoning, anchored to the sphere's bottom edge. Heading and
-## reciprocal use the same offset so both sit equally close to the
+## particular size. The reciprocal heading below the sphere follows
+## the same reasoning, anchored to the sphere's bottom edge. Heading
+## and reciprocal use the same offset so both sit equally close to the
 ## sphere (N and S respectively) -- 30px clears the rotating N/S rim
 ## label's own ascent/descent plus a small gap regardless of which
 ## side it's on.
 const BASE_HEADING_BASELINE_ABOVE_SPHERE_TOP: float = 30.0
 const BASE_RECIPROCAL_BASELINE_BELOW_SPHERE_BOTTOM: float = 30.0
-## PITCH and ROLL sit side by side on one row rather than stacked, to
-## save vertical space -- ROLL's x is derived from PITCH's own text
-## width at draw time (see _draw()) rather than a fixed offset, so it
-## never overlaps PITCH regardless of the live pitch value's width.
-const BASE_PITCH_ROLL_BASELINE_BELOW_SPHERE_BOTTOM: float = 48.0
-const BASE_PITCH_ROLL_GAP: float = 16.0
+## PITCH stacked above ROLL, the pair vertically centered on the
+## sphere's own center point (see _draw_center_attitude_readouts) --
+## stacked rather than side by side so the block stays narrow and
+## clear of the degree-label ring even at MIN_SCALE, regardless of
+## either live value's text width. The gap is measured between the
+## two lines' rendered text heights, not a fixed line pitch, so it
+## never collapses or overlaps regardless of font metrics.
+const BASE_PITCH_ROLL_CENTER_GAP: float = 6.0
 
 ## This Control's own left edge coincides with DEPTH/HDG/ALT/TETHER's
 ## left edge in the scene (both offset_left = 20), so every text
@@ -227,6 +244,8 @@ func _draw() -> void:
 	var lubber_outer: Vector2 = _sphere_center + Vector2(0, -_sphere_radius - BASE_LUBBER_LINE_LENGTH * _scale)
 	draw_line(lubber_inner, lubber_outer, LUBBER_LINE_COLOR, BASE_LUBBER_LINE_WIDTH * _scale)
 
+	_draw_center_attitude_readouts()
+
 	## Heading stacked above the sphere -- positioned as an offset from
 	## the sphere's own top edge (not the reserved area's nominal
 	## height) so it stays correctly clear of the rotating rim labels,
@@ -246,12 +265,10 @@ func _draw() -> void:
 		heading_text, HORIZONTAL_ALIGNMENT_LEFT, -1, heading_font_size, HEADING_COLOR
 	)
 
-	## Reciprocal heading, then PITCH and ROLL side by side beneath it,
-	## below the sphere -- one connected readout rather than PITCH and
-	## ROLL floating elsewhere, each anchored to the sphere's own
-	## bottom edge for the same resize-safe reasoning as the heading.
-	## Centered on the sphere's own x-axis, matching the heading number
-	## above (in line with N) so this one lines up with S.
+	## Reciprocal heading below the sphere -- anchored to the sphere's
+	## own bottom edge for the same resize-safe reasoning as the
+	## heading above it, and centered on the sphere's own x-axis (in
+	## line with S) to match.
 	var sphere_bottom: float = _sphere_center.y + _sphere_radius
 	var reciprocal_font_size: int = _scaled_font_size(BASE_RECIPROCAL_FONT_SIZE)
 	var reciprocal_heading: float = fposmod(heading + 180.0, 360.0)
@@ -262,29 +279,44 @@ func _draw() -> void:
 		reciprocal_text, HORIZONTAL_ALIGNMENT_LEFT, -1, reciprocal_font_size, RECIPROCAL_COLOR
 	)
 
-	## PITCH and ROLL side by side on one row -- ROLL's x follows
-	## PITCH's actual rendered text width so the two never overlap
-	## regardless of live value/sign width, rather than a fixed offset
-	## tuned for one particular string length.
-	var pitch_roll_y: float = sphere_bottom + BASE_PITCH_ROLL_BASELINE_BELOW_SPHERE_BOTTOM * _scale
+
+## PITCH stacked above ROLL, the two-line block vertically centered on
+## the dial's own center point and horizontally centered on its
+## x-axis -- the open black face inside the degree-label ring (which
+## sits INSET from the rim, see _draw_degree_label) is otherwise
+## unused space, and keeping both lines centered rather than pinned to
+## a corner means neither one can drift into the ring regardless of
+## how wide the live value/sign makes either string. Each line's
+## baseline is placed using its own rendered text height rather than
+## the font size directly, so the pair never overlaps regardless of
+## font metrics.
+func _draw_center_attitude_readouts() -> void:
 	var pitch_font_size: int = _scaled_font_size(BASE_PITCH_FONT_SIZE)
 	var pitch_text: String = "PITCH: %+.1f°" % RovState.pitch_degrees
 	var pitch_size: Vector2 = _font.get_string_size(pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size)
-	draw_string(
-		_font, Vector2(TEXT_LEFT_X, pitch_roll_y),
-		pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size, PITCH_COLOR
-	)
 
 	var roll_font_size: int = _scaled_font_size(BASE_ROLL_FONT_SIZE)
 	var roll_text: String = "ROLL: %+.1f°" % RovState.roll_degrees
-	var roll_x: float = TEXT_LEFT_X + pitch_size.x + BASE_PITCH_ROLL_GAP * _scale
+	var roll_size: Vector2 = _font.get_string_size(roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size)
+
+	var center_gap: float = BASE_PITCH_ROLL_CENTER_GAP * _scale
+	var block_height: float = pitch_size.y + center_gap + roll_size.y
+	var block_top: float = _sphere_center.y - block_height / 2.0
+
+	var pitch_baseline_y: float = block_top + pitch_size.y
 	draw_string(
-		_font, Vector2(roll_x, pitch_roll_y),
+		_font, Vector2(_sphere_center.x - pitch_size.x / 2.0, pitch_baseline_y),
+		pitch_text, HORIZONTAL_ALIGNMENT_LEFT, -1, pitch_font_size, PITCH_COLOR
+	)
+
+	var roll_baseline_y: float = pitch_baseline_y + center_gap + roll_size.y
+	draw_string(
+		_font, Vector2(_sphere_center.x - roll_size.x / 2.0, roll_baseline_y),
 		roll_text, HORIZONTAL_ALIGNMENT_LEFT, -1, roll_font_size, ROLL_COLOR
 	)
 
 
-## The three auto-hold states, stacked in this Control's own top
+## The four auto-hold states, stacked in this Control's own top
 ## margin (above the heading number) and left-aligned at TEXT_LEFT_X
 ## like the rest of the cluster's text, with a trailing colored dot
 ## (green enabled, red disabled) after each label -- reads faster at
@@ -295,7 +327,7 @@ func _draw_hold_rows() -> void:
 	var dot_radius: float = BASE_HOLD_DOT_RADIUS * _scale
 	var dot_text_gap: float = BASE_HOLD_DOT_TEXT_GAP * _scale
 	var row_height: float = BASE_HOLD_ROW_HEIGHT * _scale
-	var states: Array = [RovState.position_hold_enabled, RovState.auto_depth_enabled, RovState.auto_heading_enabled]
+	var states: Array = [RovState.position_hold_enabled, RovState.auto_depth_enabled, RovState.auto_heading_enabled, RovState.auto_altitude_enabled]
 	for i in range(HOLD_ROWS.size()):
 		var label: String = HOLD_ROWS[i]
 		var row_center_y: float = row_height * (i + 0.5)
