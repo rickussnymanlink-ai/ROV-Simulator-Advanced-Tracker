@@ -271,16 +271,25 @@ func _apply_altitude_hold(heave_input: float) -> void:
 ## further -- matching "stop at 0 taut, don't force-teleport from a
 ## distance" for the far-away case in the spec this implements.
 ##
-## Docking then checks proximity, not a literal tether_length_meters
-## == 0 -- under the floor above, reaching exactly 0 would otherwise
-## require flying to within centimeters of the anchor, which isn't
-## achievable by hand against thruster drift. TETHER_DOCK_PROXIMITY_METERS
-## instead defines a capture radius (sized to the TMS cage's own
-## footprint -- see tms.gd) that both the docking snap distance and
-## the "reeled in enough to try" reading of tether_length_meters share,
-## and docking additionally requires reel-in to be actively held so
-## it can't fire just from flying past close to the TMS on unrelated
-## business with a low tether left over from earlier.
+## Docking checks the ROV's actual proximity to the anchor, not
+## tether_length_meters -- distance <= TETHER_DOCK_PROXIMITY_METERS is
+## the only physically meaningful signal that the ROV is at the cage.
+## An earlier version additionally required tether_length_meters <=
+## TETHER_DOCK_PROXIMITY_METERS too, reasoning it as a cheap
+## "reeled in enough to try" gate -- but tether_length_meters only
+## ever *follows* distance down (see the reel-in floor above), it
+## never leads it, so requiring both was redundant on paper and
+## actively harmful in practice: with real slack on the tether (paid
+## out earlier, then winched from a dead stop), the winch can pull the
+## ROV all the way to the anchor in seconds while tether_length_meters
+## is still miles from 0, counting down from that old slack on its own
+## fixed schedule with no connection to where the ROV actually is by
+## then -- verified with DebugTetherTest starting 90m of slack: ROV
+## reaches distance=0.05m by t=8s but tether_length_meters doesn't
+## clear 3m until t=17s, nine seconds of the ROV just sitting at the
+## cage not docking. Docking still additionally requires reel-in to be
+## actively held, so it can't fire just from flying past close to the
+## TMS on unrelated business.
 ##
 ## The winch force below is what actually shortens distance on its
 ## own when the pilot gives no manual input (dead-stick recovery) --
@@ -288,7 +297,8 @@ func _apply_altitude_hold(heave_input: float) -> void:
 ## drags the ROV in by itself. With the winch pulling and nothing
 ## opposing it, distance shrinks each frame, so tether_length_meters's
 ## own max(distance, ...) floor naturally tracks it down in lockstep
-## without any extra bookkeeping here.
+## without any extra bookkeeping here -- it just doesn't need to
+## finish catching up before docking is allowed to happen.
 func _apply_tether_system(delta: float) -> void:
 	if RovState.docked:
 		return
@@ -321,7 +331,7 @@ func _apply_tether_system(delta: float) -> void:
 			linear_velocity -= direction * outward_speed
 		distance = RovState.tether_length_meters
 
-	if reeling_in and distance <= TETHER_DOCK_PROXIMITY_METERS and RovState.tether_length_meters <= TETHER_DOCK_PROXIMITY_METERS:
+	if reeling_in and distance <= TETHER_DOCK_PROXIMITY_METERS:
 		_dock()
 
 

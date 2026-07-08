@@ -19,6 +19,7 @@ config/icon="res://icon.svg"
 
 RovState="*res://scripts/rov_state.gd"
 DebugScreenshot="*res://scripts/_debug_screenshot.gd"
+DebugTetherTest="*res://scripts/_debug_tether_test.gd"
 GamepadCalibration="*res://scripts/gamepad_calibration.gd"
 
 [input]

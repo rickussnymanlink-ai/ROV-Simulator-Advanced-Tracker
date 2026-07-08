@@ -13,6 +13,8 @@ GRL ROV Simulator — a Godot 4.3 (Mobile renderer) GDScript project simulating 
 - Headless smoke test from this directory (loads the main scene, runs one pass, exits — catches parse/script errors): `"C:/ROV_SIMULATOR/GODOT/Godot_v4.3-stable_win64_console.exe" --headless --path . --quit`
 - Automated visual verification via the `DebugScreenshot` autoload (`scripts/_debug_screenshot.gd`): waits a given frame count for the scene to settle, saves the viewport as a PNG, then quits — useful for confirming HUD layout changes without opening the editor:
   `"C:/ROV_SIMULATOR/GODOT/Godot_v4.3-stable_win64_console.exe" --headless --path . -- --screenshot=out.png --quit-after=30`
+- Tether/winch recovery verification via the `DebugTetherTest` autoload (`scripts/_debug_tether_test.gd`): undocks the ROV, places it at a given offset from the TMS anchor with a given amount of tether slack, holds reel-in with zero manual thrust, and logs distance/tether_length_meters/velocity every 2 simulated seconds until it docks or times out — a total no-op unless `--tether-test` is passed:
+  `"C:/ROV_SIMULATOR/GODOT/Godot_v4.3-stable_win64_console.exe" --headless --path . -- --tether-test --tether-test-offset=60,-8,25 --tether-test-slack=100 --tether-test-max-sec=60`
 - There is no package manager and no automated test suite in this repo. Verify changes by running the project (editor or headless) and, for visual changes, the screenshot flow above.
 
 ## Architecture
