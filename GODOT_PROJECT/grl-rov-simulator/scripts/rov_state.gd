@@ -5,9 +5,16 @@ extends Node
 var depth_meters: float = 0.0
 var heading_degrees: float = 0.0
 var altitude_meters: float = 0.0
-var tether_out_meters: float = 0.0
 var pitch_degrees: float = 0.0
 var roll_degrees: float = 0.0
+
+## Live paid-out tether length -- how far the ROV is *allowed* to be
+## from the TMS anchor right now, not a measurement of its actual
+## distance. Mutated directly by rov_controller.gd's tether system
+## every frame while paying out/reeling in (same direct-field pattern
+## as position_hold_target below), since that's where the pay/reel
+## rate constants and the ROV's own global_position already live.
+var tether_length_meters: float = 0.0
 
 ## Cumulative signed tether twist, in full 360-degree turns --
 ## clockwise-positive, never reset by heading_degrees wrapping through
@@ -28,8 +35,22 @@ var auto_heading_target: float = 0.0
 var auto_altitude_target: float = 0.0
 var position_hold_target: Vector3 = Vector3.ZERO
 
-var tms_latched: bool = true
+## Starts true -- the ROV spawns docked at the TMS, not floating free.
+## Toggled by rov_controller.gd's _dock()/_undock() (it owns the
+## RigidBody3D directly, so it's the one that actually freezes/
+## unfreezes and snaps the transform); this flag is what everything
+## else -- HUD docked-status label, manual-flight gating -- reads.
+var docked: bool = true
 var tms_door_open: bool = false
+
+## The TMS cage's own fixed transform, published once by tms.gd's
+## _ready() (it's a static fixture, never moves). RovState doesn't
+## normally track full 3D transforms -- see toggle_position_hold's
+## comment below -- but the tether system needs this from more than
+## one script (rov_controller.gd's taut-constraint math, tms.gd's own
+## visual tether-line draw), so it lives here rather than forcing a
+## direct node reference between two otherwise-unrelated scripts.
+var tms_anchor_transform: Transform3D = Transform3D.IDENTITY
 
 
 func set_depth(m: float) -> void:
@@ -57,10 +78,6 @@ func set_heading(deg: float) -> void:
 
 func set_altitude(m: float) -> void:
 	altitude_meters = m
-
-
-func set_tether_out(m: float) -> void:
-	tether_out_meters = m
 
 
 func set_pitch(deg: float) -> void:
@@ -127,3 +144,16 @@ func reset_turns_counter() -> void:
 ## pilot switches structures.
 func resync_heading_baseline() -> void:
 	_heading_tracking_initialized = false
+
+
+## Tether length always comes back to exactly 0 on dock -- rov_controller.gd
+## only calls this once it's already confirmed the ROV is within docking
+## proximity AND the tether was already at (or below) the docking
+## epsilon, so this is just making that final state exact.
+func dock() -> void:
+	docked = true
+	tether_length_meters = 0.0
+
+
+func undock() -> void:
+	docked = false

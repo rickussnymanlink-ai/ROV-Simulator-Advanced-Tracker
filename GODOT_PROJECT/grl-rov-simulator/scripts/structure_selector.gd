@@ -27,6 +27,14 @@ extends Node
 ##     which rebuilds the task list UI and prompt/interact routing
 ##     around it
 ##   - respawns the ROV at that structure's own designated spawn point
+##     (a menu-driven warp, not tethered flight -- undocks it from the
+##     TMS if it was docked, and lets the tether out to match the new
+##     distance exactly rather than the usual TETHER_MAX_METERS cap,
+##     since several of these spawn points sit well beyond that on
+##     their own; see rov_controller.gd's tether system). The initial
+##     boot-time call skips this ROV warp entirely -- the ROV already
+##     starts the scene docked at the TMS (see scenes/main.tscn), and
+##     booting into the Manifold's task list shouldn't relocate it.
 
 @export var rov_path: NodePath
 @export var task_manager_path: NodePath
@@ -69,7 +77,7 @@ func _ready() -> void:
 
 	_menu_panel.visible = false
 	if _structure_roots.size() > 0:
-		_select_structure(0)
+		_select_structure(0, false)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -77,7 +85,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_menu_panel.visible = not _menu_panel.visible
 
 
-func _select_structure(index: int) -> void:
+## warp_rov false only for the one automatic boot-time call from
+## _ready() -- every menu-button-driven call keeps the default true.
+func _select_structure(index: int, warp_rov: bool = true) -> void:
 	for i in range(_structure_roots.size()):
 		_structure_roots[i].visible = (i == index)
 
@@ -88,14 +98,25 @@ func _select_structure(index: int) -> void:
 	_task_manager.load_valves(_structure_valves[index])
 	_task_list_header_label.text = "TASK LIST: %s" % structure_display_names[index]
 
-	_rov.global_position = structure_spawn_positions[index]
-	_rov.rotation = Vector3.ZERO
-	_rov.linear_velocity = Vector3.ZERO
-	_rov.angular_velocity = Vector3.ZERO
-	## Turns persist across structure switches for the whole dive (only
-	## the HUD's manual TURNS button zeroes it) -- this just re-arms
-	## heading delta tracking so the rotation snap above isn't counted
-	## as a phantom partial turn.
-	RovState.resync_heading_baseline()
+	if warp_rov:
+		_rov.global_position = structure_spawn_positions[index]
+		_rov.rotation = Vector3.ZERO
+		_rov.linear_velocity = Vector3.ZERO
+		_rov.angular_velocity = Vector3.ZERO
+		## Turns persist across structure switches for the whole dive
+		## (only the HUD's manual TURNS button zeroes it) -- this just
+		## re-arms heading delta tracking so the rotation snap above
+		## isn't counted as a phantom partial turn.
+		RovState.resync_heading_baseline()
+
+		## Undock (if docked) and let the tether out to match the new
+		## distance exactly -- otherwise rov_controller.gd's taut
+		## constraint would see distance > tether_length_meters next
+		## physics frame and immediately yank the ROV back toward the
+		## anchor, fighting this deliberate warp.
+		if RovState.docked:
+			_rov.freeze = false
+			RovState.undock()
+		RovState.tether_length_meters = RovState.tms_anchor_transform.origin.distance_to(_rov.global_position)
 
 	_menu_panel.visible = false

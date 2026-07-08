@@ -37,6 +37,7 @@ extends Control
 @export var turns_reset_button_path: NodePath
 @export var depth_reset_flash_label_path: NodePath
 @export var turns_reset_flash_label_path: NodePath
+@export var docked_status_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -64,6 +65,7 @@ var depth_reset_button: Button
 var turns_reset_button: Button
 var depth_reset_flash_label: Label
 var turns_reset_flash_label: Label
+var docked_status_label: Label
 
 var _rov: Node3D
 var _turns_dot_color: Color = TURNS_OK_COLOR
@@ -80,6 +82,7 @@ func _ready() -> void:
 	turns_reset_button = get_node(turns_reset_button_path)
 	depth_reset_flash_label = get_node(depth_reset_flash_label_path)
 	turns_reset_flash_label = get_node(turns_reset_flash_label_path)
+	docked_status_label = get_node(docked_status_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -91,7 +94,8 @@ func _process(_delta: float) -> void:
 	depth_label.text = "DEPTH: %.1f M" % RovState.depth_meters
 	heading_label.text = "HDG: %03d°" % (int(round(RovState.heading_degrees)) % 360)
 	altitude_label.text = "ALT: %.1f M" % RovState.altitude_meters
-	tether_label.text = "TETHER: %.1f M" % RovState.tether_out_meters
+	tether_label.text = "TETHER: %.1f M" % RovState.tether_length_meters
+	docked_status_label.visible = RovState.docked
 
 	var turns: float = RovState.turns_accumulated
 	turns_label.text = "TURNS: %+.1f" % turns

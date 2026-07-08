@@ -26,6 +26,36 @@ const ALTITUDE_HOLD_GAIN: float = 20.0
 const ALTITUDE_HOLD_MAX_FORCE: float = 25.0
 const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 
+const TETHER_MAX_METERS: float = 100.0
+const TETHER_PAY_RATE_METERS_PER_SEC: float = 5.0
+const TETHER_REEL_RATE_METERS_PER_SEC: float = 5.0
+## How close to the TMS anchor the ROV has to be, once the tether's
+## fully reeled in, to count as docked rather than just taut at zero
+## slack right next to it. Placeholder-geometry-scale, not tied to any
+## real cage dimension yet -- see tms.gd.
+const TETHER_DOCK_PROXIMITY_METERS: float = 3.0
+## Below this, treat the tether as "at zero" -- avoids float-precision
+## chatter around the exact dock/undock boundary.
+const TETHER_ZERO_EPSILON: float = 0.01
+## Undocking starts with a little slack already paid out rather than
+## exactly 0 -- otherwise the very first physics frame after undocking
+## would find the ROV instantly at the taut limit (0m allowed) and get
+## clamped right back to the anchor before manual control even has a
+## chance to move it.
+const TETHER_UNDOCK_INITIAL_METERS: float = 2.0
+## Real physical winch pull toward the anchor while reel-in is held --
+## covers dead-stick recovery (thrust lost, nothing but the winch to
+## bring the ROV home). Sized against this file's own default forces:
+## comfortably clears negative_buoyancy_force (1.0, an 8x margin) so a
+## fully passive ROV always gets reeled in, but stays below
+## surge/sway/heave_force (10.0 each) so a pilot actively flying away
+## under full thrust can still out-power it rather than being
+## overridden outright -- a deliberate 80%-of-thruster ratio, not tied
+## to those exports live, so changing them at runtime via
+## speed_control_panel.gd's sliders shifts this balance rather than
+## chasing it.
+const TETHER_WINCH_FORCE: float = 8.0
+
 ## Current-induced weathervaning (see _apply_weathervaning_torque) --
 ## deliberately gentle relative to yaw_torque's own 0.02-0.25 range
 ## (see speed_control_panel.gd): at max CURRENT STRENGTH (5.0) this
@@ -52,10 +82,12 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	_apply_manual_and_auto_forces()
-	_apply_water_current()
-	_apply_negative_buoyancy()
-	_apply_upright_correction()
+	_apply_tether_system(delta)
+	if not RovState.docked:
+		_apply_manual_and_auto_forces()
+		_apply_water_current()
+		_apply_negative_buoyancy()
+		_apply_upright_correction()
 	_update_rov_state()
 
 
@@ -68,6 +100,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		RovState.toggle_auto_heading()
 	elif event.is_action_pressed("toggle_altitude_hold"):
 		RovState.toggle_auto_altitude()
+	elif event.is_action_pressed("undock_rov"):
+		if RovState.docked:
+			_undock()
 
 
 func _apply_manual_and_auto_forces() -> void:
@@ -217,6 +252,100 @@ func _apply_altitude_hold(heave_input: float) -> void:
 	var altitude_error: float = RovState.auto_altitude_target - RovState.altitude_meters
 	var force_y: float = clamp(altitude_error * ALTITUDE_HOLD_GAIN, -ALTITUDE_HOLD_MAX_FORCE, ALTITUDE_HOLD_MAX_FORCE)
 	apply_central_force(Vector3.UP * force_y)
+
+
+## Tether Management System: pay-out/reel-in input, the hard distance
+## constraint that keeps the ROV from ever flying further than the
+## currently paid-out length, and the dock check. Runs every physics
+## frame regardless of docked state (early-return covers that case) --
+## called before the manual/auto force block in _physics_process, and
+## that block is skipped entirely while docked, so this is the one
+## place that needs to know about both states.
+##
+## The reel-in floor -- max(distance, ...) rather than a bare subtract
+## clamped to 0 -- is what keeps reeling in from ever dragging the ROV
+## toward the anchor by itself: with the ROV parked far away, this
+## just stalls tether_length_meters taut at the current distance
+## instead of counting down toward 0 out from under it. The pilot has
+## to actually fly back in while reeling for the number to drop any
+## further -- matching "stop at 0 taut, don't force-teleport from a
+## distance" for the far-away case in the spec this implements.
+##
+## Docking then checks proximity, not a literal tether_length_meters
+## == 0 -- under the floor above, reaching exactly 0 would otherwise
+## require flying to within centimeters of the anchor, which isn't
+## achievable by hand against thruster drift. TETHER_DOCK_PROXIMITY_METERS
+## instead defines a capture radius (sized to the TMS cage's own
+## footprint -- see tms.gd) that both the docking snap distance and
+## the "reeled in enough to try" reading of tether_length_meters share,
+## and docking additionally requires reel-in to be actively held so
+## it can't fire just from flying past close to the TMS on unrelated
+## business with a low tether left over from earlier.
+##
+## The winch force below is what actually shortens distance on its
+## own when the pilot gives no manual input (dead-stick recovery) --
+## the reel-in floor above only ever *follows* distance down, it never
+## drags the ROV in by itself. With the winch pulling and nothing
+## opposing it, distance shrinks each frame, so tether_length_meters's
+## own max(distance, ...) floor naturally tracks it down in lockstep
+## without any extra bookkeeping here.
+func _apply_tether_system(delta: float) -> void:
+	if RovState.docked:
+		return
+
+	var anchor: Vector3 = RovState.tms_anchor_transform.origin
+	var offset: Vector3 = global_position - anchor
+	var distance: float = offset.length()
+	var direction: Vector3 = offset / distance if distance > TETHER_ZERO_EPSILON else Vector3.ZERO
+
+	var reeling_in: bool = Input.is_action_pressed("tether_reel_in")
+	if Input.is_action_pressed("tether_pay_out"):
+		RovState.tether_length_meters = minf(TETHER_MAX_METERS, RovState.tether_length_meters + TETHER_PAY_RATE_METERS_PER_SEC * delta)
+	elif reeling_in:
+		RovState.tether_length_meters = maxf(distance, RovState.tether_length_meters - TETHER_REEL_RATE_METERS_PER_SEC * delta)
+
+	if reeling_in and distance > TETHER_ZERO_EPSILON:
+		apply_central_force(-direction * TETHER_WINCH_FORCE)
+
+	## Hard clamp, not a spring force -- a proportional force can always
+	## be pushed through by strong enough thrust, and the tether is
+	## supposed to be a physical limit, not just a strong suggestion.
+	## Only the outward-radial component of velocity is cancelled, not
+	## all of it, so the ROV can still swing sideways at max tether
+	## length instead of feeling like it hit a dead stop in every
+	## direction.
+	if distance > RovState.tether_length_meters and distance > TETHER_ZERO_EPSILON:
+		global_position = anchor + direction * RovState.tether_length_meters
+		var outward_speed: float = linear_velocity.dot(direction)
+		if outward_speed > 0.0:
+			linear_velocity -= direction * outward_speed
+		distance = RovState.tether_length_meters
+
+	if reeling_in and distance <= TETHER_DOCK_PROXIMITY_METERS and RovState.tether_length_meters <= TETHER_DOCK_PROXIMITY_METERS:
+		_dock()
+
+
+## Freezes the RigidBody3D (immune to forces/collisions pushing it
+## around, but still directly repositionable by script -- see
+## undock() below) and snaps it exactly onto the TMS anchor's own
+## transform, position AND orientation, for a tidy "sucked in" look
+## rather than whatever angle it happened to arrive at. Manual flight
+## input is disabled as a side effect of RovState.docked gating the
+## whole force-application block in _physics_process, not by anything
+## in here.
+func _dock() -> void:
+	global_transform = RovState.tms_anchor_transform
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	freeze = true
+	RovState.dock()
+	RovState.resync_heading_baseline()
+
+
+func _undock() -> void:
+	freeze = false
+	RovState.undock()
+	RovState.tether_length_meters = TETHER_UNDOCK_INITIAL_METERS
 
 
 ## Constant horizontal push, same heading convention as

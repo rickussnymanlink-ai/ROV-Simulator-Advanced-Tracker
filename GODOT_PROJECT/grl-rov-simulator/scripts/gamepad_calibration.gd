@@ -33,12 +33,13 @@ extends Node
 ##   Button 0/1/2/3 (all 4 face buttons) -> Position/Depth/Heading/
 ##     Altitude Hold toggles.
 ##   Button 4 (L1) -> interact/inspect (valve/bolt toggle).
-##   Button 6 (L2) -> RESERVED for future tether pay-in/pay-out, once
-##     tether physics exists. No behavior yet.
-##   Button 5 (R1), button 7 (R2), and the D-pad (reports as hat 0,
-##     not buttons -- up=(0,1), down=(0,-1), left=(-1,0), right=(1,0))
-##     -> RESERVED for future functions (manipulator arm, camera
-##     cycle, etc.). No behavior yet.
+##   Button 6 (L2) -> tether reel-in (hold).
+##   Button 7 (R2) -> tether pay-out (hold).
+##   Button 5 (R1) -> undock from the TMS (only takes effect while
+##     docked).
+##   The D-pad (reports as hat 0, not buttons -- up=(0,1), down=(0,-1),
+##     left=(-1,0), right=(1,0)) -> RESERVED for future functions
+##     (manipulator arm, camera cycle, etc.). No behavior yet.
 ## Lights (keys 1-6, master L) remain keyboard-only by design, not
 ## mapped to the gamepad at all.
 

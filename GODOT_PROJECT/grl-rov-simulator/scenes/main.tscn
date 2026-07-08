@@ -1,4 +1,4 @@
-[gd_scene load_steps=40 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=41 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -16,6 +16,7 @@
 [ext_resource type="Script" path="res://scripts/heading_sphere.gd" id="17_headingsphere"]
 [ext_resource type="Script" path="res://scripts/_debug_gamepad_display.gd" id="18_gamepaddebug"]
 [ext_resource type="Script" path="res://scripts/gamepad_calibration_display.gd" id="19_gamepadcalib"]
+[ext_resource type="Script" path="res://scripts/tms.gd" id="20_tms"]
 
 [sub_resource type="Environment" id="Environment_underwater"]
 background_mode = 1
@@ -1929,9 +1930,42 @@ pixel_size = 0.006
 billboard = 1
 text = "1"
 
+[node name="TMS" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -25, 20)
+script = ExtResource("20_tms")
+rov_path = NodePath("../ROV")
+tether_line_path = NodePath("TetherLine")
+
+[node name="BasePlatform" type="MeshInstance3D" parent="TMS"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="TopFrame" type="MeshInstance3D" parent="TMS"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.45, 0)
+mesh = SubResource("BoxMesh_structure_plate")
+
+[node name="PostFrontLeft" type="MeshInstance3D" parent="TMS"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4, 2.3, -1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostFrontRight" type="MeshInstance3D" parent="TMS"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, -1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostBackLeft" type="MeshInstance3D" parent="TMS"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4, 2.3, 1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="PostBackRight" type="MeshInstance3D" parent="TMS"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, 1.4)
+mesh = SubResource("BoxMesh_structure_post")
+
+[node name="TetherLine" type="MeshInstance3D" parent="TMS"]
+
 [node name="ROV" type="RigidBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -5, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -25, 20)
 gravity_scale = 0.0
+freeze = true
 continuous_cd = true
 linear_damp = 2.5
 angular_damp = 10.0
@@ -2243,6 +2277,7 @@ depth_reset_button_path = NodePath("DepthResetButton")
 turns_reset_button_path = NodePath("TurnsResetButton")
 depth_reset_flash_label_path = NodePath("DepthResetFlashLabel")
 turns_reset_flash_label_path = NodePath("TurnsResetFlashLabel")
+docked_status_label_path = NodePath("DockedStatusLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2365,6 +2400,23 @@ offset_bottom = 340.0
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_font_sizes/font_size = 16
 script = ExtResource("19_gamepadcalib")
+
+[node name="DockedStatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -200.0
+offset_top = -98.0
+offset_right = 200.0
+offset_bottom = -68.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_colors/font_color = Color(0.3, 0.85, 1, 1)
+text = "DOCKED AT TMS — PRESS U TO LAUNCH"
+horizontal_alignment = 1
 
 [node name="InteractPromptLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
