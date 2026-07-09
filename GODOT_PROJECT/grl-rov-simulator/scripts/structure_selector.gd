@@ -55,12 +55,22 @@ var _menu_panel: Control
 var _structure_roots: Array[Node3D] = []
 var _structure_valves: Array = []  # Array[Array[Node3D]], one list per structure
 
+## Same --tether-debug flag rov_controller.gd's _log_tether_change()
+## reads, checked independently here rather than shared -- this is
+## the ONE other place in the codebase that writes tether_length_meters
+## outside rov_controller.gd's own gated pay-out/reel-in/dock/undock
+## paths, so without this the trace that flag promises ("every time
+## tether_length_meters changes") would silently miss a menu-driven
+## structure switch that happens to land mid-slack.
+var _tether_debug_logging: bool = false
+
 
 func _ready() -> void:
 	_rov = get_node(rov_path)
 	_task_manager = get_node(task_manager_path)
 	_task_list_header_label = get_node(task_list_header_label_path)
 	_menu_panel = get_node(menu_panel_path)
+	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 
 	for path in structure_root_paths:
 		var root: Node3D = get_node(path)
@@ -117,6 +127,13 @@ func _select_structure(index: int, warp_rov: bool = true) -> void:
 		if RovState.docked:
 			_rov.freeze = false
 			RovState.undock()
+		var previous_tether_length: float = RovState.tether_length_meters
 		RovState.tether_length_meters = RovState.tms_anchor_transform.origin.distance_to(_rov.global_position)
+		if _tether_debug_logging and not is_equal_approx(RovState.tether_length_meters, previous_tether_length):
+			print("[TETHER_DEBUG] physics_frame=%d t=%.3fs cause=STRUCTURE_WARP tether_length %.4f -> %.4f (delta=%+.4f) structure=%s" % [
+				Engine.get_physics_frames(), Time.get_ticks_msec() / 1000.0,
+				previous_tether_length, RovState.tether_length_meters,
+				RovState.tether_length_meters - previous_tether_length, structure_display_names[index],
+			])
 
 	_menu_panel.visible = false

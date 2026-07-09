@@ -26,7 +26,9 @@ const ALTITUDE_HOLD_GAIN: float = 20.0
 const ALTITUDE_HOLD_MAX_FORCE: float = 25.0
 const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 
-const TETHER_MAX_METERS: float = 100.0
+## Was 100m, an arbitrary placeholder -- raised to 300m to match a
+## typical small/mid-sized real-world TMS tether capacity.
+const TETHER_MAX_METERS: float = 300.0
 const TETHER_PAY_RATE_METERS_PER_SEC: float = 5.0
 const TETHER_REEL_RATE_METERS_PER_SEC: float = 5.0
 ## How close to the TMS anchor the ROV has to be, once the tether's
@@ -55,6 +57,25 @@ const TETHER_UNDOCK_INITIAL_METERS: float = 2.0
 ## speed_control_panel.gd's sliders shifts this balance rather than
 ## chasing it.
 const TETHER_WINCH_FORCE: float = 8.0
+## How many CONSECUTIVE physics frames tether_pay_out/tether_reel_in
+## must read pressed before either is allowed to affect
+## tether_length_meters -- a defensive hardening against analog
+## trigger noise, not a confirmed fix for a specific reproduced bug.
+## This project's gamepad has no recognized SDL mapping (see
+## gamepad_calibration.gd), so L2/R2's raw-button-press synthesis is
+## driver/hardware-dependent and unverified on this specific
+## controller; a report of tether_length_meters drifting without the
+## pilot touching either control could not be reproduced via code
+## trace or an automated fly-toward-anchor test (DebugTetherTest
+## --tether-test-manual-fly), but Godot's InputMap deadzone field only
+## filters analog AXIS events -- InputEventJoypadButton is inherently
+## binary, so any hardware-level chatter right at the trigger's
+## digital threshold would reach Input.is_action_pressed() completely
+## unfiltered. 3 frames is ~50ms at 60fps, well under human reaction
+## time, so a genuine sustained hold is unaffected; only blips shorter
+## than that are filtered. See _log_tether_change() for the paired
+## diagnostic that would catch this in the act if it recurs.
+const TETHER_INPUT_DEBOUNCE_FRAMES: int = 3
 
 ## Current-induced weathervaning (see _apply_weathervaning_torque) --
 ## deliberately gentle relative to yaw_torque's own 0.02-0.25 range
@@ -76,9 +97,22 @@ const WEATHERVANE_MAX_TORQUE_PER_STRENGTH: float = 0.015
 ## reading true distance below world Y=0.
 var _depth_zero_y: float = 0.0
 
+## Consecutive-frame counters backing TETHER_INPUT_DEBOUNCE_FRAMES --
+## see that constant's comment. Reset to 0 the instant the raw input
+## reads not-pressed, so the debounce always measures an unbroken run,
+## not a cumulative total.
+var _pay_out_press_frames: int = 0
+var _reel_in_press_frames: int = 0
+## Set once in _ready() from the --tether-debug cmdline flag, same
+## pattern the _debug_*.gd diagnostics use -- a real play session
+## never passes it, so this is a zero-cost no-op outside of
+## deliberate debugging.
+var _tether_debug_logging: bool = false
+
 
 func _ready() -> void:
 	gravity_scale = 0.0
+	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 
 
 func _physics_process(delta: float) -> void:
@@ -308,11 +342,25 @@ func _apply_tether_system(delta: float) -> void:
 	var distance: float = offset.length()
 	var direction: Vector3 = offset / distance if distance > TETHER_ZERO_EPSILON else Vector3.ZERO
 
-	var reeling_in: bool = Input.is_action_pressed("tether_reel_in")
-	if Input.is_action_pressed("tether_pay_out"):
+	## Raw per-frame input, then debounced against TETHER_INPUT_DEBOUNCE_FRAMES
+	## before either is allowed to touch tether_length_meters/the winch/
+	## docking below -- see that constant's comment. The counters reset
+	## to 0 on any not-pressed frame, so only an UNBROKEN run of presses
+	## counts.
+	var raw_pay_out: bool = Input.is_action_pressed("tether_pay_out")
+	var raw_reel_in: bool = Input.is_action_pressed("tether_reel_in")
+	_pay_out_press_frames = _pay_out_press_frames + 1 if raw_pay_out else 0
+	_reel_in_press_frames = _reel_in_press_frames + 1 if raw_reel_in else 0
+	var pay_out_active: bool = _pay_out_press_frames >= TETHER_INPUT_DEBOUNCE_FRAMES
+	var reeling_in: bool = _reel_in_press_frames >= TETHER_INPUT_DEBOUNCE_FRAMES
+
+	var previous_tether_length: float = RovState.tether_length_meters
+	if pay_out_active:
 		RovState.tether_length_meters = minf(TETHER_MAX_METERS, RovState.tether_length_meters + TETHER_PAY_RATE_METERS_PER_SEC * delta)
+		_log_tether_change("PAY_OUT", previous_tether_length, raw_pay_out, raw_reel_in)
 	elif reeling_in:
 		RovState.tether_length_meters = maxf(distance, RovState.tether_length_meters - TETHER_REEL_RATE_METERS_PER_SEC * delta)
+		_log_tether_change("REEL_IN", previous_tether_length, raw_pay_out, raw_reel_in)
 
 	if reeling_in and distance > TETHER_ZERO_EPSILON:
 		apply_central_force(-direction * TETHER_WINCH_FORCE)
@@ -335,6 +383,25 @@ func _apply_tether_system(delta: float) -> void:
 		_dock()
 
 
+## Prints only when --tether-debug was passed AND tether_length_meters
+## actually changed -- so an idle session (holding neither control)
+## produces zero output, and a real change is always traceable back to
+## exactly which branch caused it, the raw (pre-debounce) input state
+## at that instant, and both press-frame counters. This is the
+## definitive trace for the spring-loading bug report if it recurs in
+## real testing: any change NOT logged as PAY_OUT/REEL_IN/DOCK/UNDOCK
+## would mean a write site outside rov_controller.gd (see
+## structure_selector.gd's menu-warp handler, the only other one).
+func _log_tether_change(cause: String, previous: float, raw_pay_out: bool, raw_reel_in: bool) -> void:
+	if not _tether_debug_logging or is_equal_approx(RovState.tether_length_meters, previous):
+		return
+	print("[TETHER_DEBUG] physics_frame=%d t=%.3fs cause=%s tether_length %.4f -> %.4f (delta=%+.4f) raw_pay_out=%s raw_reel_in=%s pay_out_frames=%d reel_in_frames=%d" % [
+		Engine.get_physics_frames(), Time.get_ticks_msec() / 1000.0, cause,
+		previous, RovState.tether_length_meters, RovState.tether_length_meters - previous,
+		raw_pay_out, raw_reel_in, _pay_out_press_frames, _reel_in_press_frames,
+	])
+
+
 ## Freezes the RigidBody3D (immune to forces/collisions pushing it
 ## around, but still directly repositionable by script -- see
 ## undock() below) and snaps it exactly onto the TMS anchor's own
@@ -344,18 +411,22 @@ func _apply_tether_system(delta: float) -> void:
 ## whole force-application block in _physics_process, not by anything
 ## in here.
 func _dock() -> void:
+	var previous_tether_length: float = RovState.tether_length_meters
 	global_transform = RovState.tms_anchor_transform
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	freeze = true
 	RovState.dock()
 	RovState.resync_heading_baseline()
+	_log_tether_change("DOCK", previous_tether_length, false, false)
 
 
 func _undock() -> void:
+	var previous_tether_length: float = RovState.tether_length_meters
 	freeze = false
 	RovState.undock()
 	RovState.tether_length_meters = TETHER_UNDOCK_INITIAL_METERS
+	_log_tether_change("UNDOCK", previous_tether_length, false, false)
 
 
 ## Constant horizontal push, same heading convention as
