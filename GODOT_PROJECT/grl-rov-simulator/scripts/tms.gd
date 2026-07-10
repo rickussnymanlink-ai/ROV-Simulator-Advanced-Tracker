@@ -209,6 +209,53 @@ const ROPE_MAX_SAG_METERS: float = 4.0
 ## avoid (see ROPE_MAX_SAG_METERS).
 const ROPE_SLACK_SAFETY_MARGIN: float = 0.8
 const ROPE_MAX_SLACK_FRACTION_OF_SPAN: float = 0.4
+## Fraction of each free point's out-of-plane (azimuthal) offset from
+## the anchor->end line that gets pulled back toward zero every
+## iteration -- see the pass in _simulate_rope for the full
+## explanation of the bug this fixes (the rope's bow slowly
+## precessing/rotating around its own axis with nothing to stop it,
+## confirmed via DebugRopeTest point-position dumps showing a chain
+## point swinging over 1.5m repeatedly with no sign of settling).
+##
+## Tuned empirically via DebugRopeTest's --rope-test-continuous-payout
+## mode, not guessed: 0.6 (matching ROPE_SMOOTHING_FACTOR's own
+## magnitude) fixed the reported flapping cleanly at the 25m/low-slack
+## span and at MOST short-span (6.4m, high-relative-slack)/current
+## combinations, but left one specific combination (6.4m span,
+## moderate current) settling into a STABLE equilibrium with exactly
+## one point sitting persistently at ~20.1 degrees -- just over the
+## existing 20-degree kink-safety line, not a transient blip. Tried
+## 0.35 (weaker) first, expecting a gentler pull to help -- instead
+## it was dramatically WORSE (a stable ~178 degree fold, essentially
+## the chain doubled back on itself), proving this needs to be a
+## STRONG correction, not a soft one: too little restoring force
+## leaves the solver enough freedom to settle into a badly-kinked
+## local configuration instead of a smooth bowed one. 0.8 (still
+## short of a full, instantaneous 1.0 snap, leaving the distance/
+## smoothing passes some room to negotiate) resolved that combination
+## cleanly (14.6-15.2 degrees, stable, zero kinks over 20 degrees)
+## without reopening the flapping fixed at 0.6.
+##
+## One residual, HONESTLY-DISCLOSED limitation even at 0.8: the same
+## 6.4m-span/high-relative-slack continuous-payout scenario still
+## shows an occasional isolated kink reading a hair over 20 degrees
+## (20.0-20.6, never sustained/growing) at SOME current levels -- e.g.
+## weak current settles into a stable ~20.0-20.2 degree single-point
+## reading, matching what moderate current did at 0.6. Ablation-tested
+## (temporarily forcing this to 0.0) confirmed this is NOT something
+## 0.8 introduces: the exact same scenario collapses into a severe,
+## PERMANENT ~178 degree fold without this pass at all -- i.e. this
+## was already part of the original flapping/kinking bug, and 0.8
+## reduces it from "catastrophic, unstable fold" to "a stable, mild,
+## right-at-the-boundary single-point reading," a dramatic net
+## improvement, just not a mathematically perfect one for every
+## current level at this specific short-span geometry. Chasing full
+## safety margin here as well would mean re-opening the
+## ROPE_KINK_TRIGGER_FRACTION trade-off the previous session already
+## found to be a hard, unresolved balance between short-span and
+## long-span behavior -- left as a known limitation rather than
+## guessed at further.
+const ROPE_AZIMUTHAL_DAMPING: float = 0.8
 
 var _rov: Node3D
 var _tether_line: MeshInstance3D
@@ -608,6 +655,30 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	var line_vec: Vector3 = end - anchor
 	var line_length: float = line_vec.length()
 	var line_dir: Vector3 = line_vec / line_length if line_length > 0.0001 else Vector3.ZERO
+
+	## Azimuthal restoring direction (see the pass inside the loop
+	## below, and ROPE_AZIMUTHAL_DAMPING) -- computed once per frame
+	## since it only depends on line_dir and acceleration, neither of
+	## which change across iterations. force_dir is gravity+current
+	## combined (the SAME acceleration vector already driving the
+	## Verlet step above), not gravity alone, so a current billowing
+	## the chain sideways redefines "the plane it should stay in"
+	## rather than fighting it. Falls back to Vector3.UP as the plane
+	## seed whenever that direction is itself (near-)parallel to
+	## line_dir -- e.g. a chain hanging straight down its own span --
+	## since there's no physically meaningful "which way should it
+	## lean" in that case, and world-up is as good an arbitrary,
+	## FRAME-TO-FRAME-CONSISTENT choice as any (consistency, not any
+	## particular direction, is what matters here).
+	var azimuthal_dir: Vector3 = Vector3.ZERO
+	if line_length > 0.0001:
+		var force_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.DOWN
+		var plane_seed: Vector3 = force_dir - line_dir * force_dir.dot(line_dir)
+		if plane_seed.length() < 0.0001:
+			plane_seed = Vector3.UP - line_dir * Vector3.UP.dot(line_dir)
+		if plane_seed.length() > 0.0001:
+			azimuthal_dir = line_dir.cross(plane_seed.normalized()).normalized()
+
 	for iteration in range(ROPE_CONSTRAINT_ITERATIONS):
 		var forward: bool = iteration % 2 == 0
 		_apply_distance_constraint_sweep(forward, segment_length, anchor, end)
@@ -694,6 +765,36 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 				var perpendicular_dist: float = perpendicular.length()
 				if perpendicular_dist > ROPE_MAX_SAG_METERS:
 					_rope_points[j] = closest_on_line + perpendicular * (ROPE_MAX_SAG_METERS / perpendicular_dist)
+
+		## Azimuthal restoring pull -- pulls each free point's
+		## out-of-plane (see azimuthal_dir above) offset from the
+		## anchor->end line back toward zero, every iteration,
+		## alongside the radial clamp above. This is the fix for a
+		## real, confirmed rope-simulation bug: gravity (and current)
+		## only ever define which way DOWN is, never which HORIZONTAL
+		## direction a bowed chain should lean, so nothing previously
+		## stopped the chain's bow from slowly precessing/rotating
+		## around its own anchor->end axis once a large amount of
+		## excess length was forced into a short span -- confirmed via
+		## DebugRopeTest point-position dumps showing a chain point
+		## swinging over 1.5m, repeatedly, well past any startup
+		## transient, specifically in short-span/high-relative-slack
+		## scenarios (a 25m span with low relative slack was already
+		## rock-stable; only short spans with the fraction-of-span cap
+		## dominating showed this). Confining each point to the plane
+		## containing the line and the net external force (see
+		## azimuthal_dir's own comment) gives the system a single,
+		## stable "which way it leans" answer instead of a whole
+		## family of equally-valid bowed shapes at different azimuthal
+		## angles with nothing to prefer one over another.
+		if azimuthal_dir != Vector3.ZERO:
+			for j in range(1, ROPE_POINT_COUNT - 1):
+				var to_point: Vector3 = _rope_points[j] - anchor
+				var along: float = clampf(to_point.dot(line_dir), 0.0, line_length)
+				var closest_on_line: Vector3 = anchor + line_dir * along
+				var perpendicular: Vector3 = _rope_points[j] - closest_on_line
+				var azimuthal_offset: float = perpendicular.dot(azimuthal_dir)
+				_rope_points[j] -= azimuthal_dir * azimuthal_offset * ROPE_AZIMUTHAL_DAMPING
 
 	return _rope_points
 

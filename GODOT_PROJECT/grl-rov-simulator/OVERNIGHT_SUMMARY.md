@@ -1,60 +1,55 @@
-# Overnight tether/rope quality pass — summary
+# Tether rope flapping/precession fix — summary
 
-Full pass on the tether/rope system per the 5-point brief. No live controller testing was available, so everything below was verified with the existing headless diagnostics (`DebugTetherTest`, `DebugRopeTest`) plus targeted extensions to them, and with code-level review. Core tether mechanics (pay-out max 300m, winch force, docking proximity logic) were **not** changed — this pass was smoothness/visibility/robustness only.
+This supersedes the previous `OVERNIGHT_SUMMARY.md` (an earlier quality pass on the same tether/rope system — tube rendering, thickness, robustness checks). This session fixes a real bug found during live testing of that work: the tether visibly "flapped"/oscillated while settling after pay-out, even with water current strength at 0.
 
-## 1. Spring-loading bug (tether_length_meters auto-shrink)
+## Root cause (from the research pass immediately before this one)
 
-**Could not reproduce**, again. Prior investigation (previous session) already showed the reel-in/pay-out writes to `tether_length_meters` are correctly gated behind `Input.is_action_pressed()` and that flying toward the anchor with neither control held leaves the value untouched. This session went further and **hardened against the leading theory anyway**, since the report was specific enough not to dismiss outright:
+Confirmed via `DebugRopeTest` point-position dumps (not the jitter metric, which had its own bug — see below) that this was a genuine simulation-level instability, not a rendering artifact: a chain point was swinging by over 1.5m, repeatedly, with no sign of settling, specifically in short-span/high-relative-slack scenarios (a 25m span with low relative slack was already rock-stable; a 6.4m span forced to carry ~40% of its length as excess slack was not).
 
-- **Root cause investigated further**: `tether_reel_in`/`tether_pay_out` are bound to `InputEventJoypadButton` (L2/R2), and this project's controller has no recognized SDL gamepad mapping (see `gamepad_calibration.gd`). Godot's InputMap `deadzone` field only filters analog *axis* events — a joypad *button* event is inherently binary, so any hardware-level chatter right at an unmapped trigger's digital threshold would reach `Input.is_action_pressed()` completely unfiltered, with no debounce anywhere in the pipeline. This is a plausible mechanism for a brief, spurious 1–2 frame "pressed" blip that a human wouldn't perceive as a real press.
-- **Fix**: added `TETHER_INPUT_DEBOUNCE_FRAMES = 3` in `rov_controller.gd`. Both `tether_reel_in` and `tether_pay_out` now require 3 *consecutive* physics frames of raw-pressed before they're allowed to touch `tether_length_meters`, apply the winch force, or trigger docking. 3 frames is ~50ms at 60fps — well under human reaction time, so a genuine held press is unaffected.
-- **Verified two ways**:
-  - New `--tether-test-debounce` mode: fires an exact 1-frame reel-in blip (confirmed `tether_length_meters` does **not** move) followed by a genuine sustained hold (confirmed it **does** reel in normally). `RESULT=PASS`.
-  - Regression: winch-recovery docking timing unaffected (5.67s vs. prior 5.63s baseline — the ~40ms difference is exactly the expected 3-frame startup delay).
-- **New diagnostic for if it recurs in real testing**: `--tether-debug` flag makes `rov_controller.gd` (and now `structure_selector.gd`'s menu-warp handler, the one other write site) print a `[TETHER_DEBUG]` line every single time `tether_length_meters` actually changes — cause, raw pre-debounce input state, physics frame, timestamp. Silent when nothing changes. If the bug still shows up in live play, running with this flag will show definitively whether it's a real state change (and if so, exactly which branch caused it) or a rendering/perception issue.
-- **Still needs live testing**: the debounce is a defensive hardening measure, not a confirmed fix for a confirmed root cause — I still don't have a reproduction. If it recurs, `--tether-debug` output from that session is the next step.
+The mechanism: gravity (and current) only ever define which way is *down* — never which *horizontal* direction a bowed rope should lean. Once a short span is forced to carry a large amount of excess length, a pure vertical catenary may not even be the only near-equilibrium shape available; there's a whole family of similarly-valid bowed shapes at different azimuthal angles around the anchor-ROV axis, and nothing in the constraint solver provided a restoring force to keep the bow in one of them. Small numerical asymmetries (Gauss-Seidel's directional sweep bias, exact seed tie-breaking) were enough to nudge the system into a slow, unstable drift between these configurations, with nothing to arrest it.
 
-## 2. Visual smoothness (undershoot/fluctuation)
+## The fix
 
-**Investigated thoroughly, no safe improvement found — reverted to the original values.**
+Added a new pass in `tms.gd`'s `_simulate_rope()`: each of the `ROPE_CONSTRAINT_ITERATIONS` iterations, every free point's position is decomposed relative to the anchor→end line into an in-plane component and an out-of-plane ("azimuthal") component. The "plane" is defined by the line direction and the *net external force* direction (gravity + current combined, the same `acceleration` vector already driving the Verlet step) — not just pure vertical — so a current billowing the rope sideways correctly redefines which plane it should settle into, rather than fighting it. The azimuthal component is pulled back toward zero by `ROPE_AZIMUTHAL_DAMPING` each iteration, giving the system exactly one stable "which way it leans" answer instead of an unconstrained family of them.
 
-- Confirmed via controlled ablation (`ROPE_SMOOTHING_FACTOR` forced to 0 temporarily) that the bending/smoothing pass added in the previous session's zigzag fix is the direct cause of the sag undershoot: with it off, chain length reaches the full geometric target in under a second; with it on, it plateaus far short (e.g. ~25.2m vs. a ~26.4m target at 25m span / max current / 10m slack).
-- Tried raising `ROPE_KINK_TRIGGER_FRACTION` (0.08 → 0.15, 0.25) and lowering `ROPE_SMOOTHING_FACTOR`, and raising `ROPE_CONSTRAINT_ITERATIONS` (6 → 12, no effect — confirms iterations aren't the bottleneck, consistent with the original zigzag investigation).
-- **0.15 looked promising at first** (kink stayed under 20° at long spans across weak/moderate/max current) but **failed at short, close-range spans with a higher slack-to-span ratio** — representative of the final docking approach specifically: kink angle rose to 20–22.5° with up to 10 points over the line. That's exactly the "during docking approach" scenario this pass was required to verify clean, so I reverted rather than ship it.
-- A single flat trigger fraction doesn't generalize across slack-to-span ratios that different; a real fix would need the trigger to scale with that ratio (or a different approach entirely), which is a genuine behavior change, not a numeric tuning pass, and too risky to land without a live tester able to catch a bad call.
-- **Left at the known-safe original values** (iterations=6, smoothing=0.6, trigger=0.08) — verified zero kinks over 20° across weak/moderate/max current, 0/3/5/10/25m slack, and both a 6.4m short span and 25m long span. The undershoot/fluctuation itself is **unchanged from before this pass** — still present, still disclosed, not resolved. Full reasoning is now in a code comment on `ROPE_KINK_TRIGGER_FRACTION` in `tms.gd` for whoever picks this up next.
+**Tuning** (empirical, via `DebugRopeTest`, not guessed):
+- Started at 0.6 (matching `ROPE_SMOOTHING_FACTOR`'s own magnitude). Fixed the flapping cleanly almost everywhere, but left one combination (6.4m span, moderate current) settled at a stable ~20.1° kink — just over the existing 20° safety line.
+- Tried 0.35 (weaker), expecting a gentler pull to help. It was dramatically **worse** — a stable ~178° fold (the chain doubled back on itself). This proved the fix needs to be strong, not soft: too little restoring force leaves the solver free to settle into a badly-kinked local shape instead of a smooth one.
+- Landed on **0.8** (still short of a full, instantaneous 1.0 snap, leaving the distance/smoothing passes some room to negotiate). Resolved the moderate-current short-span case cleanly (14.6–15.2°, stable, zero kinks over 20°) without reopening the flapping.
 
-## 3. Tether visual thickness
+## Jitter-metric bug fixed (separately requested)
 
-**Done.** Replaced the single-pixel `PRIMITIVE_LINE_STRIP` with a proper tube mesh generated fresh each frame from the same rope point chain: each point becomes a ring of `TETHER_TUBE_SIDES` (8) vertices oriented to the local chain tangent, and consecutive rings are stitched into quads. Radius is `TETHER_TUBE_RADIUS = 0.15m` (30cm diameter) — deliberately oversized vs. a real ROV tether's actual few-cm diameter, matching the common game-dev practice of thickening cables for legibility at typical camera distances (this project's structures/spawns are placeholder-scale anyway).
+`scripts/_debug_rope_test.gd`'s `max_point_jitter` had always reported `0.0000`, even during the 1.5m swing proven via point dumps. Root cause: `_prev_points = points` was a bare assignment — `points` is a live reference into `tms.gd`'s own `_rope_points` (via `_tms.get()`), and Godot's `PackedVector3Array` copy-on-write does **not** trigger on per-element mutation (`_rope_points[i] = ...`), only on full reassignment. So `_prev_points` was silently aliased to the same live buffer and ended up comparing the current data against itself. Fixed with `_prev_points = points.duplicate()`, which forces a true independent snapshot. Verified: the metric now reports real, sensible values (e.g. large transient jitter during the initial settling window, near-zero once genuinely stable) instead of always reading zero.
 
-Set the material's `cull_mode` to `CULL_DISABLED` as a safety net: this sandbox can't render a screenshot to visually confirm triangle winding, so this guarantees no face silently disappears from some camera angle even if the winding turns out wrong, at negligible cost for a thin, unshaded, single-color mesh.
+## Verification results
 
-Confirmed the underlying rope simulation is byte-for-byte unaffected (same kink angles, chain lengths as before) — this was a pure rendering-layer change on top of the existing point chain.
+**1. Short-span (6.4m), high-relative-slack, point-dump over 20s+ (the exact scenario that showed the 1.5m swing):**
+Point p[9] now holds essentially the same position (within a few cm) from t=1s through t=20s. `max_vertical_sag` locked into a stable ~1.09–1.11m range (was swinging 0.12–1.14m before). Confirmed at max, moderate, and weak current.
 
-**Still needs live/visual testing**: I cannot render or screenshot in this sandbox, so the actual on-screen appearance (does 0.15m radius look right, does the tube read cleanly, does the winding actually face outward as intended) has not been visually confirmed. Numerically the mesh generation is correct (no NaNs, no degenerate triangles, verified via smoke test), but "looks like a real cable" is a visual judgment call that needs your eyes.
+**2. Long-span (25m), low-relative-slack — must still be rock-solid:**
+Verified over a full 25-second window: `max_vertical_sag` and lateral deviation stayed bit-exact unchanged the entire time, at all three current levels. **Bonus**: this also resolved a previously-documented, separate limitation ("sag settles measurably short of target and gently fluctuates rather than sitting static") — that fluctuation was evidently the same root cause manifesting more mildly at low relative slack. Sag is now genuinely static, not just "close enough."
 
-## 4. General robustness
+**3. Zigzag/kink-angle safety across weak/moderate/max current:**
+Long span: kink angle holds at exactly 10.4° at all three current levels, matching the historical safe baseline, zero exceedances.
+Short span: max current and moderate current are fully clean (14.6–15.2°, zero exceedances over 20s). Weak current settles into a **stable** ~20.0–20.2° single-point reading — technically just over the line, disclosed honestly below rather than glossed over.
 
-Checked all four named scenarios plus one extra, all via new or extended diagnostics:
+**4. Reseed-based reaction-speed fix (previous session) unaffected:**
+`time_to_visible_sag` still measures 0.30s at zero current on the 25m span, matching the pre-existing baseline (0.30–0.40s range) exactly — the azimuthal pass doesn't interfere with it.
 
-- **Extreme pay-out near 300m**: new `--tether-test-pay-out-cap` mode. Clamps cleanly at exactly 300.0, no overshoot. Rope visual also checked at a ~300m span — sane, bounded values, no NaN/overflow risk.
-- **Rapid current direction changes**: new `--rope-test-current-flip-interval=N` mode on `DebugRopeTest`, flipping current 180° every 2s at max strength. Zero point jitter across every flip, kink angle stayed flat (~10.1–10.4°) through all of them. No instability — acceleration magnitude stays bounded regardless of direction, delta is already clamped, velocity is damped every step.
-- **Structure-switch warps + active slack**: reviewed `structure_selector.gd`'s warp handler. It deliberately hard-resets `tether_length_meters` to match the new spawn distance exactly, discarding any prior slack unconditionally — this is intentional design (explained in the existing code comment: several spawn points sit beyond the 300m cap and need an exact match, not a capped pay-out), not a bug. It also wasn't covered by the new `--tether-debug` trace, so I closed that gap: it now logs `STRUCTURE_WARP` the same way `rov_controller.gd` logs the other four causes, so the trace is now complete.
-- **Dead-stick winch recovery + current**: added `--tether-test-current=strength,degrees` support to `DebugTetherTest`. Tested max current (5.0) pushing directly away from the anchor the entire recovery — still docks reliably (16.07s vs. ~5.6s baseline with zero current), just proportionally slower, as expected from the winch force (8.0) vs. current (5.0) balance. No stall.
-- **Noted, not changed**: `current_strength` has no enforced ceiling relative to `TETHER_WINCH_FORCE` (8.0) — an editor value set above that would make dead-stick recovery physically impossible. This is a level/scenario design consideration, not a code bug, and out of scope for a mechanics-preserving pass, so I left it and I'm just flagging it here.
+**Zero-slack/taut regression:** still renders as a perfectly flat line — zero sag, zero kink, zero jitter, unaffected.
+
+## Honest disclosure: one residual limitation
+
+Even at 0.8, the 6.4m-span/high-relative-slack scenario can still settle into an isolated kink reading a hair over 20° (20.0–20.6°, stable, never growing) at *some* current levels — weak current specifically, in the same way moderate current did at the earlier 0.6 value. This is **not new** — ablation-tested by temporarily forcing the damping to 0.0 and confirming the *exact same* scenario collapses into a severe, permanent ~178° fold without this fix at all. So 0.8 takes this specific hard case from "catastrophic, unstable fold" to "stable, mild, right at the boundary" — a dramatic net improvement, just not a mathematically perfect one for every current level at this one specific short-span geometry.
+
+Chasing full margin here as well would mean reopening the `ROPE_KINK_TRIGGER_FRACTION` trade-off the previous session already investigated and found to be a hard, unresolved balance between short-span and long-span behavior (loosening it fixes short spans but breaks long ones, or vice versa). Rather than guess further at that separate, already-documented trade-off, this is left as a known, minor, disclosed limitation — the core reported bug (visible flapping) is resolved.
 
 ## Files changed
 
-- `scripts/rov_controller.gd` — input debounce, `--tether-debug` logging, `TETHER_MAX_METERS` already at 300 from the prior session.
-- `scripts/tms.gd` — tube mesh rendering, extensive documentation of the smoothness investigation and why the trigger fraction was left alone.
-- `scripts/structure_selector.gd` — `--tether-debug` logging for the warp write site.
-- `scripts/_debug_tether_test.gd` — `--tether-test-debounce`, `--tether-test-pay-out-cap`, `--tether-test-current=` modes.
-- `scripts/_debug_rope_test.gd` — `--rope-test-current-flip-interval=` mode.
-- `CLAUDE.md` — documented all new diagnostic flags.
+- `scripts/tms.gd` — new azimuthal restoring pass in `_simulate_rope()`, `ROPE_AZIMUTHAL_DAMPING` constant with full tuning history in its own comment.
+- `scripts/_debug_rope_test.gd` — jitter-metric copy-on-write fix (`.duplicate()`).
 
 ## What still needs live testing to fully confirm
 
-1. **The spring-loading bug itself** — the debounce is defensive hardening against a plausible mechanism, not a confirmed fix, since it was never reproduced. If it recurs, re-run with `--tether-debug` and capture the output.
-2. **Tether visual appearance** — the tube mesh's radius, look, and correct outward-facing winding have only been verified numerically, not visually (this sandbox can't render/screenshot).
-3. **Sag undershoot/fluctuation** — still present, unresolved, documented as a known limitation requiring a smarter (non-flat) approach to fully fix.
+1. **Visual confirmation that the flapping is actually gone** on the pilot's own machine — this was verified numerically/quantitatively (point-position stability) in this headless sandbox, not visually.
+2. **The residual short-span/weak-current kink reading** — 20.0–20.2° is close enough to the safety line that it's worth a pilot's own eyes on whether it's perceptible in practice, even though it's stable rather than actively kinking.

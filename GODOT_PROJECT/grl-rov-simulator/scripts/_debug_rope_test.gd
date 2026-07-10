@@ -168,7 +168,21 @@ func _log_rope_stats() -> void:
 		if _prev_points.size() == points.size():
 			max_point_jitter = maxf(max_point_jitter, points[i].distance_to(_prev_points[i]))
 
-	_prev_points = points
+	## .duplicate() is required here, not a plain assignment -- `points`
+	## is a live reference into tms.gd's own _rope_points (returned by
+	## _tms.get() above, not a copy), and Godot's PackedVector3Array
+	## copy-on-write does NOT trigger on per-element mutation
+	## (tms.gd's `_rope_points[i] = ...` assignments) the way it does
+	## on a full reassignment -- so a bare `_prev_points = points`
+	## leaves _prev_points silently aliased to the SAME live buffer,
+	## meaning it "sees" tms.gd's later in-place edits too and the
+	## jitter comparison below ends up diffing the current data
+	## against itself, always reading ~0 regardless of how much the
+	## rope actually moved. Confirmed via a direct --rope-test-dump-points
+	## comparison that showed a chain point swinging by over 1.5m while
+	## this metric still reported max_point_jitter=0.0000 the entire
+	## time -- this duplicate() is the fix.
+	_prev_points = points.duplicate()
 	_max_jitter_seen = maxf(_max_jitter_seen, max_point_jitter)
 	if _time_to_visible_sag < 0.0 and max_vertical_sag >= VISIBLE_SAG_THRESHOLD_METERS:
 		_time_to_visible_sag = _elapsed
