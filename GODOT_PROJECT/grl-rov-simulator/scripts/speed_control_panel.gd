@@ -14,7 +14,12 @@ extends Control
 ## Current Direction (0-359, same compass convention as heading) drive
 ## rov_controller.gd's constant water current force -- 0 strength is a
 ## no-op, so this stays fully backward compatible with the pre-current
-## flight feel.
+## flight feel. Sag Amount (0.0-0.3) drives tms.gd's
+## rope_sag_fraction_of_span directly (see that var's own comment) --
+## added so the pilot can sweep the tether's target sag live while
+## flying instead of guessing at numbers through code round-trips;
+## defaults to 0.1, tms.gd's own pre-existing value, so nothing changes
+## until the pilot actually moves it.
 ##
 ## Every slider here has focus_mode = FOCUS_NONE in the scene. Godot's
 ## built-in ui_left/ui_right/ui_up/ui_down actions carry default
@@ -29,6 +34,11 @@ extends Control
 ## unaffected.
 
 @export var rov_path: NodePath
+## TMS reference for the Sag Amount slider -- rope_sag_fraction_of_span
+## lives on tms.gd, not rov_controller.gd, so this panel needs a second
+## reflection target alongside _rov (see _wire_slider's target
+## parameter).
+@export var tms_path: NodePath
 
 @export var forward_slider_path: NodePath
 @export var lateral_slider_path: NodePath
@@ -36,6 +46,7 @@ extends Control
 @export var turn_slider_path: NodePath
 @export var current_strength_slider_path: NodePath
 @export var current_direction_slider_path: NodePath
+@export var sag_amount_slider_path: NodePath
 
 @export var forward_value_label_path: NodePath
 @export var lateral_value_label_path: NodePath
@@ -43,6 +54,7 @@ extends Control
 @export var turn_value_label_path: NodePath
 @export var current_strength_value_label_path: NodePath
 @export var current_direction_value_label_path: NodePath
+@export var sag_amount_value_label_path: NodePath
 
 ## TurnSlider's displayed range, matching ForwardSlider (see header
 ## comment above).
@@ -56,34 +68,41 @@ const YAW_TORQUE_MIN: float = 0.02
 const YAW_TORQUE_MAX: float = 0.25
 
 var _rov: Node
+var _tms: Node
 
 
 func _ready() -> void:
 	_rov = get_node(rov_path)
+	_tms = get_node(tms_path)
 
-	_wire_slider(forward_slider_path, forward_value_label_path, "FORWARD SPEED", "surge_force", 1)
-	_wire_slider(lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force", 1)
-	_wire_slider(vertical_slider_path, vertical_value_label_path, "VERTICAL SPEED", "heave_force", 1)
+	_wire_slider(_rov, forward_slider_path, forward_value_label_path, "FORWARD SPEED", "surge_force", 1)
+	_wire_slider(_rov, lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force", 1)
+	_wire_slider(_rov, vertical_slider_path, vertical_value_label_path, "VERTICAL SPEED", "heave_force", 1)
 	_wire_turn_slider(turn_slider_path, turn_value_label_path)
-	_wire_slider(current_strength_slider_path, current_strength_value_label_path, "CURRENT STRENGTH", "current_strength", 1)
-	_wire_slider(current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
+	_wire_slider(_rov, current_strength_slider_path, current_strength_value_label_path, "CURRENT STRENGTH", "current_strength", 1)
+	_wire_slider(_rov, current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
+	_wire_slider(_tms, sag_amount_slider_path, sag_amount_value_label_path, "SAG AMOUNT", "rope_sag_fraction_of_span", 2)
 
 
-func _wire_slider(slider_path: NodePath, label_path: NodePath, prefix: String, property_name: String, decimals: int) -> void:
+## target is whichever node actually owns property_name -- _rov for
+## every thruster/current property, _tms for rope_sag_fraction_of_span
+## (rope_sag_fraction_of_span lives on tms.gd since sag is a rope-
+## simulation property, not a vehicle one).
+func _wire_slider(target: Object, slider_path: NodePath, label_path: NodePath, prefix: String, property_name: String, decimals: int) -> void:
 	var slider: HSlider = get_node(slider_path)
 	var label: Label = get_node(label_path)
 	var format: String = "%s: %." + str(decimals) + "f"
 
 	# Range clamps out-of-bounds values silently; write the (possibly
-	# clamped) result back so the ROV's actual property always matches
+	# clamped) result back so target's actual property always matches
 	# what the slider displays, even if its stored default sits outside
 	# this particular slider's configured range.
-	slider.value = _rov.get(property_name)
-	_rov.set(property_name, slider.value)
+	slider.value = target.get(property_name)
+	target.set(property_name, slider.value)
 	label.text = format % [prefix, slider.value]
 
 	slider.value_changed.connect(func(v: float) -> void:
-		_rov.set(property_name, v)
+		target.set(property_name, v)
 		label.text = format % [prefix, v]
 	)
 

@@ -39,6 +39,19 @@ extends Node3D
 ## depth. Exported so the pilot can retune it live without a code
 ## change, same reasoning as the tube properties above.
 @export var tether_color: Color = Color(1.0, 0.85, 0.2, 1.0)
+## Was a const (0.1) -- promoted to a live Inspector/runtime tunable so
+## the Speed Controls panel's SAG AMOUNT slider (speed_control_panel.gd)
+## can drive it directly via reflection (the same _wire_slider-style
+## pattern current_strength/current_direction_degrees already use, just
+## targeting this node instead of the ROV), letting the pilot sweep sag
+## live while flying instead of guessing at numbers through code
+## round-trips. See target_sag's own comment in _simulate_rope() below
+## for what this actually controls (span-scaled target sag depth,
+## clamped between ROPE_SAG_FLOOR_METERS and ROPE_SAG_CEILING_METERS,
+## which stay fixed consts -- only the fraction-of-span term is
+## pilot-tunable, not the floor/ceiling safety bounds that keep short
+## and extremely long spans well-behaved).
+@export var rope_sag_fraction_of_span: float = 0.1
 
 ## Below this, anchor and ROV are close enough that direction is
 ## meaningless to compute -- hide the line rather than draw a
@@ -211,7 +224,9 @@ const ROPE_SLACK_FOR_FULL_EFFECT_METERS: float = 2.0
 ## slack amounts -- while the fraction term lets long spans actually
 ## show proportional sag instead of being crushed, and the ceiling
 ## keeps extremely long spans from drooping an absurd absolute depth.
-const ROPE_SAG_FRACTION_OF_SPAN: float = 0.1
+## (This fraction itself is now the pilot-tunable rope_sag_fraction_of_span
+## @export near the top of the file, not a const -- see that var's own
+## comment for why.)
 ## Matches the OLD flat ROPE_MAX_SAG_METERS value exactly -- keeps
 ## every span at or below ~40m (where 0.1*span doesn't yet exceed
 ## this) bit-for-bit identical to previously-validated behavior; only
@@ -486,8 +501,8 @@ func _log_sag_spread(points: PackedVector3Array) -> void:
 	for i in range(render_points.size() - 1):
 		max_render_segment = maxf(max_render_segment, render_points[i].distance_to(render_points[i + 1]))
 
-	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) target_sag=%.3f max_smooth_slack=%.3f visual_slack=%.3f real_slack=%.3f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f render_point_count=%d max_render_segment=%.3f" % [
-		max_y - min_y, min_y, max_y, points.size(),
+	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) sag_fraction=%.3f target_sag=%.3f max_smooth_slack=%.3f visual_slack=%.3f real_slack=%.3f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f render_point_count=%d max_render_segment=%.3f" % [
+		max_y - min_y, min_y, max_y, points.size(), rope_sag_fraction_of_span,
 		_last_target_sag, _last_max_smooth_slack, _last_visual_slack, real_slack, _last_direct_distance, _last_total_length,
 		_last_current_strength, _last_current_direction_degrees, render_points.size(), max_render_segment,
 	])
@@ -694,7 +709,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## target and the physical clamp stay mutually satisfiable at
 	## every span exactly like before, just against a target that
 	## actually grows with distance instead of a fixed 4.0m.
-	var target_sag: float = clampf(ROPE_SAG_FRACTION_OF_SPAN * direct_distance, ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS)
+	var target_sag: float = clampf(rope_sag_fraction_of_span * direct_distance, ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS)
 	## Standard shallow-cable-sag approximation: a smooth arc with peak
 	## sag h over a span L can only hold about 8h^2/(3L) of excess
 	## length before there's nowhere left to put more except sharp

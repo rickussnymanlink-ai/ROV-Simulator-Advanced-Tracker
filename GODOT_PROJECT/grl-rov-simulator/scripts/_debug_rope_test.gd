@@ -52,6 +52,13 @@ var _continuous_payout: bool = false
 var _time_to_visible_sag: float = -1.0
 const VISIBLE_SAG_THRESHOLD_METERS: float = 0.5
 
+## --rope-test-sag-fraction=X: overrides tms.gd's rope_sag_fraction_of_span
+## (the same live value the Speed Controls panel's SAG AMOUNT slider now
+## drives -- see speed_control_panel.gd) for this test run, so a sweep
+## across values can be verified headlessly instead of only by eye in a
+## live session. -1.0 means "leave tms.gd's own default (0.1) alone."
+var _sag_fraction_override: float = -1.0
+
 var _rov: RigidBody3D
 var _tms: Node
 var _started: bool = false
@@ -83,6 +90,8 @@ func _ready() -> void:
 			_log_interval = float(arg.substr(len("--rope-test-log-interval=")))
 		elif arg == "--rope-test-continuous-payout":
 			_continuous_payout = true
+		elif arg.begins_with("--rope-test-sag-fraction="):
+			_sag_fraction_override = float(arg.substr(len("--rope-test-sag-fraction=")))
 	set_process(_active)
 
 
@@ -102,6 +111,8 @@ func _process(delta: float) -> void:
 		_rov.angular_velocity = Vector3.ZERO
 		_rov.set("current_strength", _current_strength)
 		_rov.set("current_direction_degrees", _current_direction_degrees)
+		if _sag_fraction_override >= 0.0:
+			_tms.set("rope_sag_fraction_of_span", _sag_fraction_override)
 		## Continuous mode starts perfectly taut (zero slack) and grows
 		## from there every frame below, rather than jumping straight
 		## to _slack -- that's the whole point of this mode, reproducing
