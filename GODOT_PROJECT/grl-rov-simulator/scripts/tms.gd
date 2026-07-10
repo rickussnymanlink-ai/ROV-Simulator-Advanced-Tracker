@@ -327,6 +327,24 @@ var _seeded_visual_slack: float = -1.0
 ## time this gets reported.
 var _tether_debug_logging: bool = false
 var _next_sag_log: float = 0.0
+## Snapshot of _simulate_rope()'s own local target_sag/max_smooth_slack/
+## current-reading each call -- captured here purely so _log_sag_spread
+## can print them alongside the resulting point spread. Live-gameplay
+## report (2026-07-10): pilot paid tether out to 271m then flew closer
+## with current varied 0-5, and reported the rendered tether staying a
+## perfectly straight line throughout -- these three numbers are what
+## let a future report like that distinguish "the simulation itself
+## computed near-zero sag in that exact scenario" from "the simulation
+## computed healthy sag and the renderer just isn't showing it", the
+## same distinction _log_sag_spread's own vertical-spread number was
+## already built to make, just one level higher up the pipeline.
+var _last_target_sag: float = 0.0
+var _last_max_smooth_slack: float = 0.0
+var _last_visual_slack: float = 0.0
+var _last_current_strength: float = 0.0
+var _last_current_direction_degrees: float = 0.0
+var _last_direct_distance: float = 0.0
+var _last_total_length: float = 0.0
 
 
 func _ready() -> void:
@@ -393,6 +411,8 @@ func _update_tether_visual(delta: float) -> void:
 	## request a chain shorter than the gap it has to span, which would
 	## leave the constraint solver fighting a target it can't reach.
 	var total_length: float = maxf(RovState.tether_length_meters, distance)
+	_last_direct_distance = distance
+	_last_total_length = total_length
 	var points: PackedVector3Array = _simulate_rope(Vector3.ZERO, offset, total_length, distance, delta)
 
 	if _tether_debug_logging:
@@ -440,7 +460,25 @@ func _log_sag_spread(points: PackedVector3Array) -> void:
 	for point in points:
 		min_y = minf(min_y, point.y)
 		max_y = maxf(max_y, point.y)
-	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d)" % [max_y - min_y, min_y, max_y, points.size()])
+	## Full picture, not just the point-spread result: target_sag/
+	## max_smooth_slack/visual_slack are what _simulate_rope() computed
+	## the chain SHOULD be aiming for this frame, current_strength/
+	## current_direction_degrees are exactly what it read off _rov (the
+	## same node speed_control_panel.gd's sliders write to -- see
+	## _wire_slider), and direct_distance/total_length/real slack are
+	## the raw inputs driving all of it. A healthy target_sag/
+	## max_smooth_slack with a near-zero rope_vertical_spread means the
+	## simulation planned real sag but the constraint solver (or
+	## something downstream) isn't producing it; a near-zero
+	## target_sag/max_smooth_slack means the simulation itself decided
+	## there should be no sag in this exact scenario, which points
+	## upstream at the sag-target math instead.
+	var real_slack: float = _last_total_length - _last_direct_distance
+	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) target_sag=%.3f max_smooth_slack=%.3f visual_slack=%.3f real_slack=%.3f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f" % [
+		max_y - min_y, min_y, max_y, points.size(),
+		_last_target_sag, _last_max_smooth_slack, _last_visual_slack, real_slack, _last_direct_distance, _last_total_length,
+		_last_current_strength, _last_current_direction_degrees,
+	])
 
 
 ## Turns the same flat point chain _simulate_rope() already produced
@@ -616,6 +654,10 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	visual_slack = minf(visual_slack, direct_distance * ROPE_MAX_SLACK_FRACTION_OF_SPAN)
 	var visual_length: float = direct_distance + visual_slack
 
+	_last_target_sag = target_sag
+	_last_max_smooth_slack = max_smooth_slack
+	_last_visual_slack = visual_slack
+
 	## Moved above the needs_reset/seed block below (used to sit after
 	## it) so the seed's own bow direction can match the SAME combined
 	## gravity+current direction the azimuthal restoring pass (further
@@ -623,6 +665,8 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## own comment for the bug this fixes.
 	var current_strength: float = _rov.get("current_strength")
 	var current_direction_degrees: float = _rov.get("current_direction_degrees")
+	_last_current_strength = current_strength
+	_last_current_direction_degrees = current_direction_degrees
 	var current_direction_rad: float = deg_to_rad(current_direction_degrees)
 	## Same heading convention as rov_controller.gd's own
 	## _apply_water_current(): 0 deg = -Z, sin/cos giving the world-
