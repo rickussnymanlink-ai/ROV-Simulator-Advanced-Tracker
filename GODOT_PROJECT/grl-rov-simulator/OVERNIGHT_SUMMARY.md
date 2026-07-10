@@ -1,55 +1,42 @@
-# Tether rope flapping/precession fix — summary
+# Tether rope: long-range sag fix + deeper azimuthal-pass bugs — summary
 
-This supersedes the previous `OVERNIGHT_SUMMARY.md` (an earlier quality pass on the same tether/rope system — tube rendering, thickness, robustness checks). This session fixes a real bug found during live testing of that work: the tether visibly "flapped"/oscillated while settling after pay-out, even with water current strength at 0.
+This supersedes the previous `OVERNIGHT_SUMMARY.md` (the flapping/precession fix, which added the azimuthal restoring pass). This session was grounded in specific research provided about cable-sag physics and PBD solver failure modes, and fixes a confirmed long-range bug plus two more subtle bugs the investigation turned up along the way.
 
-## Root cause (from the research pass immediately before this one)
+## 1. CONFIRMED BUG: long-range zero-sag — root cause and fix
 
-Confirmed via `DebugRopeTest` point-position dumps (not the jitter metric, which had its own bug — see below) that this was a genuine simulation-level instability, not a rendering artifact: a chain point was swinging by over 1.5m, repeatedly, with no sign of settling, specifically in short-span/high-relative-slack scenarios (a 25m span with low relative slack was already rock-stable; a 6.4m span forced to carry ~40% of its length as excess slack was not).
+**Root cause**: `max_smooth_slack` (how much excess length the visual chain is allowed to use) was derived from a **flat** `ROPE_MAX_SAG_METERS = 4.0` via the shallow-arc formula `excess ≈ 8·sag²/(3·L)`. Since the target sag was fixed regardless of span, the allowed excess **shrank as 1/L** the longer the span got — at 150m it worked out to just 0.227m of usable excess versus 60m+ of real paid-out slack. Verified live and reproduced: 150m span, 80m real slack → only ~0.7m of visible sag, growing almost imperceptibly.
 
-The mechanism: gravity (and current) only ever define which way is *down* — never which *horizontal* direction a bowed rope should lean. Once a short span is forced to carry a large amount of excess length, a pure vertical catenary may not even be the only near-equilibrium shape available; there's a whole family of similarly-valid bowed shapes at different azimuthal angles around the anchor-ROV axis, and nothing in the constraint solver provided a restoring force to keep the bow in one of them. Small numerical asymmetries (Gauss-Seidel's directional sweep bias, exact seed tie-breaking) were enough to nudge the system into a slow, unstable drift between these configurations, with nothing to arrest it.
+**Fix**: replaced the flat constant with a span-scaling target: `target_sag = clampf(ROPE_SAG_FRACTION_OF_SPAN * direct_distance, ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS)`, fraction=0.1, floor=4.0 (matches the old flat value, so spans ≤40m are **bit-for-bit unchanged**), ceiling=25.0 (see §2 for why 25 and not the initially-tried 15). This same `target_sag` now also drives the radial sag-ceiling clamp (previously also using the flat constant), so the length target and the physical clamp stay mutually consistent at every span, exactly as originally designed — just against a target that actually grows with distance.
 
-## The fix
+## 2. Two more bugs found while verifying the full range (not in the original ask, found empirically)
 
-Added a new pass in `tms.gd`'s `_simulate_rope()`: each of the `ROPE_CONSTRAINT_ITERATIONS` iterations, every free point's position is decomposed relative to the anchor→end line into an in-plane component and an out-of-plane ("azimuthal") component. The "plane" is defined by the line direction and the *net external force* direction (gravity + current combined, the same `acceleration` vector already driving the Verlet step) — not just pure vertical — so a current billowing the rope sideways correctly redefines which plane it should settle into, rather than fighting it. The azimuthal component is pulled back toward zero by `ROPE_AZIMUTHAL_DAMPING` each iteration, giving the system exactly one stable "which way it leans" answer instead of an unconstrained family of them.
+Verifying "the fix" across 60/90/150/175/200/250/280m turned up two more real bugs in last session's azimuthal restoring pass — both **fit the exact pattern the XPBD research describes**: a patch that works in the tested case but has a hidden, condition-dependent failure mode elsewhere, discovered only by testing further than the original bug report covered.
 
-**Tuning** (empirical, via `DebugRopeTest`, not guessed):
-- Started at 0.6 (matching `ROPE_SMOOTHING_FACTOR`'s own magnitude). Fixed the flapping cleanly almost everywhere, but left one combination (6.4m span, moderate current) settled at a stable ~20.1° kink — just over the existing 20° safety line.
-- Tried 0.35 (weaker), expecting a gentler pull to help. It was dramatically **worse** — a stable ~178° fold (the chain doubled back on itself). This proved the fix needs to be strong, not soft: too little restoring force leaves the solver free to settle into a badly-kinked local shape instead of a smooth one.
-- Landed on **0.8** (still short of a full, instantaneous 1.0 snap, leaving the distance/smoothing passes some room to negotiate). Resolved the moderate-current short-span case cleanly (14.6–15.2°, stable, zero kinks over 20°) without reopening the flapping.
+**Bug A — seed direction mismatch.** The chain's initial seed shape always bowed straight down (`point.y -= ...`), but the azimuthal pass confines the chain to the plane containing gravity **and current** combined. When current dominates gravity, a straight-down seed is mostly *out* of that plane, so the azimuthal pass yanked the seeded bow back to nearly flat within ~2 seconds — landing the chain right back in the original "flat start, gravity alone can't escape the smoothing pass" trap. Confirmed via ablation (forcing azimuthal damping to 0 recovered the sag) and fixed by seeding along the actual combined force direction instead of a hardcoded down vector.
 
-## Jitter-metric bug fixed (separately requested)
+**Bug B — fixed correction strength vs. a shrinking natural signal.** Even with Bug A fixed, spans past ~175m (where `target_sag` had flattened at its ceiling of 15) still collapsed — not to zero this time, but to a **wrong, often above-the-line position** that the vertical-only sag metric doesn't register as "sag" at all (caught via raw point dumps, not the aggregate metric). Cause: once the ceiling flattens `target_sag`, `max_smooth_slack` keeps shrinking anyway (`L` keeps growing in the denominator), so the absolute excess-length budget keeps thinning past the ceiling point too — and the azimuthal pass's fixed correction strength eventually overpowers an increasingly faint natural signal. Fixed pragmatically by raising the ceiling to 25.0 (reached at 250m instead of 150m), pushing the same failure mode past this project's realistic range — re-verified clean out to 280m.
 
-`scripts/_debug_rope_test.gd`'s `max_point_jitter` had always reported `0.0000`, even during the 1.5m swing proven via point dumps. Root cause: `_prev_points = points` was a bare assignment — `points` is a live reference into `tms.gd`'s own `_rope_points` (via `_tms.get()`), and Godot's `PackedVector3Array` copy-on-write does **not** trigger on per-element mutation (`_rope_points[i] = ...`), only on full reassignment. So `_prev_points` was silently aliased to the same live buffer and ended up comparing the current data against itself. Fixed with `_prev_points = points.duplicate()`, which forces a true independent snapshot. Verified: the metric now reports real, sensible values (e.g. large transient jitter during the initial settling window, near-zero once genuinely stable) instead of always reading zero.
+## 3. XPBD consideration (requested, genuinely considered, deferred)
 
-## Verification results
+The research is right that this is a known category of PBD failure, and this session found **first-hand evidence** supporting it, not just theory: the azimuthal pass (itself a patch) needed two more patches to actually work correctly outside the exact scenario it was first tuned against. That's the classic PBD pattern — ad-hoc corrections that work locally but need to keep growing to cover newly-discovered edge cases, because nothing about the formulation is stable by construction the way a compliance-based (XPBD) constraint would be.
 
-**1. Short-span (6.4m), high-relative-slack, point-dump over 20s+ (the exact scenario that showed the 1.5m swing):**
-Point p[9] now holds essentially the same position (within a few cm) from t=1s through t=20s. `max_vertical_sag` locked into a stable ~1.09–1.11m range (was swinging 0.12–1.14m before). Confirmed at max, moderate, and weak current.
+A proper XPBD rework would mean: giving each constraint (distance, bending, the azimuthal-plane restriction, the radial clamp) an explicit compliance parameter and Lagrange-multiplier tracking, and restructuring the loop around substeps rather than "one integration + N flat correction passes." That's a genuine architecture change to `_simulate_rope()`'s core, not a tunable — and this project has no automated test suite and no visual rendering available in this sandbox, so a rewrite would invalidate a lot of hard-won empirical tuning and need the entire verification matrix rebuilt from scratch, with real risk of new failure modes a headless metric-based test might not catch. Given the scope and the amount of unplanned debugging this session already needed (two extra bugs beyond the original ask), **I'm deferring this** rather than attempting it now, per the explicit permission to do so — but flagging it as a real, evidence-backed recommendation for a dedicated future session, ideally one with live visual testing available.
 
-**2. Long-span (25m), low-relative-slack — must still be rock-solid:**
-Verified over a full 25-second window: `max_vertical_sag` and lateral deviation stayed bit-exact unchanged the entire time, at all three current levels. **Bonus**: this also resolved a previously-documented, separate limitation ("sag settles measurably short of target and gently fluctuates rather than sitting static") — that fluctuation was evidently the same root cause manifesting more mildly at low relative slack. Sag is now genuinely static, not just "close enough."
+## Verification results (full realistic range: 6.4m, 25m, 60m, 90m, 150m, 175m, 200m, 250m, 280m)
 
-**3. Zigzag/kink-angle safety across weak/moderate/max current:**
-Long span: kink angle holds at exactly 10.4° at all three current levels, matching the historical safe baseline, zero exceedances.
-Short span: max current and moderate current are fully clean (14.6–15.2°, zero exceedances over 20s). Weak current settles into a **stable** ~20.0–20.2° single-point reading — technically just over the line, disclosed honestly below rather than glossed over.
-
-**4. Reseed-based reaction-speed fix (previous session) unaffected:**
-`time_to_visible_sag` still measures 0.30s at zero current on the 25m span, matching the pre-existing baseline (0.30–0.40s range) exactly — the azimuthal pass doesn't interfere with it.
-
-**Zero-slack/taut regression:** still renders as a perfectly flat line — zero sag, zero kink, zero jitter, unaffected.
-
-## Honest disclosure: one residual limitation
-
-Even at 0.8, the 6.4m-span/high-relative-slack scenario can still settle into an isolated kink reading a hair over 20° (20.0–20.6°, stable, never growing) at *some* current levels — weak current specifically, in the same way moderate current did at the earlier 0.6 value. This is **not new** — ablation-tested by temporarily forcing the damping to 0.0 and confirming the *exact same* scenario collapses into a severe, permanent ~178° fold without this fix at all. So 0.8 takes this specific hard case from "catastrophic, unstable fold" to "stable, mild, right at the boundary" — a dramatic net improvement, just not a mathematically perfect one for every current level at this one specific short-span geometry.
-
-Chasing full margin here as well would mean reopening the `ROPE_KINK_TRIGGER_FRACTION` trade-off the previous session already investigated and found to be a hard, unresolved balance between short-span and long-span behavior (loosening it fixes short spans but breaks long ones, or vice versa). Rather than guess further at that separate, already-documented trade-off, this is left as a known, minor, disclosed limitation — the core reported bug (visible flapping) is resolved.
+- **Zero-slack/taut**: perfectly flat at every distance tested (6.4m through 280m) — zero sag, zero kink, zero jitter.
+- **Short/moderate span (≤25m) unaffected**: bit-for-bit identical values to the pre-fix baseline at 6.4m and 25m across all current levels — confirms the floor design works exactly as intended.
+- **Sag now scales sensibly and stays stable everywhere**: e.g. 60m → 1.4–2.5m, 90m → 2.0–3.7m, 150m → 3.4–6.2m, 200m → 4.5–8.3m, 250m → 5.6–10.4m, 280m → 6.3m+ depending on current — all settling to a **stable** value (rock-solid via point dumps, not fluctuating) rather than the pre-fix near-zero collapse.
+- **Kink-angle safety**: zero exceedances over 20° across every distance × current-level combination tested, except the same already-disclosed short-span/weak-current isolated blip pattern from last session (unchanged in character, not worse).
+- **Precession/flapping fix still holds**: point dumps at both the original 6.4m failure case and the newly-fixed 250m/max-current case show positions frozen to within noise from t≈4–8s through t=20s.
+- **Reaction-speed (reseed) fix unaffected**: `time_to_visible_sag` stays fast (0.03–2.0s) across the whole range, no regression.
 
 ## Files changed
 
-- `scripts/tms.gd` — new azimuthal restoring pass in `_simulate_rope()`, `ROPE_AZIMUTHAL_DAMPING` constant with full tuning history in its own comment.
-- `scripts/_debug_rope_test.gd` — jitter-metric copy-on-write fix (`.duplicate()`).
+- `scripts/tms.gd` — span-scaling `target_sag` replacing the flat sag ceiling (§1), seed direction fix (§2 Bug A), raised `ROPE_SAG_CEILING_METERS` (§2 Bug B). Full reasoning and tuning history in each constant's own comment.
 
 ## What still needs live testing to fully confirm
 
-1. **Visual confirmation that the flapping is actually gone** on the pilot's own machine — this was verified numerically/quantitatively (point-position stability) in this headless sandbox, not visually.
-2. **The residual short-span/weak-current kink reading** — 20.0–20.2° is close enough to the safety line that it's worth a pilot's own eyes on whether it's perceptible in practice, even though it's stable rather than actively kinking.
+1. **Visual confirmation at long range** — this was verified numerically (point-position stability, proportional sag depth) in this headless sandbox, not visually. Does 25m of sag on a 250m span actually look right, not absurd, not seabed-intersecting at typical dive depths?
+2. **The residual short-span/weak-current kink reading** — unchanged from last session, still worth a pilot's own eyes.
+3. **The XPBD rework** — deferred, recommended for a dedicated future session.

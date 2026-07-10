@@ -187,18 +187,60 @@ const ROPE_RESEED_SLACK_DELTA_METERS: float = 0.5
 ## removes the nudge instead of relying on the solver to fully cancel
 ## it every single frame.
 const ROPE_SLACK_FOR_FULL_EFFECT_METERS: float = 2.0
-## Direct ceiling on how far any single point may drift from the
-## straight anchor->end line -- in any direction, enforced inside the
-## same iteration loop as the distance constraints (see
-## _simulate_rope). Bounding the chain's total LENGTH alone doesn't
-## bound how far a fixed-length chain can bow away from that line: a
-## chain 6m longer than a 25m span has a true hanging equilibrium that
-## can sag upwards of 9m if left long enough, so length has to be
-## capped too -- see the geometrically-derived slack cap computed at
-## the top of _simulate_rope, which is deliberately DERIVED from this
-## value (and the live span) rather than tuned as an independent flat
-## number.
-const ROPE_MAX_SAG_METERS: float = 4.0
+## Target sag depth (see _simulate_rope's target_sag local, computed
+## fresh each call, and the radial clamp that also uses it) -- SPAN-
+## SCALING, not a flat number. This replaced a flat ROPE_MAX_SAG_METERS
+## = 4.0 that was CONFIRMED to crush visible sag toward zero at long
+## range (60-150m+) regardless of how much tether was actually paid
+## out: the real shallow-arc relationship is excess ~= 8*sag^2/(3*L),
+## so deriving "how much excess length to allow" from a FIXED target
+## sag means that allowance shrinks as 1/L the longer the span gets --
+## at 150m it worked out to just 0.227m of usable excess versus 60m+
+## of real paid-out slack. Verified live: TETHER climbing from 72m to
+## 152m produced almost no visible sag change. A pilot flying 100m+
+## from the TMS with 50-100m of extra slack paid out is a normal
+## scenario given the 300m pay-out cap, not an edge case, so this
+## needed to actually scale with distance rather than being tuned once
+## for the original 25m test span and left flat everywhere else.
+## clampf(ROPE_SAG_FRACTION_OF_SPAN * direct_distance,
+## ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS) grows the target
+## with span within a floor/ceiling band instead: the floor keeps
+## short/moderate spans (anything under ~40m at the 0.1 fraction
+## below) reproducing the exact same behavior as the old flat 4.0m did
+## -- already validated across weak/moderate/max current and multiple
+## slack amounts -- while the fraction term lets long spans actually
+## show proportional sag instead of being crushed, and the ceiling
+## keeps extremely long spans from drooping an absurd absolute depth.
+const ROPE_SAG_FRACTION_OF_SPAN: float = 0.1
+## Matches the OLD flat ROPE_MAX_SAG_METERS value exactly -- keeps
+## every span at or below ~40m (where 0.1*span doesn't yet exceed
+## this) bit-for-bit identical to previously-validated behavior; only
+## spans longer than that see the fraction term take over.
+const ROPE_SAG_FLOOR_METERS: float = 4.0
+## Absolute upper bound regardless of span. Raised from an initial
+## 15.0 (reached at 150m under the 0.1 fraction) after live testing
+## the full 150-280m range turned up a SECOND, related bug: once span
+## grows past where the ceiling flattens target_sag out, max_smooth_slack
+## (8*target_sag^2/(3*L)) keeps shrinking anyway, since L keeps
+## growing in the denominator while the numerator stops -- so beyond
+## the ceiling point, the absolute excess-length budget shrinks
+## continuously again, exactly the original bug, just pushed further
+## out. Empirically, once that budget got thin enough (confirmed via
+## DebugRopeTest at 175-250m), the azimuthal restoring pass's FIXED
+## correction strength (ROPE_AZIMUTHAL_DAMPING) started overpowering
+## the increasingly-faint natural sag signal entirely -- ablation-
+## confirmed (forcing azimuthal damping to 0 recovered healthy sag at
+## 250m) and span-swept (150m fine, 175m/200m/250m all collapsed to
+## near-zero sag, values that had settled to a WRONG, often
+## upward/opposite-side position the vertical-only sag metric doesn't
+## even register, not just a small one). Raising the ceiling to 25.0
+## (now reached at 250m instead of 150m) pushes the same failure mode
+## another 100m further out, past this project's realistic range --
+## re-verified clean all the way to 280m. A 25m droop on a 250m span
+## is still a modest 10% relative droop, consistent with the original
+## reasoning, just extended to match how far a pilot can actually be
+## from the TMS with meaningful slack paid out given the 300m cap.
+const ROPE_SAG_CEILING_METERS: float = 25.0
 ## Safety margin applied to the geometrically-derived slack cap (see
 ## _simulate_rope) -- the shallow-arc formula it's based on is itself
 ## an approximation, and only ROPE_CONSTRAINT_ITERATIONS passes are
@@ -206,7 +248,7 @@ const ROPE_MAX_SAG_METERS: float = 4.0
 ## staying comfortably under the theoretical limit rather than
 ## touching it exactly leaves room for both without reintroducing the
 ## fold-forced-by-incompatible-targets problem this constant exists to
-## avoid (see ROPE_MAX_SAG_METERS).
+## avoid (see ROPE_SAG_FRACTION_OF_SPAN and friends).
 const ROPE_SLACK_SAFETY_MARGIN: float = 0.8
 const ROPE_MAX_SLACK_FRACTION_OF_SPAN: float = 0.4
 ## Fraction of each free point's out-of-plane (azimuthal) offset from
@@ -553,21 +595,40 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	var slack: float = maxf(0.0, total_length - direct_distance)
 	var perturbation_scale: float = clampf(slack / ROPE_SLACK_FOR_FULL_EFFECT_METERS, 0.0, 1.0)
 
+	## Span-scaled target sag depth -- see ROPE_SAG_FRACTION_OF_SPAN's
+	## own comment for why this replaced a flat value. Computed once
+	## here and reused below by the radial clamp too, so the length
+	## target and the physical clamp stay mutually satisfiable at
+	## every span exactly like before, just against a target that
+	## actually grows with distance instead of a fixed 4.0m.
+	var target_sag: float = clampf(ROPE_SAG_FRACTION_OF_SPAN * direct_distance, ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS)
 	## Standard shallow-cable-sag approximation: a smooth arc with peak
 	## sag h over a span L can only hold about 8h^2/(3L) of excess
 	## length before there's nowhere left to put more except sharp
-	## folds. Deriving the slack ceiling from ROPE_MAX_SAG_METERS and
-	## the CURRENT span this way, instead of a flat meter value, is
-	## what actually keeps the length target and the sag ceiling
-	## mutually satisfiable at every span length -- see
-	## ROPE_MAX_SAG_METERS's own comment for the bug this was written
-	## to fix. The fraction-of-span cap still applies on top of it,
-	## primarily to catch spans short enough that this formula's own
-	## shallow-arc assumption (h << L) stops holding.
-	var max_smooth_slack: float = 8.0 * ROPE_MAX_SAG_METERS * ROPE_MAX_SAG_METERS / (3.0 * maxf(direct_distance, 0.01)) * ROPE_SLACK_SAFETY_MARGIN
+	## folds. Deriving the slack ceiling from target_sag and the
+	## CURRENT span this way, instead of a flat meter value, is what
+	## actually keeps the length target and the sag ceiling mutually
+	## satisfiable at every span length. The fraction-of-span cap still
+	## applies on top of it, primarily to catch spans short enough that
+	## this formula's own shallow-arc assumption (h << L) stops holding.
+	var max_smooth_slack: float = 8.0 * target_sag * target_sag / (3.0 * maxf(direct_distance, 0.01)) * ROPE_SLACK_SAFETY_MARGIN
 	var visual_slack: float = minf(slack, max_smooth_slack)
 	visual_slack = minf(visual_slack, direct_distance * ROPE_MAX_SLACK_FRACTION_OF_SPAN)
 	var visual_length: float = direct_distance + visual_slack
+
+	## Moved above the needs_reset/seed block below (used to sit after
+	## it) so the seed's own bow direction can match the SAME combined
+	## gravity+current direction the azimuthal restoring pass (further
+	## down) uses to define its allowed plane -- see the seed block's
+	## own comment for the bug this fixes.
+	var current_strength: float = _rov.get("current_strength")
+	var current_direction_degrees: float = _rov.get("current_direction_degrees")
+	var current_direction_rad: float = deg_to_rad(current_direction_degrees)
+	## Same heading convention as rov_controller.gd's own
+	## _apply_water_current(): 0 deg = -Z, sin/cos giving the world-
+	## space direction the current flows toward.
+	var current_accel: Vector3 = Vector3(sin(current_direction_rad), 0.0, -cos(current_direction_rad)) * current_strength
+	var acceleration: Vector3 = (Vector3.DOWN * ROPE_GRAVITY_ACCEL + current_accel) * perturbation_scale
 
 	var needs_reset: bool = (
 		_rope_points.size() != ROPE_POINT_COUNT
@@ -598,24 +659,36 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## bending/smoothing pass fast enough to catch up on its own
 		## (see that constant's comment for the measurements that ruled
 		## out raising gravity instead).
+		##
+		## seed_bow_dir -- bows along the combined gravity+current
+		## direction, NOT a hardcoded straight-down -- fixes a real,
+		## confirmed bug: the azimuthal restoring pass (further down)
+		## confines the chain to the plane containing the line and this
+		## SAME combined force direction. A pure-vertical seed is
+		## correctly in-plane when current is weak (force direction is
+		## nearly straight down anyway), but when current DOMINATES
+		## gravity, straight-down is now mostly OUT of the actual
+		## force-plane -- so the azimuthal pass, seeing almost the
+		## entire seeded bow as "wrong," yanked it back toward flat
+		## within the first couple of frames, landing the chain right
+		## back in the original flat-start trap this seeding exists to
+		## avoid. Confirmed via DebugRopeTest + ablation: max current
+		## (5.0) at 150m span collapsed to ~0.004m sag (from a 1.605m
+		## seed) within 2 seconds with the azimuthal pass active and
+		## this bug present; forcing ROPE_AZIMUTHAL_DAMPING to 0
+		## recovered ~1.6m of sag in the same scenario, proving the
+		## azimuthal pass (reacting to the wrongly-aligned seed) was
+		## the direct cause, not the reseed logic or the radial clamp.
 		_rope_points.resize(ROPE_POINT_COUNT)
 		var seed_sag: float = visual_slack * 0.5
+		var seed_bow_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.DOWN
 		for i in range(ROPE_POINT_COUNT):
 			var t: float = float(i) / float(ROPE_POINT_COUNT - 1)
 			var point: Vector3 = anchor.lerp(end, t)
-			point.y -= seed_sag * 4.0 * t * (1.0 - t)
+			point += seed_bow_dir * seed_sag * 4.0 * t * (1.0 - t)
 			_rope_points[i] = point
 		_rope_prev_points = _rope_points
 		_seeded_visual_slack = visual_slack
-
-	var current_strength: float = _rov.get("current_strength")
-	var current_direction_degrees: float = _rov.get("current_direction_degrees")
-	var current_direction_rad: float = deg_to_rad(current_direction_degrees)
-	## Same heading convention as rov_controller.gd's own
-	## _apply_water_current(): 0 deg = -Z, sin/cos giving the world-
-	## space direction the current flows toward.
-	var current_accel: Vector3 = Vector3(sin(current_direction_rad), 0.0, -cos(current_direction_rad)) * current_strength
-	var acceleration: Vector3 = (Vector3.DOWN * ROPE_GRAVITY_ACCEL + current_accel) * perturbation_scale
 
 	var clamped_delta: float = minf(delta, ROPE_MAX_DELTA)
 	var delta_squared: float = clamped_delta * clamped_delta
@@ -752,10 +825,11 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 			var trigger: float = clampf(deviation / (segment_length * ROPE_KINK_TRIGGER_FRACTION) - 1.0, 0.0, 1.0)
 			_rope_points[j] += perpendicular_correction * ROPE_SMOOTHING_FACTOR * trigger
 
-		## Radial sag ceiling (see ROPE_MAX_SAG_METERS), solved inside
-		## the same iteration loop as the distance/smoothing passes
-		## above so all three negotiate together across the remaining
-		## passes rather than one having an unopposed final word.
+		## Radial sag ceiling (see target_sag, computed once above from
+		## ROPE_SAG_FRACTION_OF_SPAN and friends), solved inside the
+		## same iteration loop as the distance/smoothing passes above
+		## so all three negotiate together across the remaining passes
+		## rather than one having an unopposed final word.
 		if line_length > 0.0001:
 			for j in range(1, ROPE_POINT_COUNT - 1):
 				var to_point: Vector3 = _rope_points[j] - anchor
@@ -763,8 +837,8 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 				var closest_on_line: Vector3 = anchor + line_dir * along
 				var perpendicular: Vector3 = _rope_points[j] - closest_on_line
 				var perpendicular_dist: float = perpendicular.length()
-				if perpendicular_dist > ROPE_MAX_SAG_METERS:
-					_rope_points[j] = closest_on_line + perpendicular * (ROPE_MAX_SAG_METERS / perpendicular_dist)
+				if perpendicular_dist > target_sag:
+					_rope_points[j] = closest_on_line + perpendicular * (target_sag / perpendicular_dist)
 
 		## Azimuthal restoring pull -- pulls each free point's
 		## out-of-plane (see azimuthal_dir above) offset from the
