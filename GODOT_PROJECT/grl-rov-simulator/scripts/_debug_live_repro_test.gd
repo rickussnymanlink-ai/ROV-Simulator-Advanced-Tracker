@@ -34,20 +34,38 @@ const LOG_INTERVAL_SECONDS: float = 1.0
 
 enum Phase { SETUP, PAYOUT, APPROACH, DONE }
 
+## --live-repro-test-sag-fraction=X: sets the SagAmountSlider (the real
+## UI node speed_control_panel.gd wires to tms.gd's
+## rope_sag_fraction_of_span) to X at setup, so a zigzag reported at a
+## specific SAG AMOUNT setting can be reproduced through an actually
+## MOVING ROV (changing distance/direction every frame) instead of only
+## DebugRopeTest's frozen-offset scenarios, which don't exercise the
+## reseed-on-slack-growth path (see ROPE_RESEED_SLACK_DELTA_METERS)
+## anywhere near as often as real flight does. -1.0 means "leave
+## tms.gd's own default (0.1) alone."
+var _sag_fraction_override: float = -1.0
+
 var _active: bool = false
 var _rov: RigidBody3D
 var _tms: Node3D
 var _current_strength_slider: HSlider
 var _current_direction_slider: HSlider
+var _sag_amount_slider: HSlider
 var _phase: int = Phase.SETUP
 var _elapsed: float = 0.0
 var _phase_elapsed: float = 0.0
 var _next_log: float = 0.0
 var _current_bumped: bool = false
+var _max_kink_angle_seen: float = 0.0
+var _max_kinks_over_20deg_seen: int = 0
 
 
 func _ready() -> void:
-	_active = "--live-repro-test" in OS.get_cmdline_user_args()
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--live-repro-test":
+			_active = true
+		elif arg.begins_with("--live-repro-test-sag-fraction="):
+			_sag_fraction_override = float(arg.substr(len("--live-repro-test-sag-fraction=")))
 	set_physics_process(_active)
 
 
@@ -64,6 +82,7 @@ func _physics_process(delta: float) -> void:
 		var speed_panel: Control = main.get_node("HUD/Control/SpeedControlPanel")
 		_current_strength_slider = speed_panel.get_node("CurrentStrengthSlider")
 		_current_direction_slider = speed_panel.get_node("CurrentDirectionSlider")
+		_sag_amount_slider = speed_panel.get_node("SagAmountSlider")
 
 	match _phase:
 		Phase.SETUP:
@@ -91,7 +110,9 @@ func _run_setup() -> void:
 	RovState.toggle_position_hold(_rov.global_position)
 	_current_strength_slider.value = 0.0
 	_current_direction_slider.value = 0.0
-	print("[LIVE_REPRO] SETUP start_distance=%.2f position_hold_enabled=%s" % [START_OFFSET.length(), RovState.position_hold_enabled])
+	if _sag_fraction_override >= 0.0:
+		_sag_amount_slider.value = _sag_fraction_override
+	print("[LIVE_REPRO] SETUP start_distance=%.2f position_hold_enabled=%s sag_amount=%.2f" % [START_OFFSET.length(), RovState.position_hold_enabled, _sag_amount_slider.value])
 
 	## Real held input -- tether_length_meters is never written
 	## directly from here on.
@@ -147,8 +168,9 @@ func _run_approach(delta: float) -> void:
 		Input.action_release("move_forward")
 		_current_strength_slider.value = 0.0
 		var distance: float = _rov.global_position.distance_to(_tms.global_position)
-		print("[LIVE_REPRO] RESULT=DONE t=%.1fs final_distance=%.2f final_tether_length=%.2f final_slack=%.2f" % [
+		print("[LIVE_REPRO] RESULT=DONE t=%.1fs final_distance=%.2f final_tether_length=%.2f final_slack=%.2f max_kink_angle_seen=%.1f max_kinks_over_20deg_seen=%d" % [
 			_elapsed, distance, RovState.tether_length_meters, RovState.tether_length_meters - distance,
+			_max_kink_angle_seen, _max_kinks_over_20deg_seen,
 		])
 		_phase = Phase.DONE
 		get_tree().quit()
@@ -159,7 +181,29 @@ func _maybe_log(phase_name: String) -> void:
 		return
 	_next_log += LOG_INTERVAL_SECONDS
 	var distance: float = _rov.global_position.distance_to(_tms.global_position)
-	print("[LIVE_REPRO] phase=%s t=%.1fs distance=%.2f tether_length=%.2f real_slack=%.2f position_hold_enabled=%s current_strength=%.2f current_dir=%.1f" % [
+
+	## Same kink-angle metric _debug_rope_test.gd uses -- computed here
+	## too since this harness moves the ROV every frame (changing
+	## distance/direction continuously), unlike DebugRopeTest's frozen
+	## offset, which is the scenario the reported zigzag needs to be
+	## checked against.
+	var points: PackedVector3Array = _tms.get("_rope_points")
+	var max_kink_angle_deg: float = 0.0
+	var kinks_over_20deg: int = 0
+	for i in range(1, points.size() - 1):
+		var seg_in: Vector3 = points[i] - points[i - 1]
+		var seg_out: Vector3 = points[i + 1] - points[i]
+		if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
+			continue
+		var angle_deg: float = rad_to_deg(seg_in.angle_to(seg_out))
+		max_kink_angle_deg = maxf(max_kink_angle_deg, angle_deg)
+		if angle_deg > 20.0:
+			kinks_over_20deg += 1
+	_max_kink_angle_seen = maxf(_max_kink_angle_seen, max_kink_angle_deg)
+	_max_kinks_over_20deg_seen = maxi(_max_kinks_over_20deg_seen, kinks_over_20deg)
+
+	print("[LIVE_REPRO] phase=%s t=%.1fs distance=%.2f tether_length=%.2f real_slack=%.2f position_hold_enabled=%s current_strength=%.2f current_dir=%.1f sag_amount=%.2f max_kink_angle_deg=%.1f kinks_over_20deg=%d" % [
 		phase_name, _elapsed, distance, RovState.tether_length_meters, RovState.tether_length_meters - distance,
 		RovState.position_hold_enabled, _current_strength_slider.value, _current_direction_slider.value,
+		_sag_amount_slider.value, max_kink_angle_deg, kinks_over_20deg,
 	])

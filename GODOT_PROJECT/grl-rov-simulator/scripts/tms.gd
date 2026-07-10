@@ -984,6 +984,66 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 				var azimuthal_offset: float = perpendicular.dot(azimuthal_dir)
 				_rope_points[j] -= azimuthal_dir * azimuthal_offset * ROPE_AZIMUTHAL_DAMPING
 
+		## Endpoint-adjacent fold-back guard -- keeps the point
+		## immediately next to each PINNED endpoint (index 1 next to
+		## anchor, index ROPE_POINT_COUNT-2 next to end) from ever
+		## swinging to the far side of that endpoint along the primary
+		## line direction. Found via the new SAG AMOUNT slider
+		## (2026-07-10): unlike every other interior point, points 1
+		## and ROPE_POINT_COUNT-2 sit next to a FIXED neighbor that
+		## never moves to help share the distance-constraint correction
+		## (see _apply_distance_constraint_sweep's `if i != 0`/
+		## `if i + 1 != ...` skips), so a large per-sweep correction can
+		## push one of these two points past its own pinned neighbor --
+		## confirmed via point-position dumps: point 1 landing BEHIND
+		## the anchor (negative along-line component) within 2-3
+		## frames. Once that happens, the radial clamp above stops
+		## helping -- its `along` term clamps to [0, line_length], so a
+		## point behind the anchor gets treated as if its FULL distance
+		## from the anchor were the perpendicular-from-line term, a
+		## much larger, non-restrictive allowance at typical target_sag
+		## values, so nothing already in this loop pulls it back out on
+		## its own.
+		##
+		## Measured improvement, NOT a complete fix, for a fast SAG
+		## AMOUNT slider drag (0.1->0.3 over 1s) at 6.4m span/3m slack/
+		## zero current: before this guard, every run folded
+		## permanently to 150-180 degrees within 0.3s. With the guard,
+		## repeated identical runs land on EITHER a stable ~14 degrees
+		## OR a still-folded 155-165 degrees, roughly evenly -- headless
+		## re-runs of the exact same scripted scenario produce different
+		## outcomes purely from real-time delta-time jitter between
+		## engine invocations, meaning this specific corner is
+		## genuinely CHAOTIC/bistable, not just slow to converge. This
+		## guard measurably improves the odds (0% stable -> roughly 50%
+		## stable across repeated runs) but does not guarantee it.
+		##
+		## A STATIC (non-ramped) sag fraction at zero current, and a
+		## current-direction FLIP mid-flight, both still fold
+		## CONSISTENTLY at this same short-span/high-relative-slack
+		## combination even with this guard active -- and, importantly,
+		## BOTH ALSO ALREADY folded identically at the pre-existing
+		## default (0.1) and even at 0.0, before the SAG AMOUNT slider
+		## existed at all. That's a separate, previously-undiscovered,
+		## deterministic instability in this exact corner (apparently
+		## never covered by the original azimuthal-damping validation,
+		## which tested weak/moderate/max CURRENT at this span but not
+		## zero current or a flip), not something this slider introduces
+		## or worsens in kind, and not something a slider-range clamp
+		## would help with either, since it reproduces at every fraction
+		## tried -- left as a disclosed, out-of-scope limitation
+		## needing dedicated follow-up, rather than guessed at further
+		## here. A simple directional floor/ceiling -- not a magnitude-
+		## tuned correction -- so what it DOES fix stays robust
+		## regardless of span, slack ratio, or SAG AMOUNT.
+		if line_length > 0.0001 and ROPE_POINT_COUNT > 3:
+			var anchor_neighbor_along: float = (_rope_points[1] - anchor).dot(line_dir)
+			if anchor_neighbor_along < 0.0:
+				_rope_points[1] -= line_dir * anchor_neighbor_along
+			var end_neighbor_along: float = (_rope_points[ROPE_POINT_COUNT - 2] - end).dot(line_dir)
+			if end_neighbor_along > 0.0:
+				_rope_points[ROPE_POINT_COUNT - 2] -= line_dir * end_neighbor_along
+
 	return _rope_points
 
 

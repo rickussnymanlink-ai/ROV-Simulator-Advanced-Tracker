@@ -58,6 +58,18 @@ const VISIBLE_SAG_THRESHOLD_METERS: float = 0.5
 ## across values can be verified headlessly instead of only by eye in a
 ## live session. -1.0 means "leave tms.gd's own default (0.1) alone."
 var _sag_fraction_override: float = -1.0
+## --rope-test-sag-ramp-to=X (with --rope-test-sag-ramp-seconds=Y,
+## default 1.0): ramps rope_sag_fraction_of_span linearly from
+## _sag_fraction_override (or tms.gd's own default if that wasn't set)
+## up to X over Y seconds, applied every frame -- simulates a pilot
+## actually DRAGGING the SAG AMOUNT slider while flying, rather than a
+## single step change at test start. Tests whether rapid fraction
+## changes alone (via the resulting rapid target_sag/max_smooth_slack
+## swings and their ROPE_RESEED_SLACK_DELTA_METERS-triggered reseeds)
+## can destabilize the chain, independent of any current change.
+## -1.0 means "no ramp, single step value only."
+var _sag_ramp_to: float = -1.0
+var _sag_ramp_seconds: float = 1.0
 
 var _rov: RigidBody3D
 var _tms: Node
@@ -92,6 +104,10 @@ func _ready() -> void:
 			_continuous_payout = true
 		elif arg.begins_with("--rope-test-sag-fraction="):
 			_sag_fraction_override = float(arg.substr(len("--rope-test-sag-fraction=")))
+		elif arg.begins_with("--rope-test-sag-ramp-to="):
+			_sag_ramp_to = float(arg.substr(len("--rope-test-sag-ramp-to=")))
+		elif arg.begins_with("--rope-test-sag-ramp-seconds="):
+			_sag_ramp_seconds = float(arg.substr(len("--rope-test-sag-ramp-seconds=")))
 	set_process(_active)
 
 
@@ -124,6 +140,11 @@ func _process(delta: float) -> void:
 		return  ## let tms.gd's own _process build the first frame of rope points before sampling
 
 	_elapsed += delta
+
+	if _sag_ramp_to >= 0.0:
+		var ramp_start: float = _sag_fraction_override if _sag_fraction_override >= 0.0 else 0.1
+		var ramp_t: float = clampf(_elapsed / _sag_ramp_seconds, 0.0, 1.0)
+		_tms.set("rope_sag_fraction_of_span", lerpf(ramp_start, _sag_ramp_to, ramp_t))
 
 	if _continuous_payout:
 		RovState.tether_length_meters += REAL_PAY_RATE_METERS_PER_SEC * delta
