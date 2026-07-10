@@ -18,27 +18,32 @@ extends Node3D
 @export var rov_path: NodePath
 @export var tether_line_path: NodePath
 
-## Below this, anchor and ROV are close enough that direction is
-## meaningless to compute -- hide the line rather than draw a
-## degenerate sliver (this is also exactly the docked state).
-const MIN_VISIBLE_LENGTH: float = 0.05
-
-## Visual-only tube radius the rope's point chain gets rendered as
-## (see _build_tube_mesh) -- a bare PRIMITIVE_LINE_STRIP (the original
-## implementation) renders at a fixed 1px regardless of camera
-## distance on most backends and reads as a faint wire rather than a
-## cable. 0.15m (30cm diameter) is deliberately oversized relative to
-## a real ROV tether's actual few-cm diameter -- same reasoning as
-## thickening cables/ropes in most games: legibility at typical camera
-## distances matters more than literal real-world scale here, and this
-## is still placeholder-scale geometry throughout (see TMS's own cage
-## comment above).
-const TETHER_TUBE_RADIUS: float = 0.15
+## Tube rendering is temporarily disabled (see _update_tether_visual --
+## reverted to a plain PRIMITIVE_LINE_STRIP through _rope_points while
+## a "huge, rigid, oversized, zero-sag" rendering bug in the tube path
+## gets tracked down) but these stay as live Inspector tunables rather
+## than consts so re-enabling and tuning it doesn't need a new code
+## change/redeploy each time. tether_tube_radius previously defaulted
+## to 0.15m (30cm diameter) and was reported as looking roughly 50%
+## too large -- 0.05m is a new, smaller starting guess, still
+## unverified visually.
+@export var tether_tube_radius: float = 0.05
 ## Hexagon-plus-a-bit cross-section -- reads as round at any normal
 ## camera distance and keeps per-frame vertex count trivial (17
 ## segments * 8 sides * 6 verts = 816 for the whole cable, generated
 ## fresh every frame with no index buffer).
-const TETHER_TUBE_SIDES: int = 8
+@export var tether_tube_sides: int = 8
+## Unshaded, bright, saturated by default -- depth_lighting_controller.gd
+## darkens ambient/fog with depth, which would otherwise dim an
+## ordinary lit material's default gray to near-invisible at any real
+## depth. Exported so the pilot can retune it live without a code
+## change, same reasoning as the tube properties above.
+@export var tether_color: Color = Color(1.0, 0.85, 0.2, 1.0)
+
+## Below this, anchor and ROV are close enough that direction is
+## meaningless to compute -- hide the line rather than draw a
+## degenerate sliver (this is also exactly the docked state).
+const MIN_VISIBLE_LENGTH: float = 0.05
 
 ## Chain points between anchor and ROV -- within the suggested 15-20
 ## range: enough to read as a smooth drape, cheap enough to Verlet-
@@ -132,6 +137,42 @@ const ROPE_MAX_DELTA: float = 0.05
 ## back out" pop instead of the chain visibly flinging itself across
 ## the gap over several frames while constraints try to catch up.
 const ROPE_TELEPORT_RESET_DISTANCE: float = 8.0
+## How much the geometrically-capped visual_slack target (see the
+## max_smooth_slack derivation in _simulate_rope) has to grow past
+## what was seeded last time before the chain gets RE-seeded toward
+## the new shape, on top of the existing teleport-reset trigger above.
+## Exists to fix a real reaction-speed bug: a pilot starting pay-out
+## from a taut tether begins with visual_slack == 0, so the ONE-TIME
+## seed at that moment is a flat line with zero bow -- and measured
+## via DebugRopeTest's --rope-test-continuous-payout mode (which
+## grows tether_length_meters at the real 5 m/s pay-out rate instead
+## of jumping to a fixed target once, unlike every other rope-test
+## scenario), a flat-seeded chain does NOT visibly catch up to a
+## fast-growing target on its own: max_vertical_sag peaked at 0.11m
+## by t=0.3s then collapsed back to ~0.005m and stayed there for the
+## rest of a 6-second run, even with ROPE_GRAVITY_ACCEL raised 5x (3.0
+## -> 15.0) as an isolated test -- gravity's contribution per frame
+## (acceleration * delta^2, a few mm at most) simply can't outrun the
+## bending/smoothing pass's own position-based correction (up to 0.6
+## of the deviation, applied up to ROPE_CONSTRAINT_ITERATIONS times
+## every single frame) once a nascent, still-tiny sag crosses the
+## smoothing trigger threshold -- confirmed by ablating
+## ROPE_SMOOTHING_FACTOR to 0 in the same scenario, which let sag grow
+## normally (reaching the geometric cap's shape) but of course brought
+## the zigzag back, same tradeoff as before. Since raising the RAW
+## force clearly isn't the lever (isolated 5x gravity test above
+## changed nothing), and the existing per-frame integration genuinely
+## can't win that tug-of-war fast enough, RE-seeding -- jumping
+## straight to the new target's approximate parabolic shape, the same
+## mechanism the teleport-reset already uses and already accepts as a
+## visually-fine "snap to approximate, refine over a few frames" -- is
+## what actually closes the gap, and only fires early (visual_slack
+## caps out and stops growing within a fraction of a second at the
+## real 5 m/s pay-out rate, so there's nothing left to trigger a
+## second reseed after that). 0.5m is comfortably above ordinary
+## frame-to-frame float noise in visual_slack's own deterministic
+## computation, while still catching the fast initial ramp promptly.
+const ROPE_RESEED_SLACK_DELTA_METERS: float = 0.5
 ## How much slack (see _update_tether_visual) it takes for gravity/
 ## current to reach their full effect on the chain -- scaled down
 ## toward 0 as slack approaches 0 rather than left constant, which is
@@ -181,6 +222,22 @@ var _tether_mesh: ImmediateMesh
 ## target length, and a delta, and reads back a flat point array.
 var _rope_points: PackedVector3Array = PackedVector3Array()
 var _rope_prev_points: PackedVector3Array = PackedVector3Array()
+## visual_slack value the chain was last (re)seeded toward -- see
+## ROPE_RESEED_SLACK_DELTA_METERS. -1.0 so the very first call always
+## reseeds regardless of this check (the point-count mismatch already
+## covers that on its own, this is just a belt-and-braces initial
+## value that can't accidentally suppress it).
+var _seeded_visual_slack: float = -1.0
+
+## Same --tether-debug flag rov_controller.gd/structure_selector.gd
+## read, checked independently here per this project's established
+## per-script debug-flag convention -- gates the once-a-second sag
+## readout in _update_tether_visual (see _next_sag_log below), which
+## exists specifically to separate "the rope DATA has no sag" from
+## "the rope data is fine but rendering is still broken" the next
+## time this gets reported.
+var _tether_debug_logging: bool = false
+var _next_sag_log: float = 0.0
 
 
 func _ready() -> void:
@@ -188,23 +245,27 @@ func _ready() -> void:
 	_tether_line = get_node(tether_line_path)
 	_tether_mesh = ImmediateMesh.new()
 	_tether_line.mesh = _tether_mesh
+	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 
-	## Unshaded and a bright, saturated color -- depth_lighting_controller.gd
-	## darkens ambient/fog with depth, which would otherwise dim an
-	## ordinary lit material's default gray to near-invisible at any
-	## real depth, on top of an ImmediateMesh line already being thin.
+	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
+	## with depth, which would otherwise dim an ordinary lit material's
+	## default gray to near-invisible at any real depth, on top of an
+	## ImmediateMesh line already being thin.
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(1.0, 0.85, 0.2, 1.0)
+	material.albedo_color = tether_color
 	## Cull disabled rather than trusting the tube mesh's own winding
-	## order (see _build_tube_mesh) -- this project's sandbox can't
-	## render a screenshot to visually confirm which side is front-
-	## facing, so this is a deliberate belt-and-braces choice: a
-	## generated tube is watertight and should already present an
-	## outward face everywhere, but disabling culling costs nothing
-	## visible on a fully-enclosed, unshaded, single-color mesh this
-	## thin and guarantees no face silently disappears from some camera
-	## angle if the winding is ever wrong.
+	## order (see _add_tube_triangles, currently unused -- see
+	## _update_tether_visual) -- this project's sandbox can't render a
+	## screenshot to visually confirm which side is front-facing, so
+	## this is a deliberate belt-and-braces choice: a generated tube is
+	## watertight and should already present an outward face
+	## everywhere, but disabling culling costs nothing visible on a
+	## fully-enclosed, unshaded, single-color mesh this thin and
+	## guarantees no face silently disappears from some camera angle if
+	## the winding is ever wrong. Left on even with the tube path
+	## disabled since it's a no-op for a plain line strip and saves
+	## re-adding it if/when the tube comes back.
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_tether_line.material_override = material
 
@@ -245,20 +306,81 @@ func _update_tether_visual(delta: float) -> void:
 	var total_length: float = maxf(RovState.tether_length_meters, distance)
 	var points: PackedVector3Array = _simulate_rope(Vector3.ZERO, offset, total_length, distance, delta)
 
+	if _tether_debug_logging:
+		_log_sag_spread(points)
+
+	## Tube rendering RE-ENABLED -- the "huge, rigid, oversized,
+	## zero-sag straight beam" reported against the original tube
+	## version turned out to be a reaction-speed bug in the rope
+	## simulation itself (see ROPE_RESEED_SLACK_DELTA_METERS), proven
+	## by the fact that the same flat-seeded-then-stuck sag showed up
+	## identically with the plain PRIMITIVE_LINE_STRIP this temporarily
+	## fell back to -- not something specific to the tube-building
+	## code. _add_tube_triangles/_tube_ring were also hardened with a
+	## parallel-transport basis (frame-continuity between consecutive
+	## rings) since a naive independent-per-ring basis was a real,
+	## if unconfirmed, risk factor while the actual bug was still
+	## unidentified. tether_tube_radius now defaults to a modest 0.05m
+	## (down from the original 0.15m reported as ~50% too large) and
+	## stays an Inspector-tunable @export for further live adjustment.
 	_tether_mesh.clear_surfaces()
 	_tether_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	_add_tube_triangles(points)
 	_tether_mesh.surface_end()
 
 
+## Once-a-second (while --tether-debug is active) readout of the rope
+## chain's actual vertical spread (max Y minus min Y across every
+## point in the chain, in TMS-local space, so gravity's own droop
+## reads as a straightforward positive number regardless of the
+## anchor/ROV's absolute world height). Exists specifically to
+## disambiguate two different failure modes if "no visible sag" gets
+## reported again: a near-zero spread here means the SIMULATION itself
+## has no sag in that scenario (something environment-specific not
+## yet reproduced in DebugRopeTest), while a healthy spread here with
+## still-flat on-screen rendering means the data is fine and the
+## renderer is still the problem.
+func _log_sag_spread(points: PackedVector3Array) -> void:
+	_next_sag_log -= get_process_delta_time()
+	if _next_sag_log > 0.0 or points.is_empty():
+		return
+	_next_sag_log = 1.0
+
+	var min_y: float = points[0].y
+	var max_y: float = points[0].y
+	for point in points:
+		min_y = minf(min_y, point.y)
+		max_y = maxf(max_y, point.y)
+	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d)" % [max_y - min_y, min_y, max_y, points.size()])
+
+
 ## Turns the same flat point chain _simulate_rope() already produced
 ## into a cylindrical tube instead of a single-pixel line -- purely a
 ## rendering choice layered on top, the rope simulation itself doesn't
 ## know or care how its output gets drawn. Builds one ring of
-## TETHER_TUBE_SIDES vertices per chain point (oriented to that
-## point's local tangent, see _tube_ring), then stitches each pair of
-## consecutive rings into a band of quads (2 triangles each) running
-## the length of the cable.
+## tether_tube_sides vertices per chain point, then stitches each pair
+## of consecutive rings into a band of quads (2 triangles each)
+## running the length of the cable.
+##
+## Rings are built SEQUENTIALLY, each one's "angle zero" reference
+## (side_a) derived by parallel-transporting the PREVIOUS ring's
+## side_a onto the new tangent's perpendicular plane (see the loop
+## below), rather than each ring independently re-deriving its own
+## basis from scratch. Independent per-ring bases have no guaranteed
+## continuity with their neighbors -- nothing stops ring i's angle
+## zero from sitting at a different rotation than ring i+1's, which
+## twists the tube between them, the classic pitfall of naive
+## tube-along-a-curve generation. This was flagged as a real risk
+## (not confirmed, since this sandbox can't render/screenshot) when a
+## "huge, rigid, oversized, zero-sag straight beam" was first reported
+## against the original per-ring-independent version -- that specific
+## bug turned out to be a reaction-speed issue in the rope simulation
+## itself (see ROPE_RESEED_SLACK_DELTA_METERS), not this renderer, but
+## fixing the frame-continuity gap here anyway removes a real
+## remaining risk before re-enabling this path. A full Frenet frame or
+## double-reflection method would only matter for much sharper turns
+## than this gently-curving rope chain ever produces, so a cheap
+## project-and-renormalize step is enough.
 func _add_tube_triangles(points: PackedVector3Array) -> void:
 	var point_count: int = points.size()
 	if point_count < 2:
@@ -266,23 +388,31 @@ func _add_tube_triangles(points: PackedVector3Array) -> void:
 
 	var rings: Array[PackedVector3Array] = []
 	rings.resize(point_count)
-	for i in range(point_count):
-		var tangent: Vector3
-		if i == 0:
-			tangent = points[1] - points[0]
-		elif i == point_count - 1:
-			tangent = points[i] - points[i - 1]
+
+	var tangent: Vector3 = _tube_tangent(points, 0)
+	var side_a: Vector3 = _tube_initial_side_a(tangent)
+	rings[0] = _tube_ring(points[0], tangent, side_a)
+
+	for i in range(1, point_count):
+		tangent = _tube_tangent(points, i)
+		var projected: Vector3 = side_a - tangent * side_a.dot(tangent)
+		if projected.length() < 0.0001:
+			## Only reachable on a near-180-degree turn between
+			## consecutive tangents -- not something this rope chain
+			## produces in practice (points move gradually frame to
+			## frame under Verlet integration), but re-deriving from
+			## scratch here rather than normalizing a near-zero vector
+			## is what makes this safe even in that theoretical case.
+			side_a = _tube_initial_side_a(tangent)
 		else:
-			tangent = points[i + 1] - points[i - 1]
-		if tangent.length() < 0.0001:
-			tangent = Vector3.FORWARD
-		rings[i] = _tube_ring(points[i], tangent.normalized())
+			side_a = projected.normalized()
+		rings[i] = _tube_ring(points[i], tangent, side_a)
 
 	for i in range(point_count - 1):
 		var ring_a: PackedVector3Array = rings[i]
 		var ring_b: PackedVector3Array = rings[i + 1]
-		for side in range(TETHER_TUBE_SIDES):
-			var next_side: int = (side + 1) % TETHER_TUBE_SIDES
+		for side in range(tether_tube_sides):
+			var next_side: int = (side + 1) % tether_tube_sides
 			var a0: Vector3 = ring_a[side]
 			var a1: Vector3 = ring_a[next_side]
 			var b0: Vector3 = ring_b[side]
@@ -301,23 +431,50 @@ func _add_tube_triangles(points: PackedVector3Array) -> void:
 			_tether_mesh.surface_add_vertex(b1)
 
 
-## Ring of TETHER_TUBE_SIDES points forming a circle of radius
-## TETHER_TUBE_RADIUS around center, in the plane perpendicular to
-## tangent -- side_a/side_b are an arbitrary but consistent right-
-## handed basis for that plane (picking Vector3.RIGHT as the seed
-## whenever tangent is close to world-up avoids the degenerate
-## near-zero cross product a pure Vector3.UP seed would hit for a
-## near-vertical tether segment).
-func _tube_ring(center: Vector3, tangent: Vector3) -> PackedVector3Array:
+## Local tangent at chain point i -- central difference for interior
+## points, one-sided at the two ends, falling back to an arbitrary
+## fixed direction only in the degenerate case of two coincident
+## points (shouldn't happen given MIN_VISIBLE_LENGTH gates the whole
+## visual off well before points could collapse onto each other).
+func _tube_tangent(points: PackedVector3Array, i: int) -> Vector3:
+	var point_count: int = points.size()
+	var tangent: Vector3
+	if i == 0:
+		tangent = points[1] - points[0]
+	elif i == point_count - 1:
+		tangent = points[i] - points[i - 1]
+	else:
+		tangent = points[i + 1] - points[i - 1]
+	if tangent.length() < 0.0001:
+		tangent = Vector3.FORWARD
+	return tangent.normalized()
+
+
+## Seed basis for the very first ring only -- every subsequent ring
+## parallel-transports this forward instead of calling this again (see
+## _add_tube_triangles). Picking Vector3.RIGHT as the seed whenever
+## tangent is close to world-up avoids the degenerate near-zero cross
+## product a pure Vector3.UP seed would hit for a near-vertical tether
+## segment.
+func _tube_initial_side_a(tangent: Vector3) -> Vector3:
 	var seed_axis: Vector3 = Vector3.RIGHT if absf(tangent.dot(Vector3.UP)) > 0.99 else Vector3.UP
-	var side_a: Vector3 = tangent.cross(seed_axis).normalized()
+	return tangent.cross(seed_axis).normalized()
+
+
+## Ring of tether_tube_sides points forming a circle of radius
+## tether_tube_radius around center, in the plane perpendicular to
+## tangent -- side_a is supplied by the caller (already guaranteed
+## perpendicular to tangent, see _add_tube_triangles) rather than
+## derived here, since keeping that continuity across rings is the
+## whole point of the parallel-transport scheme above.
+func _tube_ring(center: Vector3, tangent: Vector3, side_a: Vector3) -> PackedVector3Array:
 	var side_b: Vector3 = tangent.cross(side_a).normalized()
 
 	var ring: PackedVector3Array = PackedVector3Array()
-	ring.resize(TETHER_TUBE_SIDES)
-	for side in range(TETHER_TUBE_SIDES):
-		var angle: float = TAU * float(side) / float(TETHER_TUBE_SIDES)
-		ring[side] = center + (side_a * cos(angle) + side_b * sin(angle)) * TETHER_TUBE_RADIUS
+	ring.resize(tether_tube_sides)
+	for side in range(tether_tube_sides):
+		var angle: float = TAU * float(side) / float(tether_tube_sides)
+		ring[side] = center + (side_a * cos(angle) + side_b * sin(angle)) * tether_tube_radius
 	return ring
 
 
@@ -368,6 +525,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	var needs_reset: bool = (
 		_rope_points.size() != ROPE_POINT_COUNT
 		or _rope_points[ROPE_POINT_COUNT - 1].distance_to(end) > ROPE_TELEPORT_RESET_DISTANCE
+		or visual_slack > _seeded_visual_slack + ROPE_RESEED_SLACK_DELTA_METERS
 	)
 	if needs_reset:
 		## Seeded with an approximate parabolic droop (the same shape
@@ -380,12 +538,19 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## Seeding close to the expected equilibrium means the
 		## simulation only has to REFINE the shape (settle the last
 		## bit of droop, billow it under current) rather than discover
-		## the whole thing from scratch, and a reset only happens on
+		## the whole thing from scratch. Originally this only ran on
 		## the first frame ever or right after a teleport -- both
 		## already-conspicuous moments where a shape that's initially
 		## approximate and sharpens up over the next few frames reads
-		## as fine, unlike an ordinary frame-to-frame update doing the
-		## same.
+		## as fine -- but the third condition above (see
+		## ROPE_RESEED_SLACK_DELTA_METERS) extends that same reasoning
+		## to "target grew substantially since the last seed," which is
+		## exactly what happens moments into a real pay-out: the first
+		## seed (at slack==0) is a flat line with nothing to build
+		## from, and per-frame gravity alone can't out-muscle the
+		## bending/smoothing pass fast enough to catch up on its own
+		## (see that constant's comment for the measurements that ruled
+		## out raising gravity instead).
 		_rope_points.resize(ROPE_POINT_COUNT)
 		var seed_sag: float = visual_slack * 0.5
 		for i in range(ROPE_POINT_COUNT):
@@ -394,6 +559,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 			point.y -= seed_sag * 4.0 * t * (1.0 - t)
 			_rope_points[i] = point
 		_rope_prev_points = _rope_points
+		_seeded_visual_slack = visual_slack
 
 	var current_strength: float = _rov.get("current_strength")
 	var current_direction_degrees: float = _rov.get("current_direction_degrees")

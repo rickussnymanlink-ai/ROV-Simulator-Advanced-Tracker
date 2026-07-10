@@ -13,7 +13,13 @@ extends Node
 
 const DEFAULT_OFFSET: Vector3 = Vector3(25.0, -2.0, 0.0)
 const DEFAULT_DURATION_SECONDS: float = 10.0
-const LOG_INTERVAL_SECONDS: float = 1.0
+const DEFAULT_LOG_INTERVAL_SECONDS: float = 1.0
+## Matches rov_controller.gd's TETHER_PAY_RATE_METERS_PER_SEC -- the
+## --rope-test-continuous-payout mode grows tether_length_meters at
+## this same real rate instead of setting a fixed target once, so it
+## reproduces the actual "paying out at a standstill" scenario a pilot
+## sees rather than a single step change.
+const REAL_PAY_RATE_METERS_PER_SEC: float = 5.0
 
 var _active: bool = false
 var _offset: Vector3 = DEFAULT_OFFSET
@@ -33,6 +39,18 @@ var _dump_points: bool = false
 var _current_flip_interval: float = 0.0
 var _next_flip: float = 0.0
 var _max_jitter_seen: float = 0.0
+var _log_interval: float = DEFAULT_LOG_INTERVAL_SECONDS
+## --rope-test-continuous-payout: starts at zero slack and grows
+## tether_length_meters at REAL_PAY_RATE_METERS_PER_SEC every frame
+## (mirroring rov_controller.gd's own pay-out branch) instead of
+## jumping to a fixed target once -- see _run_continuous_payout.
+var _continuous_payout: bool = false
+## First timestamp at which max_vertical_sag crosses
+## VISIBLE_SAG_THRESHOLD_METERS -- the quantitative "time to visually
+## converge" figure this whole tuning pass is measured against.
+## Negative until that happens.
+var _time_to_visible_sag: float = -1.0
+const VISIBLE_SAG_THRESHOLD_METERS: float = 0.5
 
 var _rov: RigidBody3D
 var _tms: Node
@@ -61,6 +79,10 @@ func _ready() -> void:
 			_dump_points = true
 		elif arg.begins_with("--rope-test-current-flip-interval="):
 			_current_flip_interval = float(arg.substr(len("--rope-test-current-flip-interval=")))
+		elif arg.begins_with("--rope-test-log-interval="):
+			_log_interval = float(arg.substr(len("--rope-test-log-interval=")))
+		elif arg == "--rope-test-continuous-payout":
+			_continuous_payout = true
 	set_process(_active)
 
 
@@ -80,12 +102,20 @@ func _process(delta: float) -> void:
 		_rov.angular_velocity = Vector3.ZERO
 		_rov.set("current_strength", _current_strength)
 		_rov.set("current_direction_degrees", _current_direction_degrees)
-		RovState.tether_length_meters = _offset.length() + _slack
+		## Continuous mode starts perfectly taut (zero slack) and grows
+		## from there every frame below, rather than jumping straight
+		## to _slack -- that's the whole point of this mode, reproducing
+		## a pilot holding pay-out from a standstill rather than a
+		## step change to an already-fixed target.
+		RovState.tether_length_meters = _offset.length() if _continuous_payout else _offset.length() + _slack
 		_next_flip = _current_flip_interval
-		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval])
+		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout])
 		return  ## let tms.gd's own _process build the first frame of rope points before sampling
 
 	_elapsed += delta
+
+	if _continuous_payout:
+		RovState.tether_length_meters += REAL_PAY_RATE_METERS_PER_SEC * delta
 
 	if _current_flip_interval > 0.0 and _elapsed >= _next_flip:
 		_next_flip += _current_flip_interval
@@ -94,12 +124,12 @@ func _process(delta: float) -> void:
 		print("[ROPE_TEST] t=%.1fs FLIP current_dir -> %.1f" % [_elapsed, _current_direction_degrees])
 
 	if _elapsed >= _next_log:
-		_next_log += LOG_INTERVAL_SECONDS
+		_next_log += _log_interval
 		_log_rope_stats()
 
 	if _elapsed >= _duration:
 		_log_rope_stats()
-		print("[ROPE_TEST] RESULT=DONE t=%.2fs max_jitter_seen=%.4f" % [_elapsed, _max_jitter_seen])
+		print("[ROPE_TEST] RESULT=DONE t=%.2fs max_jitter_seen=%.4f time_to_visible_sag=%.2f" % [_elapsed, _max_jitter_seen, _time_to_visible_sag])
 		get_tree().quit()
 
 
@@ -140,6 +170,8 @@ func _log_rope_stats() -> void:
 
 	_prev_points = points
 	_max_jitter_seen = maxf(_max_jitter_seen, max_point_jitter)
+	if _time_to_visible_sag < 0.0 and max_vertical_sag >= VISIBLE_SAG_THRESHOLD_METERS:
+		_time_to_visible_sag = _elapsed
 
 	## Smoothness: angle between consecutive segments at each interior
 	## point -- 0 deg means that point sits exactly on the straight
