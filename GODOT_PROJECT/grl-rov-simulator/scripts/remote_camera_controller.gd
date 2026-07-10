@@ -30,7 +30,15 @@ extends Node3D
 @export var camera_path: NodePath
 @export var rov_path: NodePath
 
-@export var distance: float = 14.5
+## Flagged live (2026-07-10): with the orbit focus now following the
+## ROV (see header comment) rather than the old fixed point near an
+## unrelated, presumably larger structure, this leftover default read
+## as "extremely close/zoomed in, fills most of the screen" -- no fov
+## override exists anywhere in main.tscn (confirmed), so this was
+## always just a starting orbit distance tuned for a different subject.
+## Raised for a more establishing-shot default; still fully
+## scroll-adjustable across min_distance/max_distance either way.
+@export var distance: float = 25.0
 @export var yaw_degrees: float = 90.0
 @export var pitch_degrees: float = 7.0
 
