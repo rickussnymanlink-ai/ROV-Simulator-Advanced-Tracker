@@ -2092,6 +2092,7 @@ shadow_enabled = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -47.7, -18)
 script = ExtResource("6_remotecam")
 camera_path = NodePath("RemoteCamera")
+rov_path = NodePath("../ROV")
 
 [node name="RemoteCamera" type="Camera3D" parent="RemoteCameraPivot"]
 cull_mask = 1

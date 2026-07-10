@@ -474,10 +474,22 @@ func _log_sag_spread(points: PackedVector3Array) -> void:
 	## there should be no sag in this exact scenario, which points
 	## upstream at the sag-target math instead.
 	var real_slack: float = _last_total_length - _last_direct_distance
-	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) target_sag=%.3f max_smooth_slack=%.3f visual_slack=%.3f real_slack=%.3f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f" % [
+
+	## Verifies the TUBE_MAX_RENDER_SEGMENT_METERS subdivision (see
+	## _build_render_points) is actually holding in this exact scenario
+	## -- the fix for the confirmed "huge flat wedge" Onboard-camera bug
+	## -- by rebuilding the same render-point array and reporting its
+	## own worst-case ring spacing, not just asserting the constant
+	## exists.
+	var render_points: PackedVector3Array = _build_render_points(points)
+	var max_render_segment: float = 0.0
+	for i in range(render_points.size() - 1):
+		max_render_segment = maxf(max_render_segment, render_points[i].distance_to(render_points[i + 1]))
+
+	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) target_sag=%.3f max_smooth_slack=%.3f visual_slack=%.3f real_slack=%.3f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f render_point_count=%d max_render_segment=%.3f" % [
 		max_y - min_y, min_y, max_y, points.size(),
 		_last_target_sag, _last_max_smooth_slack, _last_visual_slack, real_slack, _last_direct_distance, _last_total_length,
-		_last_current_strength, _last_current_direction_degrees,
+		_last_current_strength, _last_current_direction_degrees, render_points.size(), max_render_segment,
 	])
 
 
@@ -508,7 +520,50 @@ func _log_sag_spread(points: PackedVector3Array) -> void:
 ## double-reflection method would only matter for much sharper turns
 ## than this gently-curving rope chain ever produces, so a cheap
 ## project-and-renormalize step is enough.
-func _add_tube_triangles(points: PackedVector3Array) -> void:
+## Rendering-only subdivision -- inserts linearly-interpolated points
+## between consecutive _rope_points so no single tube ring-to-ring quad
+## spans more than this, regardless of how few physics points span the
+## total length. Fixes a confirmed live-testing bug (2026-07-10,
+## multiple screenshots): at long tether spans, ROPE_POINT_COUNT's own
+## 17 physics segments can each be many meters long (e.g. ~14-20m at
+## 250m span), so the single quad nearest the ROV -- exactly where the
+## Onboard camera sits, ~0.6m from the ROV's own origin (see
+## OnboardCameraPivot's local offset in main.tscn) -- filled almost the
+## entire view as one huge flat-shaded triangle/wedge instead of
+## reading as a thin round cable, even though the SAME underlying curve
+## rendered as a fine, correctly-thin line from Chase view (far enough
+## away that one oversized quad's on-screen size was still small).
+## Confirms the tube's own ring/tangent math isn't degenerating near the
+## endpoint (it isn't -- each ring is still centered exactly on its
+## source point with a well-defined perpendicular basis); the actual
+## problem was axial resolution, not correctness.
+const TUBE_MAX_RENDER_SEGMENT_METERS: float = 2.0
+
+
+## Purely a rendering-time interpolation over the already-simulated
+## points -- doesn't touch _rope_points itself or its physics/
+## performance cost (ROPE_POINT_COUNT stays 18 either way), so
+## DebugRopeTest/DebugTetherTest/DebugAddonRopeTest's own point-array
+## metrics are entirely unaffected by this.
+func _build_render_points(points: PackedVector3Array) -> PackedVector3Array:
+	var point_count: int = points.size()
+	if point_count < 2:
+		return points
+
+	var result: PackedVector3Array = PackedVector3Array()
+	result.append(points[0])
+	for i in range(point_count - 1):
+		var segment_start: Vector3 = points[i]
+		var segment_end: Vector3 = points[i + 1]
+		var segment_length: float = segment_start.distance_to(segment_end)
+		var subdivisions: int = maxi(1, int(ceil(segment_length / TUBE_MAX_RENDER_SEGMENT_METERS)))
+		for s in range(1, subdivisions + 1):
+			result.append(segment_start.lerp(segment_end, float(s) / float(subdivisions)))
+	return result
+
+
+func _add_tube_triangles(raw_points: PackedVector3Array) -> void:
+	var points: PackedVector3Array = _build_render_points(raw_points)
 	var point_count: int = points.size()
 	if point_count < 2:
 		return
