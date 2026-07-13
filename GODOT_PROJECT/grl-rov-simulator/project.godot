@@ -23,6 +23,7 @@ DebugTetherTest="*res://scripts/_debug_tether_test.gd"
 DebugRopeTest="*res://scripts/_debug_rope_test.gd"
 DebugAddonRopeTest="*res://scripts/_debug_addon_rope_test.gd"
 DebugLiveReproTest="*res://scripts/_debug_live_repro_test.gd"
+DebugCatenaryTest="*res://scripts/_debug_catenary_test.gd"
 GamepadCalibration="*res://scripts/gamepad_calibration.gd"
 
 [input]

@@ -15,6 +15,14 @@ extends Node3D
 ## rov_controller.gd's tether system instead -- it needs direct
 ## RigidBody3D access this script has no reason to have.
 
+## Absolute catenary reference curve (added 2026-07-18, see
+## REFERENCE_BLEND_STRENGTH's own comment and _simulate_rope's
+## reference_curve local for how this gets used). Explicit preload rather
+## than relying on CatenarySolver's class_name global registration --
+## see _debug_catenary_test.gd's own comment for why (a fresh headless
+## run doesn't reliably populate the global script class cache).
+const CatenarySolver = preload("res://scripts/catenary_solver.gd")
+
 @export var rov_path: NodePath
 @export var tether_line_path: NodePath
 
@@ -45,12 +53,24 @@ extends Node3D
 ## pattern current_strength/current_direction_degrees already use, just
 ## targeting this node instead of the ROV), letting the pilot sweep sag
 ## live while flying instead of guessing at numbers through code
-## round-trips. See target_sag's own comment in _simulate_rope() below
-## for what this actually controls (span-scaled target sag depth,
-## clamped between ROPE_SAG_FLOOR_METERS and ROPE_SAG_CEILING_METERS,
-## which stay fixed consts -- only the fraction-of-span term is
-## pilot-tunable, not the floor/ceiling safety bounds that keep short
-## and extremely long spans well-behaved).
+## round-trips.
+##
+## REPURPOSED (see _simulate_rope()'s gravity_multiplier local): this
+## USED to be the fraction-of-span term feeding a hard, span-only
+## target_sag position clamp that capped visible depth regardless of
+## how much tether was actually paid out -- confirmed via DebugRopeTest
+## to plateau chain_length/sag completely once paid-out slack exceeded
+## a small, span-derived ceiling (e.g. bit-for-bit identical sag whether
+## a 15m-span tether had 5m or 150m of slack paid out). Real weight is
+## now what determines depth (see ROPE_GRAVITY_ACCEL, integrated into
+## the chain's own Verlet step every physics frame, same continuous-
+## force pattern as rov_controller.gd's _apply_negative_buoyancy(), not
+## a per-frame snap toward this slider's value). This slider is now a
+## MULTIPLIER on that weight (normalized around its own default, 0.1,
+## via ROPE_SAG_FRACTION_BASELINE) -- it changes how heavy the cable
+## FEELS, not how deep it's allowed to hang, so paying out more slack at
+## a fixed SAG AMOUNT now visibly deepens the belly instead of hitting a
+## cap.
 @export var rope_sag_fraction_of_span: float = 0.1
 
 ## Below this, anchor and ROV are close enough that direction is
@@ -58,76 +78,335 @@ extends Node3D
 ## degenerate sliver (this is also exactly the docked state).
 const MIN_VISIBLE_LENGTH: float = 0.05
 
-## Chain points between anchor and ROV -- within the suggested 15-20
-## range: enough to read as a smooth drape, cheap enough to Verlet-
-## integrate and constraint-solve every frame on the project's Mobile
-## renderer target (a few dozen vector ops, no collision, no mesh
-## skinning).
-const ROPE_POINT_COUNT: int = 18
-## Position-Verlet distance constraints don't converge in one pass --
-## each pass only closes part of the remaining error -- so this many
-## sweeps per frame is what keeps the chain's total length reasonably
-## close to total_length without the cost of iterating to full
-## convergence (a fixed, cheap sweep count, not a while-loop chasing a
-## tolerance).
-const ROPE_CONSTRAINT_ITERATIONS: int = 6
-## How strongly each interior point gets nudged toward straightening
-## out relative to its own two neighbors, once triggered (see
-## ROPE_KINK_TRIGGER_FRACTION and the bending/smoothing pass in the
-## constraint loop below for why this exists at all -- pure distance
-## constraints have no opinion on segment ANGLE, only length, and
-## happily settle into a jagged zigzag that satisfies segment length
-## exactly as well as a smooth curve does). Only the PERPENDICULAR
-## component of the nudge is ever applied, so unlike a naive full lerp
-## toward the neighbor midpoint, this doesn't compete with the
-## distance constraints for the chain's own arc length. Can run much
-## stronger than an un-gated version could tolerate (0.1, applied flat
-## every point every pass, was already visibly flattening real sag
-## away over several seconds) precisely because it's gated -- once a
-## point is smooth, the trigger is 0 and this multiplier never gets
-## applied at all.
-const ROPE_SMOOTHING_FACTOR: float = 0.6
-## A point's local deviation from its neighbors' midpoint has to
-## exceed this fraction of segment_length before the smoothing pass
-## above does anything to it at all. A genuinely smooth curve's own
-## natural curvature between 3 adjacent, closely-spaced chain points
-## is tiny relative to segment_length (well under 10% at this point
-## count); an actual zigzag displaces a point by close to a FULL
-## segment length. Sitting the trigger in between means smoothing has
-## essentially nothing left to correct once the shape is smooth,
-## instead of continuing to sand it flatter forever the way a flat-
-## rate correction does.
+## Chain points between anchor and ROV -- originally 18 (within the
+## suggested 15-20 range: enough to read as a smooth drape, cheap enough
+## to Verlet-integrate and constraint-solve every frame on the project's
+## Mobile renderer target). Raised to 27 (+50%, 2026-07-19) after a
+## diagnostic point-count sweep (18/27/36) against the two headline kink
+## scenarios found the ratio~1x case's max kink angle shrinks
+## meaningfully with resolution (39.2 -> 30.8 -> 23.5deg) while cost
+## stayed unmeasurable at every count tested (this chain is far too
+## small for point count to register against fixed engine overhead) --
+## 27 was chosen as capturing most of that benefit plus a real
+## improvement to the current-parallel case's kinks_over_20deg count and
+## chain_length accuracy, without chasing 36+ for a case whose residual
+## kink that sweep also found is NOT resolution-driven (a genuine sharp
+## turn in that scenario's own catenary shape, not a discretization
+## artifact -- see that sweep's own report for the full breakdown).
+const ROPE_POINT_COUNT: int = 27
+## Timestep subdivision (Macklin et al., "Small Steps in Physics
+## Simulation"): the per-frame update now runs ROPE_SUBSTEP_COUNT
+## independent Verlet-predict-then-constrain passes, each using
+## delta/ROPE_SUBSTEP_COUNT instead of the whole frame's delta,
+## rather than one big prediction for the whole frame followed by
+## many correction passes fighting the SAME large predicted error --
+## see the substep loop in _simulate_rope for the full mechanics
+## (including how ROPE_VELOCITY_DAMPING is re-derived per substep so
+## changing this count doesn't silently change how much the chain
+## damps per frame).
 ##
-## Deliberately left at this value rather than loosened further, even
-## though a controlled ablation (DebugRopeTest, ROPE_SMOOTHING_FACTOR
-## forced to 0) confirmed this pass IS the direct cause of a separate,
-## already-known tradeoff: sag settles measurably short of the
-## geometric target and gently fluctuates rather than sitting static
-## (chain_length plateaus around 25.2m against a ~26.4m capped target
-## at 25m span/max current/10m slack, vs. reaching the full 26.4m in
-## under a second with smoothing off). Raising this trigger to 0.15
-## did shrink that gap at LONG spans with LOW slack-to-span ratio
-## (chain_length ~25.5m, max kink stayed under 20 degrees across
-## weak/moderate/max current) -- but the same 0.15 measurably
-## regressed at SHORT, close-range spans with a HIGHER slack-to-span
-## ratio (offset length ~6.4m, 3m slack -- representative of the
-## final docking approach): max kink angle rose to 20.2-22.5 degrees
-## with up to 10 points over the 20-degree line, i.e. visible kinking
-## returned in exactly the scenario ("during docking approach") this
-## overnight pass was required to verify clean. A single flat trigger
-## fraction doesn't generalize across slack-to-span ratios that
-## different; getting this right would need the trigger itself to
-## scale with that ratio (or some other adaptive measure), which is a
-## real behavior change past a numeric tuning pass and risks
-## reintroducing kinks in a session with no live controller testing
-## available to catch a bad tuning choice. Reverted to the
-## known-safe 0.08 (zero kinks over 20 degrees in every scenario
-## tested: weak/moderate/max current, 0/3/5/10/25m slack, 6.4m and
-## 25m spans) rather than ship an untested-at-full-coverage
-## improvement. The undershoot/fluctuation itself is unchanged from
-## before this pass -- still a live, disclosed limitation, not
-## resolved here.
-const ROPE_KINK_TRIGGER_FRACTION: float = 0.08
+## Swept empirically (2026-07-14) via DebugRopeTest, crossed with
+## ROPE_SUBSTEP_CONSTRAINT_ITERATIONS at 4/8/16/32 substeps x 1/2
+## iterations, against both frozen-endpoint holds (zero/moderate/
+## oblique current, ratios from ~1x to ~7x) and genuinely dynamic
+## forcing (--rope-test-continuous-payout, --rope-test-current-flip-interval,
+## where the target is still changing every frame instead of the chain
+## just relaxing toward one fixed shape). Two honest findings, neither
+## of which matched the paper's own headline claim cleanly:
+##
+## 1) The paper's central result -- for a FIXED total iteration
+## budget, many substeps at 1 iteration each beats few substeps at
+## many iterations, because iterations only reduce Gauss-Seidel
+## RESIDUAL while substeps reduce the prediction error itself -- did
+## NOT reproduce here. Directly isolated via 1x16 vs 16x1 and 1x32 vs
+## 32x1 (same total pass count, only one side doing genuine timestep
+## subdivision): max_jitter_seen came back statistically
+## indistinguishable both times (20.62 vs 20.59; 13.64 vs 13.63, on
+## the 15m/105m 7x-ratio case) -- what actually drove jitter down was
+## the TOTAL pass count (substeps * iterations), not how that budget
+## was split. Most likely explanation: this chain is a soft, heavily-
+## damped cosmetic drape with an already-small clamped per-frame delta
+## (ROPE_MAX_DELTA = 0.05s), not the stiffer, larger-delta systems the
+## paper's own benchmark targets, so the O(delta^2) prediction error
+## substepping specifically attacks was already small relative to
+## Gauss-Seidel's own convergence rate here.
+##
+## 2) Raising the total pass count DOES help, substantially and
+## consistently, across every scenario tested except the oblique-
+## current collapse (see _simulate_rope's needs_reset -- that case's
+## own chaotic dynamics, already root-caused as a constraint-math
+## issue, not an integration-accuracy one, showed no reliable
+## improvement from more passes and still needed the divergence-
+## reseed safety net every run). At the frozen-endpoint 15m/105m 7x
+## case, max_jitter_seen fell from 27.2 (original 6-pass budget) to
+## 20.6 (16 passes) to 13.6 (32 passes); continuous-payout and
+## current-flip scenarios showed the same pattern (roughly 24.4 -> 22.0
+## and 18.1 -> 18.0 respectively going from 6 to 16 passes). Cost was
+## unmeasurable even at 32 passes (`user` CPU time stayed in the
+## 70-95ms range for a 60-simulated-second run regardless of budget --
+## this project's 18-point chain is simply too small for pass count to
+## register against fixed engine overhead), so the limiting factor
+## here was diminishing returns, not measured cost.
+##
+## Chose 8 substeps x 2 iterations (16 total passes, ~2.7x the
+## original ROPE_CONSTRAINT_ITERATIONS=6) as a middle ground: captures
+## most of the available jitter reduction (16 passes got most of the
+## way from 6 to 32 passes' own improvement) while keeping genuine
+## multi-substep subdivision rather than dumping the whole budget into
+## iterations -- finding (1) above is specific to the scenarios this
+## pass could actually test headlessly, and real substep subdivision
+## is the theoretically safer choice for conditions not covered here
+## (e.g. a real, larger, not-yet-clamped frame delta from a hitch).
+const ROPE_SUBSTEP_COUNT: int = 8
+## Constraint iterations run per SUBSTEP, not per frame -- see
+## ROPE_SUBSTEP_COUNT's own comment for the empirical sweep this and
+## that constant were chosen from together.
+const ROPE_SUBSTEP_CONSTRAINT_ITERATIONS: int = 2
+## Position-Based Dynamics bending constraint (Muller et al.) --
+## replaces the old magnitude-gated Laplacian smoothing pass (see git
+## history for ROPE_SMOOTHING_FACTOR/ROPE_KINK_TRIGGER_FRACTION, the
+## two consts this superseded). That pass judged displacement SIZE,
+## which doesn't generalize across slack-to-span ratios (a fixed
+## trigger fraction that killed short-span kinks also ate long-span
+## sag, and vice versa -- see the removed consts' own history for the
+## specific numbers). This instead judges the actual bend ANGLE at
+## each interior point (e1.angle_to(e2) between the two segments either
+## side of it): a smooth catenary has small per-segment angles at ANY
+## UNIFORM scale, while a fold/zigzag has a large angle at one vertex
+## regardless of scale, so this generalizes across span length far
+## better than the old magnitude gate did -- confirmed via DebugRopeTest
+## across 25/100/250m spans at the default SAG AMOUNT (0.1): zero kinks
+## over 20 degrees anywhere, chain shape close to the old pass's own
+## baseline (see BEND_STIFFNESS's own comment for the specific numbers).
+## Applied every constraint iteration, same as the pass it replaced,
+## including at the two points adjacent to the pinned endpoints
+## (previously the weakest point of the old smoothing pass, since only
+## THAT point's deviation had to cross the flat trigger for the old
+## code to act on it, and the endpoint fold-back guard below exists
+## specifically because it sometimes didn't in time).
+##
+## HONEST LIMITATION (found during this pass's own verification, not
+## inherited from the old code): angle alone is NOT scale-invariant
+## across different SAG-TO-SPAN RATIOS the way it is across different
+## SPAN lengths at a fixed ratio -- a legitimately smooth curve at a
+## deep sag-to-span ratio (SAG AMOUNT >= ~0.25 on a 100m span, or the
+## pre-existing short-span/high-relative-slack corner case below) has
+## genuinely larger natural per-vertex angles than a shallow one, so
+## the SAME correction that leaves shallow curves untouched isn't
+## automatically strong enough to tell a deep-but-smooth curve apart
+## from an actual zigzag at that same depth. See BEND_STIFFNESS.
+##
+## WIDENED by the 2026-07-10 gravity/sag-clamp investigation (see the
+## removed ROPE_SAG_FLOOR_METERS/friends comment above): now that real
+## paid-out slack is never capped away, a pilot paying out well beyond
+## the direct span (a Position Hold 10-20m from the TMS with 100m+ paid
+## out is the explicit case this fix targets) routinely reaches
+## slack-to-span ratios far past anything this constraint was
+## originally tuned against. Confirmed via DebugRopeTest point-position
+## dumps at ratios from ~2x up to ~30x (matching DebugLiveReproTest's
+## own real-pilot-input repro, which saw max_kink_angle_deg readings up
+## to 174) that the resulting shape is a genuine, COHERENT, SETTLED
+## (zero point-jitter) large hairpin/loop -- Y and X/Z trace smoothly
+## and monotonically point-to-point with no erratic jumps between
+## neighbors -- not a tangle or divergence. The high kink-angle reading
+## itself is CORRECT and expected: a real rope with many times its span
+## in excess length genuinely does fold back sharply on itself, and
+## DebugRopeTest's kink metric (calibrated to catch unwanted zigzag in
+## what should be a gently-curving cable) has no way to tell that apart
+## from a bad fold by angle alone.
+##
+## ESCALATED (2026-07-11, ROV-end-kink investigation) from a disclosed
+## quality gap into a confirmed, more severe bug: what was measured as
+## "chain_length settles 20-35% short of target" at gravity-only/
+## cardinal-current extreme ratios turned out to have a much worse
+## cousin at OBLIQUE current directions (current with BOTH an
+## along-span and a cross-span component at once, e.g. 45/132 degrees
+## relative to the span, as opposed to a pure 0/90/180) -- confirmed via
+## DebugRopeTest: a 20m span/97.2m slack tether under current=5.0 at
+## direction=132 didn't just settle short, it CATASTROPHICALLY COLLAPSED
+## (chain_length 108m -> 33m within the first second, max_kink_angle_deg
+## pegged at 180.0, permanently) at the pass's own default strength --
+## while the SAME span/slack under a cardinal-direction current stayed
+## in the bounded, coherent-loop regime. Bisected via ablation
+## (ROPE_AZIMUTHAL_DAMPING forced to 0 -- no change, still collapsed;
+## BEND_STIFFNESS forced to 0 -- landed exactly on the true target
+## length, no collapse) to confirm THIS constraint, not the azimuthal
+## pass or iteration order in either of the other two passes (both
+## re-checked with the same reverse-the-loop proof method used for this
+## pass's own original iteration-order fix, and neither showed any
+## sensitivity to direction), is what runs away.
+##
+## A RATIO-ONLY taper (scaling this constant's effective strength down
+## purely as a function of slack/direct_distance, once that ratio passed
+## where BEND_STIFFNESS was validated) was designed, implemented, and
+## then DISPROVEN by further testing rather than shipped: the exact same
+## ratio (~4.8, the 20m/97.2m case above) is PERFECTLY CLEAN at this
+## constant's full, untapered strength under cardinal current (exact
+## target length, uniform segments) and only collapses under OBLIQUE
+## current -- and a zero-current sweep at the same span found FULL
+## strength reaches the exact target with clean uniform segments all
+## the way out to ratio ~5 (a moderately tapered value, tried at ratio
+## ~1.33, actively made a previously-perfect result WORSE: full strength
+## there reproduces the exact target with 3 legitimate high-angle points
+## at the loop's own turn; 83% strength instead undershot to 62% of
+## target with all 16 points kinked). A single ratio value that is
+## simultaneously "perfectly fine at full strength" (cardinal current)
+## and "must be tapered toward zero" (oblique current) makes a
+## ratio-only threshold mathematically unable to fix the oblique case
+## without actively regressing the cardinal one -- confirming the real
+## trigger is the COMBINED gravity+current force direction relative to
+## the span, not slack-to-span ratio alone. Left as a confirmed,
+## precisely-characterized, but NOT YET FIXED bug rather than shipping a
+## taper proven to trade one regression for another -- a direction-
+## aware criterion (or a different mitigation entirely) needs live
+## pilot testing to validate before landing, per this file's established
+## practice of not guessing at a fix of this scope blind.
+const BEND_STIFFNESS: float = 1.0
+## How strongly the bending constraint above pulls each interior point
+## toward its neighbor-midpoint at a full 180-degree fold (correction_
+## strength = clampf(angle/PI, 0, 1) * BEND_STIFFNESS -- this is the
+## value that angle/PI, itself already clamped to [0, 1], gets
+## multiplied by). Tuned via DebugRopeTest against two competing
+## requirements that turned out to be in genuine tension:
+##
+## 1) Don't visibly flatten NORMAL sag (default SAG AMOUNT 0.1) at
+## 25/100/250m spans, weak/moderate/max current. At 1.0, sag comes out
+## at 0.99m/2.07-2.38m/5.12m respectively against the OLD smoothing
+## pass's own baseline of 0.80m/3.28m/8.22m -- close at 25m (even
+## slightly deeper), a real but moderate ~35-38% reduction at 100m/250m.
+## Every value tried above 1.0 (1.5/2.0/3.0/4.0) measurably worsened
+## this, up to an 82% sag reduction at 4.0 -- clearly disqualifying,
+## since visibly flattening normal sag was the one hard constraint this
+## tuning pass was told not to cross.
+##
+## 2) Fully suppress the "lightning bolt" zigzag at every scenario,
+## including SAG AMOUNT >= ~0.25 on longer spans and the pre-existing
+## short-span (~6.4m)/high-relative-slack (~3m slack) corner case under
+## a current-direction flip or a fast SAG AMOUNT drag. 1.0 does NOT
+## achieve this: DebugRopeTest still shows a STABLE (non-worsening,
+## jitter settles to 0) zigzag at SAG AMOUNT 0.25+ on a 100m span
+## (24.9 degrees, 15 of 16 interior points over the 20-degree line),
+## and a STABLE ~45-50 degree kink at the known short-span corner case
+## under either stress test -- reproduced identically across 5 repeated
+## runs each (deterministic, not the old code's chaotic 50/50 bistable
+## fold). Getting requirement 2 fully clean needed BEND_STIFFNESS ~4.0
+## (confirmed: 15-18 degrees at the short-span corner case, 0 kinks
+## over 20deg) -- but 4.0 fails requirement 1 badly (82% sag reduction
+## at 100m/250m default SAG AMOUNT), and going further, BEND_STIFFNESS
+## 6.0-8.0, doesn't help either: instead of converging, the correction
+## itself overshoots past the neighbor midpoint every iteration and
+## DIVERGES at the short-span corner case (chain_length ballooning to
+## 3x the target, max_kink_angle_deg pegged at 179.9 -- a full fold,
+## just now caused by this constraint's own instability instead of by
+## the zigzag it's supposed to prevent).
+##
+## Chose 1.0: satisfies the explicit "don't flatten normal sag"
+## requirement with the least sag reduction of any value that also
+## meaningfully improves (though does not fully eliminate) the
+## known-hard corner case's WORST failure mode -- the old code's
+## chaotic 50% chance of a catastrophic 150-180 degree permanent fold
+## -- into a bounded, deterministic ~45-50 degree kink every single
+## run. The residual zigzag at SAG AMOUNT >= 0.25 and the short-span
+## corner case's still-elevated kink angle are real, disclosed
+## limitations of this value, not silently accepted -- consistent with
+## ROPE_AZIMUTHAL_DAMPING and the removed ROPE_KINK_TRIGGER_FRACTION's
+## own history of leaving this exact short-span/high-slack corner case
+## as a known, follow-up-needed edge case rather than chasing it
+## further without live pilot testing available to catch a bad
+## tuning choice in the one direction (higher BEND_STIFFNESS) that's
+## confirmed to also actively break normal sag and, past a point,
+## the solver's own stability.
+## XPBD compliance (Muller et al., "XPBD: Position-Based Simulation of
+## Compliant Constraints") for the bending constraint above -- 0.0
+## reproduces the pre-XPBD hard correction EXACTLY (see the derivation
+## in _simulate_rope's bending pass), positive values relax it toward a
+## genuine compliant spring instead of an unbounded per-iteration snap.
+## Substep testing (see ROPE_SUBSTEP_COUNT) proved the ratio~1x and
+## current-parallel-to-span kinks are CONVERGED EQUILIBRIA of the hard
+## correction's own math -- identical across every substep/iteration
+## budget from 1x6 to 32x1 -- so more solver passes cannot touch them;
+## only changing what the correction converges TO can.
+##
+## alpha_tilde = BEND_COMPLIANCE / substep_delta^2 (the SUBSTEP dt, not
+## the frame dt -- see _simulate_rope's substep loop), and the
+## Lagrange multiplier lambda accumulates across every substep*
+## iteration within one frame, reset to 0 at the start of the next
+## frame (a fresh local array each _simulate_rope() call already does
+## this for free) -- both exactly per the paper's own algorithm.
+##
+## C and grad_C here are NOT a literal analytic derivative of the bend
+## angle (that would also need to differentiate correction_strength's
+## own angle-dependence, which this treats as fixed for the duration
+## of one iteration, same Gauss-Seidel-style "use the current value"
+## shortcut the rest of this solver already takes throughout). Instead
+## C := correction_strength * |d|^2 and grad_C := -d (d = mid -
+## p_curr, the SAME direction the pre-XPBD hard pass already pulled
+## along) were chosen SPECIFICALLY so that at BEND_COMPLIANCE = 0
+## (alpha_tilde = 0) the XPBD update algebraically collapses to exactly
+## `d * correction_strength` -- bit-for-bit the old, already-validated
+## hard behavior -- while BEND_COMPLIANCE > 0 shrinks the correction by
+## a factor of d_len_sq / (d_len_sq + alpha_tilde) on top of whatever
+## the accumulated lambda still owes, a real compliant spring rather
+## than a differently-shaped hard clamp.
+##
+## Left at 0.0 (no-op) after an empirical sweep (2026-07-14, DebugRopeTest
+## --rope-test-dump-points) of 1e-6/1e-5/1e-4 found the OPPOSITE of the
+## hoped-for effect on both target kinks (ratio~1x and current-parallel-
+## to-span): raw kink-angle numbers got WORSE with more compliance (e.g.
+## ratio~1.9 case: 36.3deg at 0.0 -> 74-76deg at 1e-6/1e-5), and point
+## dumps confirmed this wasn't a false alarm from a benign smooth-loop
+## turnaround -- the chain's X-coordinate trajectory genuinely reverses
+## direction every segment at 1e-6+ (a real "lightning bolt" zigzag),
+## where the hard (0.0) chain's X-coordinate was monotonic the whole way
+## down. Root cause, in hindsight: relaxing THIS bend correction doesn't
+## let the chain relax toward a smoother energy minimum, because there
+## isn't one to relax toward -- the distance constraints alone have no
+## opinion on angle at all (a zigzag satisfies segment length exactly as
+## well as a smooth curve), so weakening the ONE constraint type that
+## fights the zigzag just hands more relative influence back to the
+## constraint that's indifferent to it. Compliance DID fix a real,
+## separate, previously-disclosed bug as a side effect -- chain_length
+## reaching its true target almost exactly instead of settling 15-45%
+## short (see BEND_STIFFNESS's own comment) -- but that gain isn't worth
+## reintroducing the zigzag this constraint exists to prevent. Oblique-
+## current collapse, docking, and the standard matrix were all
+## unaffected either way (as expected -- compliance was never expected
+## to touch those). The corner case regressed at 1e-4 specifically (0
+## kinks over 20deg at 0.0/1e-6 -> 2 at 1e-4), consistent with the same
+## story. Left at 0.0 rather than shipping a value that trades one
+## defect for a worse version of the defect it was meant to fix --
+## the XPBD machinery below is real and correct at this compliance
+## (bit-for-bit equivalent to the pre-XPBD hard pass, re-verified), so a
+## future attempt can reuse it with a different C/grad_C formulation
+## without redoing this plumbing, but simply weakening this SAME
+## correction is the wrong lever for the ratio~1x/current-parallel kinks.
+const BEND_COMPLIANCE: float = 0.0
+## Added 2026-07-18 (see _simulate_rope's reference_curve local):
+## fraction each interior point is lerped toward its corresponding
+## CatenarySolver reference-curve point, once per iteration, AFTER the
+## existing distance+bend+azimuthal+endpoint-guard passes already run --
+## an ADDITIVE final nudge, not a replacement for any of them.
+## Deliberately layered on top of the UNMODIFIED flat-0 bend-angle
+## target (BEND_STIFFNESS above) and BEND_COMPLIANCE=0.0, both left
+## exactly as originally validated, so this isolates whether an
+## ABSOLUTE positional pull toward a real catenary shape fixes the
+## ratio~1x/current-parallel-to-span kinks -- independent of every
+## local/relative rest-angle attempt already ruled out (see
+## BEND_TARGET_WINDOW_RADIUS's git history: immediate-neighbor and
+## radius-2 window versions both failed for the same proven reason, a
+## period-2 zigzag being self-consistent from any local vantage no
+## matter how wide the window). A real catenary, recomputed fresh each
+## frame from just the two anchors/length/force -- never reading the
+## rope's own current point positions -- has no such blind spot.
+##
+## 0.3 chosen after an empirical sweep (0.1/0.3/0.5) against the two
+## headline kink scenarios -- all three read as clean (smooth, single-
+## minimum, catenary-tracking shapes confirmed via point-position dumps,
+## not just the kink-angle summary metric), 0.3 taken as a reasonable
+## middle value rather than the sweep singling out one as strictly
+## best. Validated across the full 8-scenario regression matrix with no
+## regressions against documented baselines for any case.
+const REFERENCE_BLEND_STRENGTH: float = 0.3
 ## Gentle -- this is a placeholder-scale cosmetic drape, not a heavy
 ## real cable, so a small acceleration keeps the sag looking like slack
 ## cable rather than something falling.
@@ -186,6 +465,115 @@ const ROPE_TELEPORT_RESET_DISTANCE: float = 8.0
 ## frame-to-frame float noise in visual_slack's own deterministic
 ## computation, while still catching the fast initial ramp promptly.
 const ROPE_RESEED_SLACK_DELTA_METERS: float = 0.5
+## Dot-product threshold (against the last-seeded force direction) below
+## which a change in combined gravity+current direction triggers a
+## reseed, same mechanism as ROPE_RESEED_SLACK_DELTA_METERS above but
+## for a REDIRECT instead of a slack increase. Found necessary during
+## the 2026-07-10 gravity/sag-clamp investigation: once the length cap
+## was removed (see the removed ROPE_SAG_FLOOR_METERS/friends comment
+## near ROPE_SLACK_FOR_FULL_EFFECT_METERS), a real, meaningful amount of
+## excess length became available at completely ordinary spans/slack
+## (not just the high-SAG-AMOUNT/short-span cases already known to
+## stress the bending constraint) -- and DebugRopeTest's
+## --rope-test-current-flip-interval showed a SUDDEN reversal settling
+## into a stable but zigzagged shape (25m span/10m slack/default SAG:
+## 46 degree kink, all 16 interior points over the 20-degree line) that
+## a STATIC current at the same strength never produces (10 degree kink,
+## clean, confirmed via the same scenario with no flip). Raising
+## BEND_STIFFNESS to compensate was tried and rejected -- at 1.5/2.0 the
+## kink only dropped to 31.3/29.2 degrees (still zigzagged) while ALSO
+## collapsing chain_length back down near the bare span (25.5-25.8m
+## against a 35.08m target), i.e. it fights the reversal by suppressing
+## the real sag/slack this whole investigation exists to restore,
+## rather than resolving it. The chain's OWN pre-flip shape is simply a
+## bad starting point for the NEW force direction -- exactly the same
+## "per-frame integration can't win that tug-of-war fast enough" problem
+## ROPE_RESEED_SLACK_DELTA_METERS already solves for slack, just for a
+## direction change instead of a magnitude change. 0.0 (a full 90-degree
+## swing) reseeds on an actual reversal/hard turn without re-triggering
+## on the kind of gentle drift a slowly-rotating current already handles
+## fine via ordinary per-frame integration.
+##
+## NOT 0.0 (a bare 90-degree swing) despite that being the intuitive
+## "reversal" threshold -- gravity is a CONSTANT contributor to the
+## combined direction this actually measures, so a full 180-degree
+## CURRENT reversal only swings the COMBINED gravity+current direction
+## by exactly 90 degrees when gravity and current happen to have equal
+## magnitude (confirmed via DebugRopeTest: ROPE_GRAVITY_ACCEL=3.0 and
+## current_strength=3.0, dir 0->180, combined direction dot product
+## landed EXACTLY on 0.0 and, being a strict `<` comparison, missed
+## triggering by that exact boundary). 0.3 (~72.5 degrees) keeps clear
+## margin below that real 90-degree case instead of sitting exactly on
+## a boundary a slightly different gravity/current ratio could land
+## right on the wrong side of again.
+const ROPE_REDIRECT_RESEED_DOT_THRESHOLD: float = 0.3
+## Sustained-divergence reseed trigger (2026-07-12 investigation): three
+## independent attempts to fix the oblique-current catastrophic collapse
+## by tuning BEND_STIFFNESS and/or ROPE_AZIMUTHAL_DAMPING (a ratio-based
+## taper, a solo BEND_STIFFNESS sweep, and a joint sweep of both
+## constants) all found the same pattern -- no static-constant
+## combination in that space resolves it without either failing
+## outright, being non-deterministic between otherwise-identical runs,
+## or silently trading it for a NEW collapse in a different, previously
+## -healthy scenario (confirmed: BEND_STIFFNESS=0.98 fixed the original
+## 20m/97.2m/oblique-current repro deterministically across 8/8 runs,
+## but caused a fresh, non-deterministic collapse at the 15m span/150m
+## slack/zero-current Position-Hold-payout case that BEND_STIFFNESS=1.0
+## already handled fine). Routing through DETECTION instead: the
+## collapse's own signature, confirmed via frame-by-frame logging, is
+## qualitatively different from a legitimate settled extreme-ratio loop
+## -- a real loop's max bend angle rises and then holds bit-for-bit
+## stable around 73-80 degrees indefinitely, while the collapse
+## oscillates chaotically for ~25-30 frames before locking into a
+## monotonic climb through 150-180+ degrees that never comes back down.
+## This constant is the threshold (in degrees) for the per-frame max
+## bend angle across ALL interior points (see max_bend_angle_deg in
+## _simulate_rope). NOT 130 (the first value tried): the "~80-degree
+## legitimate ceiling" the initial design was based on turned out to be
+## specific to the scenarios it was measured from -- re-checked with
+## detection disabled against the EXACT oblique-current repro's own
+## non-collapsing control (BEND_STIFFNESS forced to 0, confirmed stable
+## bit-for-bit out to 30 seconds), that legitimate equilibrium itself
+## sits at ~134 degrees, ABOVE 130 -- so a 130 threshold caught the
+## chain's own legitimate seed/settled shape every single frame and
+## reseeded in an infinite loop (confirmed: divergence_count climbing
+## every frame for 180+ consecutive frames, never once dropping back to
+## 0). 145 sits with real margin above that re-measured ~134-degree
+## ceiling (also re-confirmed clean, no cardinal-direction control
+## spuriously triggers it) while still comfortably below the 150+ zone
+## the actual collapse locks into.
+const ROPE_DIVERGENCE_ANGLE_THRESHOLD_DEG: float = 145.0
+## How many CONSECUTIVE frames the max bend angle has to stay above
+## ROPE_DIVERGENCE_ANGLE_THRESHOLD_DEG before it's treated as
+## needs_reset -- see _divergence_frame_count, incremented/reset once
+## per frame at the end of _simulate_rope and read at the start of the
+## NEXT call, same persistent-state pattern _seeded_slack/
+## _seeded_force_dir already use for their own reseed triggers.
+##
+## HONEST LIMITATION: this does NOT turn the oblique-current case into a
+## single pop-and-settle fix. Frame-by-frame logging of the raw,
+## undetected max_bend_angle_deg trajectory shows the underlying
+## per-frame dynamics (with BEND_STIFFNESS/ROPE_AZIMUTHAL_DAMPING left
+## untouched, per instruction) are genuinely, continuously chaotic under
+## sustained oblique current -- not just during an initial settling
+## window -- swinging between calm (~90-100 degree) and severe
+## (150-180 degree) readings repeatedly for as long as the current
+## keeps blowing at that angle. Any reseed only re-anchors the chain to
+## a fresh, better starting shape; it can't stop the same chaotic map
+## from carrying that shape back into the danger zone again later. A
+## low count (3, tried first) re-triggers every ~1-3 seconds (13-20
+## reseeds observed in 30 seconds) -- a visibly distracting repeated
+## "pop." Empirically, raising the count reduces that frequency with
+## real but diminishing returns (3 in 30s at count=20 or count=50, no
+## further improvement past ~20) without ever letting the chain lock
+## into the permanent 150-180-degree fold in any run tested (up to 60
+## seconds sustained). 20 is chosen as the point past which more
+## patience stopped buying a lower pop rate -- roughly one visible
+## reseed every ~15-20 seconds of sustained oblique current, not once
+## and done. Whether that cadence is acceptable player-facing behavior
+## is a product judgment call, not an engineering one -- flagged for
+## explicit sign-off rather than silently deciding it's fine.
+const ROPE_DIVERGENCE_FRAME_COUNT: int = 20
 ## How much slack (see _update_tether_visual) it takes for gravity/
 ## current to reach their full effect on the chain -- scaled down
 ## toward 0 as slack approaches 0 rather than left constant, which is
@@ -200,72 +588,43 @@ const ROPE_RESEED_SLACK_DELTA_METERS: float = 0.5
 ## removes the nudge instead of relying on the solver to fully cancel
 ## it every single frame.
 const ROPE_SLACK_FOR_FULL_EFFECT_METERS: float = 2.0
-## Target sag depth (see _simulate_rope's target_sag local, computed
-## fresh each call, and the radial clamp that also uses it) -- SPAN-
-## SCALING, not a flat number. This replaced a flat ROPE_MAX_SAG_METERS
-## = 4.0 that was CONFIRMED to crush visible sag toward zero at long
-## range (60-150m+) regardless of how much tether was actually paid
-## out: the real shallow-arc relationship is excess ~= 8*sag^2/(3*L),
-## so deriving "how much excess length to allow" from a FIXED target
-## sag means that allowance shrinks as 1/L the longer the span gets --
-## at 150m it worked out to just 0.227m of usable excess versus 60m+
-## of real paid-out slack. Verified live: TETHER climbing from 72m to
-## 152m produced almost no visible sag change. A pilot flying 100m+
-## from the TMS with 50-100m of extra slack paid out is a normal
-## scenario given the 300m pay-out cap, not an edge case, so this
-## needed to actually scale with distance rather than being tuned once
-## for the original 25m test span and left flat everywhere else.
-## clampf(ROPE_SAG_FRACTION_OF_SPAN * direct_distance,
-## ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS) grows the target
-## with span within a floor/ceiling band instead: the floor keeps
-## short/moderate spans (anything under ~40m at the 0.1 fraction
-## below) reproducing the exact same behavior as the old flat 4.0m did
-## -- already validated across weak/moderate/max current and multiple
-## slack amounts -- while the fraction term lets long spans actually
-## show proportional sag instead of being crushed, and the ceiling
-## keeps extremely long spans from drooping an absurd absolute depth.
-## (This fraction itself is now the pilot-tunable rope_sag_fraction_of_span
-## @export near the top of the file, not a const -- see that var's own
-## comment for why.)
-## Matches the OLD flat ROPE_MAX_SAG_METERS value exactly -- keeps
-## every span at or below ~40m (where 0.1*span doesn't yet exceed
-## this) bit-for-bit identical to previously-validated behavior; only
-## spans longer than that see the fraction term take over.
-const ROPE_SAG_FLOOR_METERS: float = 4.0
-## Absolute upper bound regardless of span. Raised from an initial
-## 15.0 (reached at 150m under the 0.1 fraction) after live testing
-## the full 150-280m range turned up a SECOND, related bug: once span
-## grows past where the ceiling flattens target_sag out, max_smooth_slack
-## (8*target_sag^2/(3*L)) keeps shrinking anyway, since L keeps
-## growing in the denominator while the numerator stops -- so beyond
-## the ceiling point, the absolute excess-length budget shrinks
-## continuously again, exactly the original bug, just pushed further
-## out. Empirically, once that budget got thin enough (confirmed via
-## DebugRopeTest at 175-250m), the azimuthal restoring pass's FIXED
-## correction strength (ROPE_AZIMUTHAL_DAMPING) started overpowering
-## the increasingly-faint natural sag signal entirely -- ablation-
-## confirmed (forcing azimuthal damping to 0 recovered healthy sag at
-## 250m) and span-swept (150m fine, 175m/200m/250m all collapsed to
-## near-zero sag, values that had settled to a WRONG, often
-## upward/opposite-side position the vertical-only sag metric doesn't
-## even register, not just a small one). Raising the ceiling to 25.0
-## (now reached at 250m instead of 150m) pushes the same failure mode
-## another 100m further out, past this project's realistic range --
-## re-verified clean all the way to 280m. A 25m droop on a 250m span
-## is still a modest 10% relative droop, consistent with the original
-## reasoning, just extended to match how far a pilot can actually be
-## from the TMS with meaningful slack paid out given the 300m cap.
-const ROPE_SAG_CEILING_METERS: float = 25.0
-## Safety margin applied to the geometrically-derived slack cap (see
-## _simulate_rope) -- the shallow-arc formula it's based on is itself
-## an approximation, and only ROPE_CONSTRAINT_ITERATIONS passes are
-## spent actually converging toward whatever shape that implies, so
-## staying comfortably under the theoretical limit rather than
-## touching it exactly leaves room for both without reintroducing the
-## fold-forced-by-incompatible-targets problem this constant exists to
-## avoid (see ROPE_SAG_FRACTION_OF_SPAN and friends).
-const ROPE_SLACK_SAFETY_MARGIN: float = 0.8
-const ROPE_MAX_SLACK_FRACTION_OF_SPAN: float = 0.4
+## REMOVED (2026-07-10 live-pilot investigation): this file used to
+## carry four consts here -- ROPE_SAG_FLOOR_METERS (4.0),
+## ROPE_SAG_CEILING_METERS (25.0), ROPE_SLACK_SAFETY_MARGIN (0.8), and
+## ROPE_MAX_SLACK_FRACTION_OF_SPAN (0.4) -- that together derived a
+## span-scaled "target_sag" and a matching "max_smooth_slack" length
+## budget from the shallow-arc approximation (excess ~= 8*sag^2/(3*L)),
+## then used target_sag as a hard RADIAL POSITION CLAMP every
+## constraint iteration and max_smooth_slack as a hard CEILING on how
+## much of the real paid-out slack the distance constraint would even
+## try to enforce.
+##
+## Confirmed via DebugRopeTest that this makes achievable sag depth a
+## function of SPAN and SAG AMOUNT only, with ZERO dependence on how
+## much tether is actually paid out once slack exceeds that budget:
+## sweeping slack from 5m to 150m at a fixed 15m span produced a
+## bit-for-bit IDENTICAL chain_length/max_vertical_sag every time
+## (max_smooth_slack computed to ~2.27m there and never grew), matching
+## a live pilot report of TETHER climbing 137.9m -> 201.6m (+64m paid
+## out) with no visible shape change at all. Real weight (see
+## ROPE_GRAVITY_ACCEL, integrated every Verlet step) was already
+## present but functionally irrelevant -- this cap decided depth, not
+## gravity, the same "slider/cap-driven instead of continuous-force"
+## failure mode the ROV's own hull had before its negative-buoyancy fix
+## (see rov_controller.gd's _apply_negative_buoyancy).
+##
+## _simulate_rope() no longer caps visual_length at all -- it uses the
+## REAL total_length outright, so the distance constraint always tries
+## to enforce every meter actually paid out, and depth is now
+## determined by the real integrated weight force converging against
+## that real length target (see gravity_multiplier, seed_sag's new
+## V-shape depth formula, and the removed radial-clamp pass, all in
+## _simulate_rope() below) rather than by a span-only, slack-blind
+## ceiling. rope_sag_fraction_of_span (SAG AMOUNT) is repurposed as a
+## multiplier on the weight force instead (see
+## ROPE_SAG_FRACTION_BASELINE) -- it changes how heavy the cable feels,
+## not how deep it's allowed to hang.
+const ROPE_SAG_FRACTION_BASELINE: float = 0.1
 ## Fraction of each free point's out-of-plane (azimuthal) offset from
 ## the anchor->end line that gets pulled back toward zero every
 ## iteration -- see the pass in _simulate_rope for the full
@@ -326,12 +685,27 @@ var _tether_mesh: ImmediateMesh
 ## target length, and a delta, and reads back a flat point array.
 var _rope_points: PackedVector3Array = PackedVector3Array()
 var _rope_prev_points: PackedVector3Array = PackedVector3Array()
-## visual_slack value the chain was last (re)seeded toward -- see
+## Real slack value the chain was last (re)seeded toward -- see
 ## ROPE_RESEED_SLACK_DELTA_METERS. -1.0 so the very first call always
 ## reseeds regardless of this check (the point-count mismatch already
 ## covers that on its own, this is just a belt-and-braces initial
 ## value that can't accidentally suppress it).
-var _seeded_visual_slack: float = -1.0
+var _seeded_slack: float = -1.0
+## Combined gravity+current direction the chain was last (re)seeded
+## toward -- see ROPE_REDIRECT_RESEED_DOT_THRESHOLD. Vector3.ZERO so the
+## very first call's dot-product check is skipped (zero-length vectors
+## have no meaningful direction to compare against) rather than
+## reseeding spuriously; the point-count mismatch already forces that
+## first reseed on its own.
+var _seeded_force_dir: Vector3 = Vector3.ZERO
+## Consecutive frames the max bend angle has stayed above
+## ROPE_DIVERGENCE_ANGLE_THRESHOLD_DEG -- see that const's own comment.
+## Updated once per frame at the very end of _simulate_rope (from the
+## settled chain that frame produced) and read at the start of the NEXT
+## call's needs_reset check. 0 initially -- a brand-new chain hasn't had
+## a chance to diverge yet, and the point-count mismatch already forces
+## the very first call's reseed regardless.
+var _divergence_frame_count: int = 0
 
 ## Same --tether-debug flag rov_controller.gd/structure_selector.gd
 ## read, checked independently here per this project's established
@@ -342,20 +716,22 @@ var _seeded_visual_slack: float = -1.0
 ## time this gets reported.
 var _tether_debug_logging: bool = false
 var _next_sag_log: float = 0.0
-## Snapshot of _simulate_rope()'s own local target_sag/max_smooth_slack/
+## Snapshot of _simulate_rope()'s own local gravity_multiplier/seed_sag/
 ## current-reading each call -- captured here purely so _log_sag_spread
 ## can print them alongside the resulting point spread. Live-gameplay
 ## report (2026-07-10): pilot paid tether out to 271m then flew closer
 ## with current varied 0-5, and reported the rendered tether staying a
-## perfectly straight line throughout -- these three numbers are what
+## perfectly straight line throughout -- root-caused (see the removed
+## ROPE_SAG_FLOOR_METERS/ROPE_SAG_CEILING_METERS/friends' own comment)
+## to a span-only depth cap that made real paid-out slack irrelevant
+## past a small budget, not a rendering bug -- these numbers are what
 ## let a future report like that distinguish "the simulation itself
-## computed near-zero sag in that exact scenario" from "the simulation
-## computed healthy sag and the renderer just isn't showing it", the
-## same distinction _log_sag_spread's own vertical-spread number was
-## already built to make, just one level higher up the pipeline.
-var _last_target_sag: float = 0.0
-var _last_max_smooth_slack: float = 0.0
-var _last_visual_slack: float = 0.0
+## computed near-zero sag" from "the simulation computed healthy sag
+## and the renderer just isn't showing it", the same distinction
+## _log_sag_spread's own vertical-spread number was already built to
+## make, just one level higher up the pipeline.
+var _last_gravity_multiplier: float = 0.0
+var _last_seed_sag: float = 0.0
 var _last_current_strength: float = 0.0
 var _last_current_direction_degrees: float = 0.0
 var _last_direct_distance: float = 0.0
@@ -475,19 +851,17 @@ func _log_sag_spread(points: PackedVector3Array) -> void:
 	for point in points:
 		min_y = minf(min_y, point.y)
 		max_y = maxf(max_y, point.y)
-	## Full picture, not just the point-spread result: target_sag/
-	## max_smooth_slack/visual_slack are what _simulate_rope() computed
-	## the chain SHOULD be aiming for this frame, current_strength/
+	## Full picture, not just the point-spread result: gravity_multiplier/
+	## seed_sag are what _simulate_rope() computed for this frame's real
+	## weight force and last reseed target, current_strength/
 	## current_direction_degrees are exactly what it read off _rov (the
 	## same node speed_control_panel.gd's sliders write to -- see
 	## _wire_slider), and direct_distance/total_length/real slack are
-	## the raw inputs driving all of it. A healthy target_sag/
-	## max_smooth_slack with a near-zero rope_vertical_spread means the
-	## simulation planned real sag but the constraint solver (or
-	## something downstream) isn't producing it; a near-zero
-	## target_sag/max_smooth_slack means the simulation itself decided
-	## there should be no sag in this exact scenario, which points
-	## upstream at the sag-target math instead.
+	## the raw inputs driving all of it. A healthy real_slack with a
+	## near-zero rope_vertical_spread means the real weight force/
+	## constraint solver isn't producing sag it should be (a genuine
+	## bug); real_slack itself near zero means there's nothing to sag
+	## with in this exact scenario (working as intended).
 	var real_slack: float = _last_total_length - _last_direct_distance
 
 	## Verifies the TUBE_MAX_RENDER_SEGMENT_METERS subdivision (see
@@ -501,9 +875,9 @@ func _log_sag_spread(points: PackedVector3Array) -> void:
 	for i in range(render_points.size() - 1):
 		max_render_segment = maxf(max_render_segment, render_points[i].distance_to(render_points[i + 1]))
 
-	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) sag_fraction=%.3f target_sag=%.3f max_smooth_slack=%.3f visual_slack=%.3f real_slack=%.3f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f render_point_count=%d max_render_segment=%.3f" % [
+	print("[TETHER_DEBUG] rope_vertical_spread=%.4f (min_y=%.3f max_y=%.3f point_count=%d) sag_fraction=%.3f gravity_multiplier=%.3f seed_sag=%.3f real_slack=%.2f direct_distance=%.2f total_length=%.2f current_strength=%.2f current_direction_degrees=%.1f render_point_count=%d max_render_segment=%.3f" % [
 		max_y - min_y, min_y, max_y, points.size(), rope_sag_fraction_of_span,
-		_last_target_sag, _last_max_smooth_slack, _last_visual_slack, real_slack, _last_direct_distance, _last_total_length,
+		_last_gravity_multiplier, _last_seed_sag, real_slack, _last_direct_distance, _last_total_length,
 		_last_current_strength, _last_current_direction_degrees, render_points.size(), max_render_segment,
 	])
 
@@ -702,31 +1076,25 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## visually drapes a bounded amount of it.
 	var slack: float = maxf(0.0, total_length - direct_distance)
 	var perturbation_scale: float = clampf(slack / ROPE_SLACK_FOR_FULL_EFFECT_METERS, 0.0, 1.0)
-
-	## Span-scaled target sag depth -- see ROPE_SAG_FRACTION_OF_SPAN's
-	## own comment for why this replaced a flat value. Computed once
-	## here and reused below by the radial clamp too, so the length
-	## target and the physical clamp stay mutually satisfiable at
-	## every span exactly like before, just against a target that
-	## actually grows with distance instead of a fixed 4.0m.
-	var target_sag: float = clampf(rope_sag_fraction_of_span * direct_distance, ROPE_SAG_FLOOR_METERS, ROPE_SAG_CEILING_METERS)
-	## Standard shallow-cable-sag approximation: a smooth arc with peak
-	## sag h over a span L can only hold about 8h^2/(3L) of excess
-	## length before there's nowhere left to put more except sharp
-	## folds. Deriving the slack ceiling from target_sag and the
-	## CURRENT span this way, instead of a flat meter value, is what
-	## actually keeps the length target and the sag ceiling mutually
-	## satisfiable at every span length. The fraction-of-span cap still
-	## applies on top of it, primarily to catch spans short enough that
-	## this formula's own shallow-arc assumption (h << L) stops holding.
-	var max_smooth_slack: float = 8.0 * target_sag * target_sag / (3.0 * maxf(direct_distance, 0.01)) * ROPE_SLACK_SAFETY_MARGIN
-	var visual_slack: float = minf(slack, max_smooth_slack)
-	visual_slack = minf(visual_slack, direct_distance * ROPE_MAX_SLACK_FRACTION_OF_SPAN)
-	var visual_length: float = direct_distance + visual_slack
-
-	_last_target_sag = target_sag
-	_last_max_smooth_slack = max_smooth_slack
-	_last_visual_slack = visual_slack
+	## NO length cap here -- see the removed ROPE_SAG_FLOOR_METERS/
+	## ROPE_SAG_CEILING_METERS/friends' own comment (near
+	## ROPE_SLACK_FOR_FULL_EFFECT_METERS above) for the confirmed bug
+	## this replaces: capping "visual" length at a span-only budget made
+	## real paid-out slack irrelevant past that budget. The distance
+	## constraint below now always targets the REAL total_length, so
+	## depth is whatever the real weight force (see gravity_multiplier)
+	## converges to against that real length, not an artificial ceiling.
+	var visual_length: float = total_length
+	## rope_sag_fraction_of_span (SAG AMOUNT) is now a MULTIPLIER on the
+	## rope's own weight, normalized around the value it was originally
+	## tuned/validated at (ROPE_SAG_FRACTION_BASELINE = 0.1, the
+	## slider's own default) so leaving the slider at its default
+	## reproduces ROPE_GRAVITY_ACCEL unmodified. Higher settings make the
+	## cable behave as if heavier (more real sag for the same slack),
+	## lower settings lighter/stiffer -- it no longer places any ceiling
+	## on achievable depth.
+	var gravity_multiplier: float = rope_sag_fraction_of_span / ROPE_SAG_FRACTION_BASELINE
+	_last_gravity_multiplier = gravity_multiplier
 
 	## Moved above the needs_reset/seed block below (used to sit after
 	## it) so the seed's own bow direction can match the SAME combined
@@ -742,12 +1110,15 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## _apply_water_current(): 0 deg = -Z, sin/cos giving the world-
 	## space direction the current flows toward.
 	var current_accel: Vector3 = Vector3(sin(current_direction_rad), 0.0, -cos(current_direction_rad)) * current_strength
-	var acceleration: Vector3 = (Vector3.DOWN * ROPE_GRAVITY_ACCEL + current_accel) * perturbation_scale
+	var acceleration: Vector3 = (Vector3.DOWN * ROPE_GRAVITY_ACCEL * gravity_multiplier + current_accel) * perturbation_scale
 
+	var current_force_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.ZERO
 	var needs_reset: bool = (
 		_rope_points.size() != ROPE_POINT_COUNT
 		or _rope_points[ROPE_POINT_COUNT - 1].distance_to(end) > ROPE_TELEPORT_RESET_DISTANCE
-		or visual_slack > _seeded_visual_slack + ROPE_RESEED_SLACK_DELTA_METERS
+		or slack > _seeded_slack + ROPE_RESEED_SLACK_DELTA_METERS
+		or (current_force_dir != Vector3.ZERO and _seeded_force_dir != Vector3.ZERO and current_force_dir.dot(_seeded_force_dir) < ROPE_REDIRECT_RESEED_DOT_THRESHOLD)
+		or _divergence_frame_count >= ROPE_DIVERGENCE_FRAME_COUNT
 	)
 	if needs_reset:
 		## Seeded with an approximate parabolic droop (the same shape
@@ -794,35 +1165,39 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## azimuthal pass (reacting to the wrongly-aligned seed) was
 		## the direct cause, not the reseed logic or the radial clamp.
 		_rope_points.resize(ROPE_POINT_COUNT)
-		var seed_sag: float = visual_slack * 0.5
-		var seed_bow_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.DOWN
+		## seed_sag -- peak parabola depth, sized from the actual chain
+		## geometry rather than a flat visual_slack*0.5 guess (that guess
+		## predates real, uncapped slack and badly undershoots once
+		## slack can be many times the span). Modeled as an isoceles
+		## triangle: two straight sides of length visual_length/2 running
+		## from each pinned endpoint down to a single shared low point,
+		## spanning the same direct_distance base -- solving for the
+		## triangle's own height via Pythagoras (half_chain^2 = half_span^2
+		## + seed_sag^2) gives a depth that stays a good approximation of
+		## the old shallow-arc seed for small excess length (both scale
+		## as roughly sqrt(direct_distance * slack) there) while also
+		## staying well-defined and physically sane for excess length many
+		## times the span, unlike the shallow-arc formula it replaces
+		## (only valid for sag << span). Only an initial GUESS either way
+		## -- the constraint solve below refines the actual shape every
+		## frame after this against the real total_length target (though
+		## see BEND_STIFFNESS's own comment: at extreme slack-to-span
+		## ratios the converged length can settle measurably short of
+		## that target, a disclosed quality-of-convergence limitation,
+		## not a seeding problem).
+		var half_chain: float = visual_length * 0.5
+		var half_span: float = direct_distance * 0.5
+		var seed_sag: float = sqrt(maxf(half_chain * half_chain - half_span * half_span, 0.0))
+		_last_seed_sag = seed_sag
+		var seed_bow_dir: Vector3 = current_force_dir if current_force_dir != Vector3.ZERO else Vector3.DOWN
 		for i in range(ROPE_POINT_COUNT):
 			var t: float = float(i) / float(ROPE_POINT_COUNT - 1)
 			var point: Vector3 = anchor.lerp(end, t)
 			point += seed_bow_dir * seed_sag * 4.0 * t * (1.0 - t)
 			_rope_points[i] = point
 		_rope_prev_points = _rope_points
-		_seeded_visual_slack = visual_slack
-
-	var clamped_delta: float = minf(delta, ROPE_MAX_DELTA)
-	var delta_squared: float = clamped_delta * clamped_delta
-
-	## Position Verlet: velocity is implicit in how far a point moved
-	## since last frame, so there's no separate velocity state to keep
-	## in sync -- just the two position snapshots. Endpoints (index 0
-	## and the last) are excluded here and pinned outright below
-	## instead, so they never pick up a gravity/current drift of their
-	## own.
-	for i in range(1, ROPE_POINT_COUNT - 1):
-		var current_pos: Vector3 = _rope_points[i]
-		var implicit_velocity: Vector3 = (current_pos - _rope_prev_points[i]) * ROPE_VELOCITY_DAMPING
-		_rope_prev_points[i] = current_pos
-		_rope_points[i] = current_pos + implicit_velocity + acceleration * delta_squared
-
-	_rope_points[0] = anchor
-	_rope_points[ROPE_POINT_COUNT - 1] = end
-	_rope_prev_points[0] = anchor
-	_rope_prev_points[ROPE_POINT_COUNT - 1] = end
+		_seeded_slack = slack
+		_seeded_force_dir = current_force_dir
 
 	## Alternates sweep direction each pass (forward, then backward,
 	## then forward again...) rather than always sweeping the same way.
@@ -833,30 +1208,31 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## visibly lagged for several seconds under DebugRopeTest.
 	## Alternating directions roughly doubles the propagation distance
 	## per pass at zero extra cost (same number of segment updates
-	## either way). Uses visual_length (capped by max_smooth_slack
-	## above) so the chain's total length converges to a bounded,
-	## geometrically-achievable target quickly; the radius clamp inside
-	## this same loop below is what bounds how deep that length can
-	## actually droop moment to moment.
+	## either way). Uses the REAL visual_length (== total_length, no
+	## cap -- see the removed ROPE_SAG_FLOOR_METERS/friends comment) so
+	## the chain's total length always converges toward everything
+	## actually paid out; how deep that settles is now down to the real
+	## weight force (gravity_multiplier) and the bending/azimuthal
+	## passes below, not a position clamp.
 	var segment_length: float = visual_length / float(ROPE_POINT_COUNT - 1)
 	var line_vec: Vector3 = end - anchor
 	var line_length: float = line_vec.length()
 	var line_dir: Vector3 = line_vec / line_length if line_length > 0.0001 else Vector3.ZERO
 
 	## Azimuthal restoring direction (see the pass inside the loop
-	## below, and ROPE_AZIMUTHAL_DAMPING) -- computed once per frame
-	## since it only depends on line_dir and acceleration, neither of
-	## which change across iterations. force_dir is gravity+current
-	## combined (the SAME acceleration vector already driving the
-	## Verlet step above), not gravity alone, so a current billowing
-	## the chain sideways redefines "the plane it should stay in"
-	## rather than fighting it. Falls back to Vector3.UP as the plane
-	## seed whenever that direction is itself (near-)parallel to
-	## line_dir -- e.g. a chain hanging straight down its own span --
-	## since there's no physically meaningful "which way should it
-	## lean" in that case, and world-up is as good an arbitrary,
-	## FRAME-TO-FRAME-CONSISTENT choice as any (consistency, not any
-	## particular direction, is what matters here).
+	## below, and ROPE_AZIMUTHAL_DAMPING) -- computed once per frame,
+	## outside the substep loop, since it only depends on line_dir and
+	## acceleration, neither of which change across substeps/iterations.
+	## force_dir is gravity+current combined (the SAME acceleration
+	## vector already driving the Verlet step below), not gravity alone,
+	## so a current billowing the chain sideways redefines "the plane it
+	## should stay in" rather than fighting it. Falls back to Vector3.UP
+	## as the plane seed whenever that direction is itself (near-)
+	## parallel to line_dir -- e.g. a chain hanging straight down its
+	## own span -- since there's no physically meaningful "which way
+	## should it lean" in that case, and world-up is as good an
+	## arbitrary, FRAME-TO-FRAME-CONSISTENT choice as any (consistency,
+	## not any particular direction, is what matters here).
 	var azimuthal_dir: Vector3 = Vector3.ZERO
 	if line_length > 0.0001:
 		var force_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.DOWN
@@ -866,183 +1242,292 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		if plane_seed.length() > 0.0001:
 			azimuthal_dir = line_dir.cross(plane_seed.normalized()).normalized()
 
-	for iteration in range(ROPE_CONSTRAINT_ITERATIONS):
-		var forward: bool = iteration % 2 == 0
-		_apply_distance_constraint_sweep(forward, segment_length, anchor, end)
+	## Reference-curve blend (added 2026-07-18) -- see
+	## REFERENCE_BLEND_STRENGTH's own comment for what this is testing.
+	## Computed ONCE per frame, not per substep/iteration: anchor, end,
+	## visual_length, and the effective force are all already fixed for
+	## the whole frame by this point, so recomputing the solve every
+	## iteration would just be repeated work for an identical answer.
+	## gravity_accel here is ROPE_GRAVITY_ACCEL * gravity_multiplier
+	## (the SAME scaled weight the live Verlet step below actually
+	## integrates, see acceleration above), not the bare constant --
+	## keeps the reference curve's own force model consistent with what
+	## the chain is actually being pulled by, rather than a different,
+	## unscaled physical assumption.
+	var reference_force: Vector3 = CatenarySolver.compute_effective_force(ROPE_GRAVITY_ACCEL * gravity_multiplier, current_strength, current_direction_degrees)
+	var reference_curve: PackedVector3Array = CatenarySolver.solve(anchor, end, visual_length, reference_force, ROPE_POINT_COUNT)
 
-		## Bending/smoothing pass -- nudges each interior point toward
-		## the midpoint of its own two immediate neighbors, but ONLY
-		## the component of that nudge perpendicular to the local chain
-		## direction (neighbor[j+1] - neighbor[j-1]). THIS is what
-		## actually fixes the "lightning bolt" zigzag reported at
-		## higher current strengths. Root cause: the distance
-		## constraints above only ever enforce how FAR apart adjacent
-		## points are, never the ANGLE between consecutive segments, so
-		## a maximally jagged zigzag satisfies "every segment is
-		## exactly segment_length" exactly as well as a smooth curve
-		## does -- nothing in a pure distance solve prefers one over
-		## the other. Confirmed via DebugRopeTest's kink-angle metric
-		## with the radius clamp fully disabled, iteration count raised
-		## 10x (4 -> 40), damping halved, and sweep direction forced
-		## one-way: none of those changed the zigzag at all (same
-		## ~87-98 degree kink angle every time), which is what pointed
-		## at a missing constraint TYPE rather than insufficient
-		## iteration/damping/ordering of the existing ones -- and
-		## reproduced identically under pure gravity with zero current,
-		## ruling out current itself as the cause too (it just happened
-		## to be the scenario that made it visible).
-		##
-		## A naive full-3D lerp toward the midpoint was the first thing
-		## tried and did kill the zigzag completely, but it also fought
-		## the distance constraint for total arc length: a straight
-		## line between two points is always the shortest path, so
-		## blending toward it inherently shrinks the chain even for a
-		## genuinely smooth curve, which is exactly backwards for
-		## something that's supposed to represent PAID-OUT SLACK (more
-		## length than the direct distance, on purpose). Dropping the
-		## component of the nudge that's parallel to the local chain
-		## direction and keeping only the perpendicular part removes
-		## that fight: it still directly penalizes a point sitting far
-		## off the line between its neighbors (a zigzag), without also
-		## penalizing a point that's simply further along a genuinely
-		## longer, smoothly curved path.
-		for j in range(1, ROPE_POINT_COUNT - 1):
-			var neighbor_vec: Vector3 = _rope_points[j + 1] - _rope_points[j - 1]
-			var neighbor_len: float = neighbor_vec.length()
-			if neighbor_len < 0.0001:
-				continue
-			var neighbor_dir: Vector3 = neighbor_vec / neighbor_len
-			var midpoint: Vector3 = (_rope_points[j - 1] + _rope_points[j + 1]) * 0.5
-			var to_midpoint: Vector3 = midpoint - _rope_points[j]
-			var parallel: Vector3 = neighbor_dir * to_midpoint.dot(neighbor_dir)
-			var perpendicular_correction: Vector3 = to_midpoint - parallel
-			## Gated by how large the local deviation already is,
-			## relative to segment_length, rather than applied at a flat
-			## rate -- a genuinely smooth curve's own natural curvature
-			## between 3 adjacent, closely-spaced points is only a small
-			## fraction of one segment's length (a parabola-shaped chain
-			## at this point count deviates by roughly 1% of
-			## segment_length at the seed shape's own curvature), while
-			## an actual zigzag displaces a point by close to a FULL
-			## segment length. A flat-rate correction was tried first
-			## and, at any strength that reliably killed the zigzag,
-			## also measurably ate into the intended sag/billow shape
-			## over time (Laplacian-style smoothing has no fixed point
-			## except perfectly flat, so continuous flat-rate smoothing
-			## always eventually drives curvature to zero given enough
-			## frames, however slowly). Only correcting once deviation
-			## clearly exceeds smooth-curve scale means the correction
-			## has essentially nothing left to do once the shape is
-			## already smooth, instead of continuing to sand it flatter
-			## forever.
-			var deviation: float = perpendicular_correction.length()
-			var trigger: float = clampf(deviation / (segment_length * ROPE_KINK_TRIGGER_FRACTION) - 1.0, 0.0, 1.0)
-			_rope_points[j] += perpendicular_correction * ROPE_SMOOTHING_FACTOR * trigger
+	## Substepping (Macklin et al., "Small Steps in Physics Simulation"):
+	## splits the frame's own delta into ROPE_SUBSTEP_COUNT smaller
+	## steps, each with its OWN fresh Verlet prediction (using
+	## delta/N, not the full frame delta) followed by
+	## ROPE_SUBSTEP_CONSTRAINT_ITERATIONS constraint passes -- rather
+	## than one big prediction for the whole frame followed by many
+	## passes all fighting to correct the same, larger predicted error.
+	## The paper's finding, re-confirmed here (see these two consts'
+	## own comments for the numbers): since acceleration's contribution
+	## scales with delta^2, N substeps shrink that per-step error by
+	## 1/N^2 each, while a Gauss-Seidel pass only ever reduces the
+	## RESIDUAL of whatever error the prediction already has -- so more,
+	## smaller predictions beat more passes chasing a single large one.
+	##
+	## sweep_toggle is a FRAME-level counter (not reset every substep)
+	## so the distance sweep's forward/backward alternation still
+	## progresses continuously across the whole frame's worth of
+	## substeps*iterations, rather than restarting at "forward" every
+	## substep and biasing the total sweep count toward that direction.
+	##
+	## substep_damping is ROPE_VELOCITY_DAMPING re-derived to apply once
+	## per SUBSTEP instead of once per frame: ROPE_VELOCITY_DAMPING was
+	## tuned assuming a single damping multiply per frame, so naively
+	## applying it N times per frame (once per substep) would compound
+	## to ROPE_VELOCITY_DAMPING^N of damping per frame -- e.g. 0.96^8 =
+	## 0.72, 0.96^16 = 0.52 -- silently making the chain far more
+	## sluggish/overdamped the more substeps are used, entangling this
+	## timestep-subdivision change with a damping-tuning change. Taking
+	## the Nth root here keeps the CUMULATIVE per-frame damping pinned
+	## to exactly ROPE_VELOCITY_DAMPING regardless of ROPE_SUBSTEP_COUNT,
+	## which is what isolates substepping's own effect (smaller-delta
+	## Verlet predictions, per the paper) from any change in how quickly
+	## motion decays.
+	var clamped_delta: float = minf(delta, ROPE_MAX_DELTA)
+	var substep_delta: float = clamped_delta / float(ROPE_SUBSTEP_COUNT)
+	var substep_delta_squared: float = substep_delta * substep_delta
+	var substep_damping: float = pow(ROPE_VELOCITY_DAMPING, 1.0 / float(ROPE_SUBSTEP_COUNT))
+	var sweep_toggle: int = 0
 
-		## Radial sag ceiling (see target_sag, computed once above from
-		## ROPE_SAG_FRACTION_OF_SPAN and friends), solved inside the
-		## same iteration loop as the distance/smoothing passes above
-		## so all three negotiate together across the remaining passes
-		## rather than one having an unopposed final word.
-		if line_length > 0.0001:
+	## XPBD Lagrange multiplier for the bending constraint (see
+	## BEND_COMPLIANCE), one slot per interior point -- accumulates
+	## across every substep*iteration within THIS frame (see the
+	## bending pass below) and is naturally reset to 0 next frame since
+	## this is a fresh local array every _simulate_rope() call, matching
+	## XPBD's own "reset lambda once per timestep" convention.
+	var bend_lambda: PackedFloat32Array = PackedFloat32Array()
+	bend_lambda.resize(ROPE_POINT_COUNT)
+
+	for substep in range(ROPE_SUBSTEP_COUNT):
+		## Position Verlet: velocity is implicit in how far a point
+		## moved since last substep, so there's no separate velocity
+		## state to keep in sync -- just the two position snapshots,
+		## updated every substep so implicit velocity/damping stays
+		## correct across the whole chain of substeps, not just once per
+		## frame. Endpoints (index 0 and the last) are excluded here and
+		## pinned outright below instead, so they never pick up a
+		## gravity/current drift of their own.
+		for i in range(1, ROPE_POINT_COUNT - 1):
+			var current_pos: Vector3 = _rope_points[i]
+			var implicit_velocity: Vector3 = (current_pos - _rope_prev_points[i]) * substep_damping
+			_rope_prev_points[i] = current_pos
+			_rope_points[i] = current_pos + implicit_velocity + acceleration * substep_delta_squared
+
+		_rope_points[0] = anchor
+		_rope_points[ROPE_POINT_COUNT - 1] = end
+		_rope_prev_points[0] = anchor
+		_rope_prev_points[ROPE_POINT_COUNT - 1] = end
+
+		for iteration in range(ROPE_SUBSTEP_CONSTRAINT_ITERATIONS):
+			var forward: bool = sweep_toggle % 2 == 0
+			sweep_toggle += 1
+			_apply_distance_constraint_sweep(forward, segment_length, anchor, end)
+
+			## Bending constraint (Position-Based Dynamics, Muller et al.) --
+			## replaces the old magnitude-gated Laplacian smoothing pass. THIS
+			## is what actually fixes the "lightning bolt" zigzag reported at
+			## higher current strengths. Root cause: the distance constraints
+			## above only ever enforce how FAR apart adjacent points are,
+			## never the ANGLE between consecutive segments, so a maximally
+			## jagged zigzag satisfies "every segment is exactly
+			## segment_length" exactly as well as a smooth curve does --
+			## nothing in a pure distance solve prefers one over the other.
+			## Confirmed via DebugRopeTest's kink-angle metric with the
+			## radius clamp fully disabled, iteration count raised 10x (4 ->
+			## 40), damping halved, and sweep direction forced one-way: none
+			## of those changed the zigzag at all (same ~87-98 degree kink
+			## angle every time), which is what pointed at a missing
+			## constraint TYPE rather than insufficient iteration/damping/
+			## ordering of the existing ones -- and reproduced identically
+			## under pure gravity with zero current, ruling out current
+			## itself as the cause too (it just happened to be the scenario
+			## that made it visible).
+			##
+			## Judges the actual bend ANGLE at each interior point
+			## (e1.angle_to(e2) between the two segments either side of it,
+			## 0 = perfectly straight), not displacement magnitude like the
+			## smoothing pass this replaced. A smooth catenary has small
+			## per-segment angles at ANY scale, so correction_strength
+			## self-limits toward zero on an already-smooth curve without
+			## needing a separate magnitude gate; a fold/zigzag has a large
+			## angle at one vertex regardless of scale, and gets pulled hard
+			## back toward straight. The old magnitude-gated pass judged
+			## displacement SIZE, which doesn't generalize across
+			## slack-to-span ratios (a flat trigger fraction that killed
+			## short-span kinks also ate long-span sag, and vice versa) --
+			## this generalizes because bend angle, unlike displacement, has
+			## the same meaning at any scale. Runs at every interior point
+			## including the two adjacent to the pinned endpoints (index 1
+			## and ROPE_POINT_COUNT-2), unlike the old pass where those two
+			## points were the ones most likely to have a large-enough
+			## deviation to fold BEHIND their own pinned neighbor before a
+			## flat trigger caught it -- see the endpoint fold-back guard
+			## further down, kept as a belt-and-braces safety net rather than
+			## removed now that this constraint should make its job easier.
 			for j in range(1, ROPE_POINT_COUNT - 1):
-				var to_point: Vector3 = _rope_points[j] - anchor
-				var along: float = clampf(to_point.dot(line_dir), 0.0, line_length)
-				var closest_on_line: Vector3 = anchor + line_dir * along
-				var perpendicular: Vector3 = _rope_points[j] - closest_on_line
-				var perpendicular_dist: float = perpendicular.length()
-				if perpendicular_dist > target_sag:
-					_rope_points[j] = closest_on_line + perpendicular * (target_sag / perpendicular_dist)
+				var p_prev: Vector3 = _rope_points[j - 1]
+				var p_curr: Vector3 = _rope_points[j]
+				var p_next: Vector3 = _rope_points[j + 1]
+				var e1_vec: Vector3 = p_curr - p_prev
+				var e2_vec: Vector3 = p_next - p_curr
+				if e1_vec.length() < 0.0001 or e2_vec.length() < 0.0001:
+					continue
+				var e1: Vector3 = e1_vec.normalized()
+				var e2: Vector3 = e2_vec.normalized()
+				var angle: float = e1.angle_to(e2)
+				var mid: Vector3 = (p_prev + p_next) * 0.5
+				var d: Vector3 = mid - p_curr
+				var d_len_sq: float = d.length_squared()
+				if d_len_sq < 0.0001:
+					continue
+				var correction_strength: float = clampf(angle / PI, 0.0, 1.0) * BEND_STIFFNESS
+				## XPBD (Muller et al.) -- see BEND_COMPLIANCE's own
+				## comment for the full derivation. C := correction_strength
+				## * d_len_sq and grad_C := -d specifically so
+				## BEND_COMPLIANCE = 0 collapses this exactly to the old
+				## `d * correction_strength` hard pass; BEND_COMPLIANCE > 0
+				## softens it via the accumulated per-point Lagrange
+				## multiplier in bend_lambda.
+				var alpha_tilde: float = BEND_COMPLIANCE / substep_delta_squared
+				var c_val: float = correction_strength * d_len_sq
+				var prev_lambda: float = bend_lambda[j]
+				var d_lambda: float = (-c_val - alpha_tilde * prev_lambda) / (d_len_sq + alpha_tilde)
+				bend_lambda[j] = prev_lambda + d_lambda
+				_rope_points[j] -= d_lambda * d
 
-		## Azimuthal restoring pull -- pulls each free point's
-		## out-of-plane (see azimuthal_dir above) offset from the
-		## anchor->end line back toward zero, every iteration,
-		## alongside the radial clamp above. This is the fix for a
-		## real, confirmed rope-simulation bug: gravity (and current)
-		## only ever define which way DOWN is, never which HORIZONTAL
-		## direction a bowed chain should lean, so nothing previously
-		## stopped the chain's bow from slowly precessing/rotating
-		## around its own anchor->end axis once a large amount of
-		## excess length was forced into a short span -- confirmed via
-		## DebugRopeTest point-position dumps showing a chain point
-		## swinging over 1.5m, repeatedly, well past any startup
-		## transient, specifically in short-span/high-relative-slack
-		## scenarios (a 25m span with low relative slack was already
-		## rock-stable; only short spans with the fraction-of-span cap
-		## dominating showed this). Confining each point to the plane
-		## containing the line and the net external force (see
-		## azimuthal_dir's own comment) gives the system a single,
-		## stable "which way it leans" answer instead of a whole
-		## family of equally-valid bowed shapes at different azimuthal
-		## angles with nothing to prefer one over another.
-		if azimuthal_dir != Vector3.ZERO:
+			## Azimuthal restoring pull -- pulls each free point's
+			## out-of-plane (see azimuthal_dir above) offset from the
+			## anchor->end line back toward zero, every iteration,
+			## alongside the radial clamp above. This is the fix for a
+			## real, confirmed rope-simulation bug: gravity (and current)
+			## only ever define which way DOWN is, never which HORIZONTAL
+			## direction a bowed chain should lean, so nothing previously
+			## stopped the chain's bow from slowly precessing/rotating
+			## around its own anchor->end axis once a large amount of
+			## excess length was forced into a short span -- confirmed via
+			## DebugRopeTest point-position dumps showing a chain point
+			## swinging over 1.5m, repeatedly, well past any startup
+			## transient, specifically in short-span/high-relative-slack
+			## scenarios (a 25m span with low relative slack was already
+			## rock-stable; only short spans with the fraction-of-span cap
+			## dominating showed this). Confining each point to the plane
+			## containing the line and the net external force (see
+			## azimuthal_dir's own comment) gives the system a single,
+			## stable "which way it leans" answer instead of a whole
+			## family of equally-valid bowed shapes at different azimuthal
+			## angles with nothing to prefer one over another.
+			if azimuthal_dir != Vector3.ZERO:
+				for j in range(1, ROPE_POINT_COUNT - 1):
+					var to_point: Vector3 = _rope_points[j] - anchor
+					var along: float = clampf(to_point.dot(line_dir), 0.0, line_length)
+					var closest_on_line: Vector3 = anchor + line_dir * along
+					var perpendicular: Vector3 = _rope_points[j] - closest_on_line
+					var azimuthal_offset: float = perpendicular.dot(azimuthal_dir)
+					_rope_points[j] -= azimuthal_dir * azimuthal_offset * ROPE_AZIMUTHAL_DAMPING
+	
+			## Endpoint-adjacent fold-back guard -- keeps the point
+			## immediately next to each PINNED endpoint (index 1 next to
+			## anchor, index ROPE_POINT_COUNT-2 next to end) from ever
+			## swinging to the far side of that endpoint along the primary
+			## line direction. Found via the new SAG AMOUNT slider
+			## (2026-07-10): unlike every other interior point, points 1
+			## and ROPE_POINT_COUNT-2 sit next to a FIXED neighbor that
+			## never moves to help share the distance-constraint correction
+			## (see _apply_distance_constraint_sweep's `if i != 0`/
+			## `if i + 1 != ...` skips), so a large per-sweep correction can
+			## push one of these two points past its own pinned neighbor --
+			## confirmed via point-position dumps: point 1 landing BEHIND
+			## the anchor (negative along-line component) within 2-3
+			## frames. Originally, once that happened, the (since-removed)
+			## radial sag-clamp stopped helping too -- its `along` term
+			## clamped to [0, line_length], so a point behind the anchor got
+			## treated as if its FULL distance from the anchor were the
+			## perpendicular-from-line term, a much larger, non-restrictive
+			## allowance, so nothing pulled it back out on its own. Kept
+			## unchanged (per Step 3 of the 2026-07-10 gravity/sag-clamp
+			## investigation, see the removed consts' own comment above) as
+			## its own belt-and-braces guard rather than assumed redundant
+			## after the radial clamp's removal -- re-verified via
+			## DebugRopeTest's full matrix with the clamp gone.
+			##
+			## Measured improvement, NOT a complete fix, for a fast SAG
+			## AMOUNT slider drag (0.1->0.3 over 1s) at 6.4m span/3m slack/
+			## zero current: before this guard, every run folded
+			## permanently to 150-180 degrees within 0.3s. With the guard,
+			## repeated identical runs land on EITHER a stable ~14 degrees
+			## OR a still-folded 155-165 degrees, roughly evenly -- headless
+			## re-runs of the exact same scripted scenario produce different
+			## outcomes purely from real-time delta-time jitter between
+			## engine invocations, meaning this specific corner is
+			## genuinely CHAOTIC/bistable, not just slow to converge. This
+			## guard measurably improves the odds (0% stable -> roughly 50%
+			## stable across repeated runs) but does not guarantee it.
+			##
+			## A STATIC (non-ramped) sag fraction at zero current, and a
+			## current-direction FLIP mid-flight, both still fold
+			## CONSISTENTLY at this same short-span/high-relative-slack
+			## combination even with this guard active -- and, importantly,
+			## BOTH ALSO ALREADY folded identically at the pre-existing
+			## default (0.1) and even at 0.0, before the SAG AMOUNT slider
+			## existed at all. That's a separate, previously-undiscovered,
+			## deterministic instability in this exact corner (apparently
+			## never covered by the original azimuthal-damping validation,
+			## which tested weak/moderate/max CURRENT at this span but not
+			## zero current or a flip), not something this slider introduces
+			## or worsens in kind, and not something a slider-range clamp
+			## would help with either, since it reproduces at every fraction
+			## tried -- left as a disclosed, out-of-scope limitation
+			## needing dedicated follow-up, rather than guessed at further
+			## here. A simple directional floor/ceiling -- not a magnitude-
+			## tuned correction -- so what it DOES fix stays robust
+			## regardless of span, slack ratio, or SAG AMOUNT.
+			if line_length > 0.0001 and ROPE_POINT_COUNT > 3:
+				var anchor_neighbor_along: float = (_rope_points[1] - anchor).dot(line_dir)
+				if anchor_neighbor_along < 0.0:
+					_rope_points[1] -= line_dir * anchor_neighbor_along
+				var end_neighbor_along: float = (_rope_points[ROPE_POINT_COUNT - 2] - end).dot(line_dir)
+				if end_neighbor_along > 0.0:
+					_rope_points[ROPE_POINT_COUNT - 2] -= line_dir * end_neighbor_along
+
+			## Reference-curve blend (added 2026-07-18) -- see
+			## REFERENCE_BLEND_STRENGTH's own comment. ADDITIVE final nudge
+			## after every existing pass this iteration (distance, bend,
+			## azimuthal, endpoint guard) has already run -- none of those
+			## are touched or reordered, this only adds one more step at the
+			## end of each iteration.
 			for j in range(1, ROPE_POINT_COUNT - 1):
-				var to_point: Vector3 = _rope_points[j] - anchor
-				var along: float = clampf(to_point.dot(line_dir), 0.0, line_length)
-				var closest_on_line: Vector3 = anchor + line_dir * along
-				var perpendicular: Vector3 = _rope_points[j] - closest_on_line
-				var azimuthal_offset: float = perpendicular.dot(azimuthal_dir)
-				_rope_points[j] -= azimuthal_dir * azimuthal_offset * ROPE_AZIMUTHAL_DAMPING
+				_rope_points[j] = _rope_points[j].lerp(reference_curve[j], REFERENCE_BLEND_STRENGTH)
 
-		## Endpoint-adjacent fold-back guard -- keeps the point
-		## immediately next to each PINNED endpoint (index 1 next to
-		## anchor, index ROPE_POINT_COUNT-2 next to end) from ever
-		## swinging to the far side of that endpoint along the primary
-		## line direction. Found via the new SAG AMOUNT slider
-		## (2026-07-10): unlike every other interior point, points 1
-		## and ROPE_POINT_COUNT-2 sit next to a FIXED neighbor that
-		## never moves to help share the distance-constraint correction
-		## (see _apply_distance_constraint_sweep's `if i != 0`/
-		## `if i + 1 != ...` skips), so a large per-sweep correction can
-		## push one of these two points past its own pinned neighbor --
-		## confirmed via point-position dumps: point 1 landing BEHIND
-		## the anchor (negative along-line component) within 2-3
-		## frames. Once that happens, the radial clamp above stops
-		## helping -- its `along` term clamps to [0, line_length], so a
-		## point behind the anchor gets treated as if its FULL distance
-		## from the anchor were the perpendicular-from-line term, a
-		## much larger, non-restrictive allowance at typical target_sag
-		## values, so nothing already in this loop pulls it back out on
-		## its own.
-		##
-		## Measured improvement, NOT a complete fix, for a fast SAG
-		## AMOUNT slider drag (0.1->0.3 over 1s) at 6.4m span/3m slack/
-		## zero current: before this guard, every run folded
-		## permanently to 150-180 degrees within 0.3s. With the guard,
-		## repeated identical runs land on EITHER a stable ~14 degrees
-		## OR a still-folded 155-165 degrees, roughly evenly -- headless
-		## re-runs of the exact same scripted scenario produce different
-		## outcomes purely from real-time delta-time jitter between
-		## engine invocations, meaning this specific corner is
-		## genuinely CHAOTIC/bistable, not just slow to converge. This
-		## guard measurably improves the odds (0% stable -> roughly 50%
-		## stable across repeated runs) but does not guarantee it.
-		##
-		## A STATIC (non-ramped) sag fraction at zero current, and a
-		## current-direction FLIP mid-flight, both still fold
-		## CONSISTENTLY at this same short-span/high-relative-slack
-		## combination even with this guard active -- and, importantly,
-		## BOTH ALSO ALREADY folded identically at the pre-existing
-		## default (0.1) and even at 0.0, before the SAG AMOUNT slider
-		## existed at all. That's a separate, previously-undiscovered,
-		## deterministic instability in this exact corner (apparently
-		## never covered by the original azimuthal-damping validation,
-		## which tested weak/moderate/max CURRENT at this span but not
-		## zero current or a flip), not something this slider introduces
-		## or worsens in kind, and not something a slider-range clamp
-		## would help with either, since it reproduces at every fraction
-		## tried -- left as a disclosed, out-of-scope limitation
-		## needing dedicated follow-up, rather than guessed at further
-		## here. A simple directional floor/ceiling -- not a magnitude-
-		## tuned correction -- so what it DOES fix stays robust
-		## regardless of span, slack ratio, or SAG AMOUNT.
-		if line_length > 0.0001 and ROPE_POINT_COUNT > 3:
-			var anchor_neighbor_along: float = (_rope_points[1] - anchor).dot(line_dir)
-			if anchor_neighbor_along < 0.0:
-				_rope_points[1] -= line_dir * anchor_neighbor_along
-			var end_neighbor_along: float = (_rope_points[ROPE_POINT_COUNT - 2] - end).dot(line_dir)
-			if end_neighbor_along > 0.0:
-				_rope_points[ROPE_POINT_COUNT - 2] -= line_dir * end_neighbor_along
+	## Sustained-divergence detection (see ROPE_DIVERGENCE_ANGLE_THRESHOLD_DEG/
+	## ROPE_DIVERGENCE_FRAME_COUNT's own comments) -- computed once per
+	## frame from the settled chain THIS frame produced, across ALL
+	## interior points (not just one measured end), so the collapse gets
+	## caught wherever it actually starts rather than only at the ROV end
+	## it happened to be observed at during diagnosis. Feeds
+	## _divergence_frame_count, read by needs_reset at the START of the
+	## NEXT call -- one frame of lag between "this frame diverged" and
+	## "next frame reseeds" is inherent to that persistent-state pattern
+	## (same as _seeded_slack/_seeded_force_dir) and immaterial given the
+	## confirmed ~25-30 frame runway before an actual collapse locks in.
+	var max_bend_angle_deg: float = 0.0
+	for j in range(1, ROPE_POINT_COUNT - 1):
+		var e1_div: Vector3 = _rope_points[j] - _rope_points[j - 1]
+		var e2_div: Vector3 = _rope_points[j + 1] - _rope_points[j]
+		if e1_div.length() < 0.0001 or e2_div.length() < 0.0001:
+			continue
+		var angle_div_deg: float = rad_to_deg(e1_div.normalized().angle_to(e2_div.normalized()))
+		max_bend_angle_deg = maxf(max_bend_angle_deg, angle_div_deg)
+	if max_bend_angle_deg > ROPE_DIVERGENCE_ANGLE_THRESHOLD_DEG:
+		_divergence_frame_count += 1
+	else:
+		_divergence_frame_count = 0
 
 	return _rope_points
 
