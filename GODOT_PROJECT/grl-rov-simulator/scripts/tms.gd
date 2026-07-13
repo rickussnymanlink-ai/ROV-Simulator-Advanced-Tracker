@@ -1,19 +1,40 @@
-extends Node3D
+extends StaticBody3D
 ## Tether Management System (TMS): a fixed cage the ROV docks inside at
 ## scene start. Placeholder box/cylinder geometry only -- built from
 ## the same BoxMesh_structure_plate/BoxMesh_structure_post primitives
 ## ManifoldStructure already uses, refined once reference photos/
 ## drawings are available.
 ##
-## Two jobs only: publish this fixture's own transform into RovState
-## once (RovState doesn't normally track full 3D transforms, but the
-## tether system needs this anchor from both rov_controller.gd's
-## taut-constraint math and this script's own line draw below -- see
-## RovState.tms_anchor_transform), and redraw the visual tether line
-## to the ROV's live position every frame via _update_tether_visual().
-## All the actual tether-length/docking behavior lives in
-## rov_controller.gd's tether system instead -- it needs direct
-## RigidBody3D access this script has no reason to have.
+## Two SCRIPT jobs only: publish this fixture's own transform into
+## RovState once (RovState doesn't normally track full 3D transforms,
+## but the tether system needs this anchor from both
+## rov_controller.gd's taut-constraint math and this script's own line
+## draw below -- see RovState.tms_anchor_transform), and redraw the
+## visual tether line to the ROV's live position every frame via
+## _update_tether_visual(). All the actual tether-length/docking
+## behavior lives in rov_controller.gd's tether system instead -- it
+## needs direct RigidBody3D access this script has no reason to have.
+##
+## extends StaticBody3D (changed from Node3D 2026-07-13) purely to give
+## the cage real per-member collision -- matches every other
+## structure's own StaticBody3D-root pattern. global_transform, used
+## for RovState.tms_anchor_transform above, is unaffected by this
+## change (StaticBody3D is still a Node3D underneath). TopFrame and all
+## 4 posts collide via plain CollisionShape3D children, no script
+## involvement.
+##
+## BasePlatformCollision is the one exception, and DOES need a third
+## script job (_update_base_platform_collision(), called from
+## _process()): rov_controller.gd's _dock()/_undock() snap the ROV's
+## own position exactly onto this node's origin, which sits inside
+## BasePlatform's own volume (the plate spans local Y 0 to 0.225, dead
+## center under where the ROV rests while docked). A permanently-on
+## collider there would leave the ROV overlapping solid geometry the
+## instant it unfreezes on undock, which Godot's physics would then
+## need to violently resolve -- so BasePlatformCollision starts
+## disabled and only re-enables once the ROV has actually flown clear
+## of it (see BASE_PLATFORM_CLEAR_RADIUS_METERS below), rather than
+## being permanently pass-through.
 
 ## Absolute catenary reference curve (added 2026-07-18, see
 ## REFERENCE_BLEND_STRENGTH's own comment and _simulate_rope's
@@ -673,8 +694,23 @@ const ROPE_SAG_FRACTION_BASELINE: float = 0.1
 ## guessed at further.
 const ROPE_AZIMUTHAL_DAMPING: float = 0.8
 
+## BasePlatformCollision (see scenes/main.tscn) starts disabled and only
+## re-enables once the ROV is this far from TMS's own origin -- see
+## _update_base_platform_collision(). Derived from the plate's own
+## bounding-sphere radius from that origin (half-diagonal of
+## 2.625x0.225x2.625, ~1.87m) plus the ROV's own capsule bounding
+## radius (default CapsuleShape3D, ~1.0m tip-to-center), ~2.87m total,
+## rounded up -- deliberately lands on the same number as
+## rov_controller.gd's TETHER_DOCK_PROXIMITY_METERS (not read from
+## there directly; that's a different script's const), which is a
+## reasonable coincidence rather than a forced match: both numbers
+## independently mean roughly "clear of the cage's immediate
+## vicinity."
+const BASE_PLATFORM_CLEAR_RADIUS_METERS: float = 3.0
+
 var _rov: Node3D
 var _tether_line: MeshInstance3D
+var _base_platform_collision: CollisionShape3D
 var _tether_mesh: ImmediateMesh
 
 ## Persistent Verlet state -- current and previous-frame positions per
@@ -744,6 +780,7 @@ func _ready() -> void:
 	_tether_mesh = ImmediateMesh.new()
 	_tether_line.mesh = _tether_mesh
 	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
+	_base_platform_collision = get_node("BasePlatformCollision")
 
 	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
 	## with depth, which would otherwise dim an ordinary lit material's
@@ -772,6 +809,22 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_update_tether_visual(delta)
+	_update_base_platform_collision()
+
+
+## See BASE_PLATFORM_CLEAR_RADIUS_METERS' own comment for why
+## BasePlatformCollision can't just stay enabled: the ROV's own dock
+## point sits inside its volume, so a naive always-on collider would
+## leave the ROV overlapping solid geometry the instant it unfreezes on
+## undock. Polled every frame here rather than driven off a
+## dock/undock event, since RovState exposes docked as a plain bool
+## with no signal, and this project's own convention (see
+## rov_controller.gd's _apply_tether_system, speed_control_panel.gd's
+## reflection-based wiring) already leans on cheap per-frame polling
+## over event plumbing for exactly this kind of state.
+func _update_base_platform_collision() -> void:
+	var distance: float = _rov.global_position.distance_to(global_position)
+	_base_platform_collision.disabled = RovState.docked or distance < BASE_PLATFORM_CLEAR_RADIUS_METERS
 
 
 ## Entry point for the tether's visual line -- everything in this
