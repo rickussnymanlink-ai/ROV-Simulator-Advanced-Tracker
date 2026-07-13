@@ -5,7 +5,13 @@ extends RigidBody3D
 ## Key bindings are currently hardcoded via Input Map. Future phase: build
 ## a settings menu allowing the user to rebind these at runtime.
 
-@export var surge_force: float = 10.0
+## Default raised to FORWARD SPEED's own slider max (2026-07-13, see
+## speed_control_panel.gd's _wire_slider) -- the pilot now starts with
+## full forward authority and dials down, rather than starting at a
+## conservative middle value and dialing up. sway_force/heave_force stay
+## at 10.0 since that already equals their own sliders' max (LATERAL/
+## VERTICAL SPEED are capped at 10.0, unlike FORWARD/TURN's 30.0 range).
+@export var surge_force: float = 30.0
 @export var sway_force: float = 10.0
 @export var heave_force: float = 10.0
 @export var yaw_torque: float = 0.05
@@ -50,12 +56,17 @@ const TETHER_UNDOCK_INITIAL_METERS: float = 2.0
 ## bring the ROV home). Sized against this file's own default forces:
 ## comfortably clears negative_buoyancy_force (1.0, an 8x margin) so a
 ## fully passive ROV always gets reeled in, but stays below
-## surge/sway/heave_force (10.0 each) so a pilot actively flying away
-## under full thrust can still out-power it rather than being
-## overridden outright -- a deliberate 80%-of-thruster ratio, not tied
-## to those exports live, so changing them at runtime via
-## speed_control_panel.gd's sliders shifts this balance rather than
-## chasing it.
+## sway/heave_force (10.0 each, an 80%-of-thruster ratio) so a pilot
+## actively flying away under full lateral/vertical thrust can still
+## out-power it rather than being overridden outright. surge_force was
+## raised to 30.0 (2026-07-13, see that export's own comment) to match
+## FORWARD SPEED's default-to-max slider change -- against the new
+## surge_force this is a looser ~27%-of-thruster ratio, so a pilot
+## flying straight away under full forward thrust out-powers the winch
+## even more easily than the original 80%-ratio reasoning intended, not
+## a tighter margin. Not tied to any of these exports live, so changing
+## them at runtime via speed_control_panel.gd's sliders shifts this
+## balance rather than chasing it.
 const TETHER_WINCH_FORCE: float = 8.0
 ## How many CONSECUTIVE physics frames tether_pay_out/tether_reel_in
 ## must read pressed before either is allowed to affect
@@ -80,9 +91,14 @@ const TETHER_INPUT_DEBOUNCE_FRAMES: int = 3
 ## Current-induced weathervaning (see _apply_weathervaning_torque) --
 ## deliberately gentle relative to yaw_torque's own 0.02-0.25 range
 ## (see speed_control_panel.gd): at max CURRENT STRENGTH (5.0) this
-## caps out at 0.075, comparable to yaw_torque's own default (0.05),
-## so passive drag never seriously overpowers the pilot's own thruster
-## authority at any normal turn-speed setting.
+## caps out at 0.075. Comparable to this file's own yaw_torque export
+## default (0.05, left unchanged -- only relevant if TurnSlider's own
+## wiring is ever bypassed), but TURN SPEED's slider now defaults to
+## its own max (2026-07-13, see main.tscn's TurnSlider), which drives
+## actual startup yaw_torque to 0.25 via _wire_turn_slider -- so at a
+## fresh game start, weathervaning is a smaller fraction (30%) of the
+## pilot's own turn authority than this comment's original comparison
+## implies, not overpowering it any more than before.
 const WEATHERVANE_GAIN: float = 0.01
 const WEATHERVANE_MAX_TORQUE_PER_STRENGTH: float = 0.015
 

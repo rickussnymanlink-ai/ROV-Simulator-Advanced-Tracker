@@ -1,4 +1,4 @@
-[gd_scene load_steps=41 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=42 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -105,6 +105,18 @@ size = Vector3(0.6, 0.08, 0.1)
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_rov"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_monitor_bezel"]
+bg_color = Color(0.04, 0.045, 0.05, 1)
+border_width_left = 4
+border_width_top = 4
+border_width_right = 4
+border_width_bottom = 4
+border_color = Color(0.16, 0.17, 0.19, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
 
 [node name="Main" type="Node3D"]
 script = ExtResource("4_camtoggle")
@@ -2038,14 +2050,14 @@ rear_label_path = NodePath("../../HUD/Control/RearCameraLabel")
 tms_label_path = NodePath("../../HUD/Control/TmsCameraLabel")
 
 [node name="RearViewport" type="SubViewport" parent="ROV/DiagnosticCameraInsets"]
-size = Vector2i(150, 110)
+size = Vector2i(300, 220)
 
 [node name="RearCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/RearViewport"]
 cull_mask = 3
 current = true
 
 [node name="TmsViewport" type="SubViewport" parent="ROV/DiagnosticCameraInsets"]
-size = Vector2i(150, 110)
+size = Vector2i(300, 220)
 
 [node name="TmsCamera" type="Camera3D" parent="ROV/DiagnosticCameraInsets/TmsViewport"]
 cull_mask = 3
@@ -2054,16 +2066,6 @@ current = true
 [node name="LightsController" type="Node" parent="ROV"]
 script = ExtResource("13_rovlights")
 light_paths = Array[NodePath]([NodePath("../Light1"), NodePath("../Light2"), NodePath("../Light3"), NodePath("../Light4"), NodePath("../Light5"), NodePath("../Light6")])
-
-[node name="RearLightTarget" type="MeshInstance3D" parent="ROV"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 0.1, 1.8)
-layers = 2
-mesh = SubResource("BoxMesh_unit")
-
-[node name="TmsLightTarget" type="MeshInstance3D" parent="ROV"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 0.15, 0, 1.2, 2)
-layers = 2
-mesh = SubResource("BoxMesh_unit")
 
 [node name="MainViewCameraPivot" type="Node3D" parent="ROV"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
@@ -2624,7 +2626,7 @@ offset_top = 34.0
 offset_right = 260.0
 offset_bottom = 50.0
 theme_override_font_sizes/font_size = 14
-text = "FORWARD SPEED: 10.0"
+text = "FORWARD SPEED: 30.0"
 
 [node name="ForwardSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2636,7 +2638,7 @@ focus_mode = 0
 min_value = 0.5
 max_value = 30.0
 step = 0.1
-value = 10.0
+value = 30.0
 
 [node name="LateralLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2687,7 +2689,7 @@ offset_top = 148.0
 offset_right = 260.0
 offset_bottom = 164.0
 theme_override_font_sizes/font_size = 14
-text = "TURN SPEED: 4.3"
+text = "TURN SPEED: 30.0"
 
 [node name="TurnSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2699,7 +2701,7 @@ focus_mode = 0
 min_value = 0.5
 max_value = 30.0
 step = 0.1
-value = 4.3
+value = 30.0
 
 [node name="CurrentStrengthLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -2758,54 +2760,78 @@ max_value = 0.3
 step = 0.01
 value = 0.1
 
-[node name="RearCameraLabel" type="Label" parent="HUD/Control"]
-layout_mode = 1
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -162.0
-offset_top = 220.0
-offset_right = -12.0
-offset_bottom = 238.0
-grow_horizontal = 0
-theme_override_font_sizes/font_size = 14
-text = "REAR CAM (LIGHT 6)"
-
-[node name="RearCameraTextureRect" type="TextureRect" parent="HUD/Control"]
-layout_mode = 1
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -162.0
-offset_top = 240.0
-offset_right = -12.0
-offset_bottom = 350.0
-grow_horizontal = 0
-expand_mode = 1
-stretch_mode = 6
-
 [node name="TmsCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -162.0
-offset_top = 360.0
+offset_left = -312.0
+offset_top = 12.0
 offset_right = -12.0
-offset_bottom = 378.0
+offset_bottom = 30.0
 grow_horizontal = 0
-theme_override_font_sizes/font_size = 12
-text = "TMS/DOCK (LIGHT 5)"
+theme_override_font_sizes/font_size = 14
+text = "Bullet cam"
+
+[node name="TmsCameraBezel" type="Panel" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -318.0
+offset_top = 26.0
+offset_right = -6.0
+offset_bottom = 258.0
+grow_horizontal = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_monitor_bezel")
 
 [node name="TmsCameraTextureRect" type="TextureRect" parent="HUD/Control"]
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -162.0
-offset_top = 380.0
+offset_left = -312.0
+offset_top = 32.0
 offset_right = -12.0
-offset_bottom = 490.0
+offset_bottom = 252.0
+grow_horizontal = 0
+expand_mode = 1
+stretch_mode = 6
+
+[node name="RearCameraLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -312.0
+offset_top = 262.0
+offset_right = -12.0
+offset_bottom = 280.0
+grow_horizontal = 0
+theme_override_font_sizes/font_size = 12
+text = "Rear cam"
+
+[node name="RearCameraBezel" type="Panel" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -318.0
+offset_top = 276.0
+offset_right = -6.0
+offset_bottom = 508.0
+grow_horizontal = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_monitor_bezel")
+
+[node name="RearCameraTextureRect" type="TextureRect" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -312.0
+offset_top = 282.0
+offset_right = -12.0
+offset_bottom = 502.0
 grow_horizontal = 0
 expand_mode = 1
 stretch_mode = 6
