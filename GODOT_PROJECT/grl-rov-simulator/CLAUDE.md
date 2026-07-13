@@ -70,3 +70,44 @@ Files prefixed `_` (`_debug_screenshot.gd`, `_debug_gamepad_display.gd`) are dev
 ### Clipboard auto-copy
 
 At the end of every response where you report findings, diagnoses, root-cause explanations, diffs, or summaries, always copy that full text to the Windows clipboard using PowerShell's `Set-Clipboard` (or `clip.exe`), so it can be pasted directly into another chat window without manual copying. Do this automatically, every time, without being asked. If a response is very long, copy the full text — do not truncate what gets copied to the clipboard.
+
+### Reporting protocol (standing instruction — follow after EVERY task, no exceptions)
+
+After finishing any task assigned in this repo, before saying you're done:
+
+1. Run and capture:
+   - `git status --short`
+   - `git log --oneline -5`
+   - `git show --stat HEAD` (and `HEAD~1`, `HEAD~2`, ... for each commit made this task)
+   - `git diff --name-status HEAD~N..HEAD` (N = number of commits made this task)
+
+2. Build a plain-text report in this exact format:
+
+```
+=== CLAUDE CODE TASK REPORT ===
+Date: <run 'Get-Date'>
+Task assigned: <one-line echo of what was asked>
+
+--- Actions taken ---
+<bullet list, plain sentences, what you actually did>
+
+--- Files changed/committed ---
+<full file list with status (M/A/D), from git diff --name-status>
+
+--- Commits made this task ---
+<hash + full message, one block per commit>
+
+--- Git status after ---
+<output of git status --short — flag if NOT clean>
+
+--- Tests / checks run ---
+<any regression/diagnostic output, pass/fail>
+
+--- Issues, deviations, or open questions ---
+<anything that didn't go as instructed, anything you need a decision on>
+=== END REPORT ===
+```
+
+3. Copy the ENTIRE report to clipboard — nothing else in the clipboard, no extra commentary before/after: `$report | Set-Clipboard`
+
+4. Tell Snyman in the terminal: "Report copied to clipboard — paste into the Claude chat."
