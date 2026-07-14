@@ -67,9 +67,57 @@ var _sag_fraction_override: float = -1.0
 ## changes alone (via the resulting rapid target_sag/max_smooth_slack
 ## swings and their ROPE_RESEED_SLACK_DELTA_METERS-triggered reseeds)
 ## can destabilize the chain, independent of any current change.
-## -1.0 means "no ramp, single step value only."
+## -1.0 means "no ramp, single step value only." (See also
+## --rope-test-obstacle below for the tether-structure-collision
+## branch's own dedicated scenario.)
 var _sag_ramp_to: float = -1.0
 var _sag_ramp_seconds: float = 1.0
+
+## --rope-test-obstacle: turnkey scenario for the isolated
+## tether-structure-collision branch -- aims the tether in a dead-
+## straight line (via a small, nearly-taut _offset/_slack override,
+## applied AFTER normal arg parsing so this owns both outright rather
+## than depending on flag order) directly through TMS's own
+## PostFrontLeft, at 2.5x that post's own local offset from TMS's
+## origin (so the post sits exactly on the anchor-to-end line, at
+## t=1/2.5=0.4 of the way along it) -- and reports, every log tick,
+## whether any rope point currently sits inside that post's own
+## collision box (OBSTACLE_POST_LOCAL_CENTER/HALF_EXTENTS below, taken
+## directly from PostFrontLeftCollision's own shape/offset in
+## scenes/main.tscn). With tether_structure_collision_enabled off,
+## this is expected to clip straight through (a negative control); on,
+## it should deflect around and never report a penetrating point.
+var _obstacle_mode: bool = false
+const OBSTACLE_POST_LOCAL_CENTER: Vector3 = Vector3(-1.05, 1.725, -1.05)
+const OBSTACLE_POST_LOCAL_HALF_EXTENTS: Vector3 = Vector3(0.1125, 1.5, 0.1125)
+var _obstacle_ever_penetrated: bool = false
+var _obstacle_min_clearance_seen: float = INF
+## --rope-test-obstacle-offset=X,Y,Z: overrides --rope-test-obstacle's
+## own hardcoded (post-center * 2.5) target -- lets a test approach the
+## SAME post (obstacle-stats tracking is always against
+## OBSTACLE_POST_LOCAL_CENTER regardless of this override) from a
+## different angle/side, for the multiple-wrap-angle scenario. -1e30
+## sentinel (not a real ROV offset at this project's scale) means "use
+## the default."
+var _obstacle_offset_override: Vector3 = Vector3(-1e30, -1e30, -1e30)
+
+## Scripted position sweep (tether-structure-collision branch): once
+## started, the ROV's offset linearly interpolates from _offset (the
+## normal start position) to _sweep_to over _sweep_seconds, instead of
+## sitting fixed at _offset for the whole run -- lets a single headless
+## pass exercise "approach an obstacle," "slide along a post," and
+## "clean unwrap" scenarios (all just a straight-line position change
+## over time) without needing a general waypoint-list system. If
+## _sweep_oscillate is set, the sweep PING-PONGS between _offset and
+## _sweep_to every _sweep_seconds for the rest of the run instead of
+## holding at _sweep_to once reached -- the flicker/boundary-stress
+## scenario this branch's own regression plan calls for (repeatedly
+## crossing the obstacle-detection boundary rather than settling on
+## one side of it).
+var _sweep_to: Vector3 = Vector3.ZERO
+var _sweep_seconds: float = 0.0
+var _sweep_oscillate: bool = false
+var _sweep_active: bool = false
 
 var _rov: RigidBody3D
 var _tms: Node
@@ -108,6 +156,38 @@ func _ready() -> void:
 			_sag_ramp_to = float(arg.substr(len("--rope-test-sag-ramp-to=")))
 		elif arg.begins_with("--rope-test-sag-ramp-seconds="):
 			_sag_ramp_seconds = float(arg.substr(len("--rope-test-sag-ramp-seconds=")))
+		elif arg == "--rope-test-obstacle":
+			_obstacle_mode = true
+		elif arg.begins_with("--rope-test-obstacle-offset="):
+			var parts: PackedStringArray = arg.substr(len("--rope-test-obstacle-offset=")).split(",")
+			_obstacle_offset_override = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
+		elif arg.begins_with("--rope-test-sweep-to="):
+			var parts: PackedStringArray = arg.substr(len("--rope-test-sweep-to=")).split(",")
+			_sweep_to = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
+			_sweep_active = true
+		elif arg.begins_with("--rope-test-sweep-seconds="):
+			_sweep_seconds = float(arg.substr(len("--rope-test-sweep-seconds=")))
+		elif arg == "--rope-test-sweep-oscillate":
+			_sweep_oscillate = true
+	## Applied after the whole parse loop above, not inline in it, so
+	## this owns _offset/_slack outright regardless of flag order on
+	## the command line -- see _obstacle_mode's own comment.
+	if _obstacle_mode:
+		_offset = OBSTACLE_POST_LOCAL_CENTER * 2.5
+		if _obstacle_offset_override.x > -1e29:
+			_offset = _obstacle_offset_override
+		## Deliberately tiny, not 1.0 -- verified empirically that 1.0m
+		## of slack over this ~5.7m span let natural sag (~0.9m) droop
+		## the chain clear of the post on its own, with or without the
+		## collision pass, making it a no-op test either way. 0.02m
+		## leaves almost no room to sag away from the dead-straight
+		## anchor-to-end line the post sits exactly on, so the
+		## UNCORRECTED path genuinely threads through solid geometry --
+		## confirmed this actually penetrates with
+		## tether_structure_collision_enabled=false before trusting a
+		## PASS with it enabled.
+		_slack = 0.02
+
 	set_process(_active)
 
 
@@ -136,10 +216,32 @@ func _process(delta: float) -> void:
 		## step change to an already-fixed target.
 		RovState.tether_length_meters = _offset.length() if _continuous_payout else _offset.length() + _slack
 		_next_flip = _current_flip_interval
-		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout])
+		if _sweep_active and _sweep_seconds <= 0.0:
+			_sweep_seconds = 3.0  ## sane default if the flag was passed with no explicit duration
+		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active])
 		return  ## let tms.gd's own _process build the first frame of rope points before sampling
 
 	_elapsed += delta
+
+	## Scripted position sweep (see _sweep_active's own comment) --
+	## re-derives tether_length_meters from the LIVE swept distance
+	## plus the original _slack each frame, rather than leaving it
+	## fixed at the start value, so slack stays roughly constant as the
+	## ROV moves instead of silently going taut (or absurdly slack) as
+	## distance changes -- matters most for the sliding-along-a-post
+	## scenario, which wants to stay taut against the post throughout.
+	if _sweep_active:
+		var sweep_t_raw: float = _elapsed / _sweep_seconds
+		var sweep_t: float
+		if _sweep_oscillate:
+			var cycle_t: float = fposmod(sweep_t_raw, 2.0)
+			sweep_t = cycle_t if cycle_t <= 1.0 else 2.0 - cycle_t
+		else:
+			sweep_t = clampf(sweep_t_raw, 0.0, 1.0)
+		var current_offset: Vector3 = _offset.lerp(_sweep_to, sweep_t)
+		_rov.global_position = _tms.global_position + current_offset
+		if not _continuous_payout:
+			RovState.tether_length_meters = current_offset.length() + _slack
 
 	if _sag_ramp_to >= 0.0:
 		var ramp_start: float = _sag_fraction_override if _sag_fraction_override >= 0.0 else 0.1
@@ -162,6 +264,10 @@ func _process(delta: float) -> void:
 	if _elapsed >= _duration:
 		_log_rope_stats()
 		print("[ROPE_TEST] RESULT=DONE t=%.2fs max_jitter_seen=%.4f time_to_visible_sag=%.2f" % [_elapsed, _max_jitter_seen, _time_to_visible_sag])
+		if _obstacle_mode:
+			print("[ROPE_TEST] OBSTACLE_RESULT=%s min_clearance_seen=%.4f ever_penetrated=%s" % [
+				"FAIL" if _obstacle_ever_penetrated else "PASS", _obstacle_min_clearance_seen, _obstacle_ever_penetrated,
+			])
 		get_tree().quit()
 
 
@@ -239,7 +345,51 @@ func _log_rope_stats() -> void:
 
 	print("[ROPE_TEST] t=%.1fs chain_length=%.2f (target=%.2f) max_vertical_sag=%.3f max_current_aligned_dev=%.3f max_point_jitter=%.4f max_kink_angle_deg=%.1f kinks_over_20deg=%d" % [_elapsed, chain_length, RovState.tether_length_meters, max_vertical_sag, max_current_aligned_deviation, max_point_jitter, max_kink_angle_deg, kink_count_over_20deg])
 
+	if _obstacle_mode:
+		_log_obstacle_stats(points)
+
 	if _dump_points:
 		for i in range(points.size()):
 			var seg_len: float = points[i].distance_to(points[i - 1]) if i > 0 else 0.0
 			print("  p[%d] = %s  seg_len=%.3f" % [i, points[i], seg_len])
+
+
+## --rope-test-obstacle only. min_clearance is the signed distance from
+## the nearest FREE rope point (anchor and end excluded -- they're
+## pinned to fixed positions chosen well clear of the post, same
+## range(1, size-1) convention _apply_structure_collision itself uses;
+## an earlier version of this function included them and got a
+## constant, meaningless reading permanently dominated by the far-away
+## pinned end point) to OBSTACLE_POST_LOCAL_CENTER's own box: negative
+## = actually inside the box (that many meters of penetration depth on
+## the shallowest axis), positive = true Euclidean distance to the
+## box's nearest surface if outside.
+func _log_obstacle_stats(points: PackedVector3Array) -> void:
+	var min_clearance: float = INF
+	var any_penetrating: bool = false
+	for i in range(1, points.size() - 1):
+		var point: Vector3 = points[i]
+		var offset_from_center: Vector3 = point - OBSTACLE_POST_LOCAL_CENTER
+		var abs_offset: Vector3 = Vector3(absf(offset_from_center.x), absf(offset_from_center.y), absf(offset_from_center.z))
+		var per_axis_clearance: Vector3 = OBSTACLE_POST_LOCAL_HALF_EXTENTS - abs_offset
+		var point_penetrating: bool = per_axis_clearance.x > 0.0 and per_axis_clearance.y > 0.0 and per_axis_clearance.z > 0.0
+		var point_clearance: float
+		if point_penetrating:
+			point_clearance = -minf(per_axis_clearance.x, minf(per_axis_clearance.y, per_axis_clearance.z))
+			any_penetrating = true
+		else:
+			## Standard point-to-AABB distance: per-axis excess beyond
+			## the half-extent (0 if that axis alone doesn't clear it),
+			## then the Euclidean length of that excess vector.
+			var excess: Vector3 = Vector3(
+				maxf(abs_offset.x - OBSTACLE_POST_LOCAL_HALF_EXTENTS.x, 0.0),
+				maxf(abs_offset.y - OBSTACLE_POST_LOCAL_HALF_EXTENTS.y, 0.0),
+				maxf(abs_offset.z - OBSTACLE_POST_LOCAL_HALF_EXTENTS.z, 0.0),
+			)
+			point_clearance = excess.length()
+		min_clearance = minf(min_clearance, point_clearance)
+
+	_obstacle_min_clearance_seen = minf(_obstacle_min_clearance_seen, min_clearance)
+	if any_penetrating:
+		_obstacle_ever_penetrated = true
+	print("[ROPE_TEST] t=%.1fs OBSTACLE min_clearance=%.4f (negative=penetrating) any_penetrating_this_frame=%s" % [_elapsed, min_clearance, any_penetrating])
