@@ -46,6 +46,24 @@ const CatenarySolver = preload("res://scripts/catenary_solver.gd")
 
 @export var rov_path: NodePath
 @export var tether_line_path: NodePath
+## Excluded from the tether-structure collision query below (see
+## _apply_structure_collision) -- the tether sagging into the seabed
+## is a separate, unaddressed terrain-collision question, out of scope
+## for this pass, which is deliberately scoped to structure geometry
+## only.
+@export var seabed_path: NodePath
+
+## ISOLATED-BRANCH FEATURE (tether-structure-collision, not yet merged
+## to main): gates _apply_structure_collision() entirely. Flip to
+## false to fully restore pre-collision rope behavior with zero other
+## code changes -- the whole point of this export, for fast A/B
+## comparison during testing rather than needing a git revert. See
+## _apply_structure_collision's own comment for what the pass does and
+## the specific instability risk (adversarial interaction with the
+## geometry-blind catenary reference blend) it was scoped to guard
+## against; this toggle is the mitigation for that risk during
+## evaluation, not a permanent feature flag.
+@export var tether_structure_collision_enabled: bool = true
 
 ## Tube rendering is temporarily disabled (see _update_tether_visual --
 ## reverted to a plain PRIMITIVE_LINE_STRIP through _rope_points while
@@ -713,6 +731,52 @@ var _tether_line: MeshInstance3D
 var _base_platform_collision: CollisionShape3D
 var _tether_mesh: ImmediateMesh
 
+## Tether-vs-structure collision (see tether_structure_collision_enabled
+## and _apply_structure_collision). Query object/shape built once in
+## _ready() and reused every frame -- only its per-point transform
+## changes -- rather than allocating a new PhysicsShapeQueryParameters3D/
+## SphereShape3D per point per frame.
+var _rov_rid: RID
+var _seabed_rid: RID
+var _structure_collision_query: PhysicsShapeQueryParameters3D
+var _structure_collision_shape: SphereShape3D
+
+## Geometry-aware catenary routing (see _find_via_point). Auto-
+## discovered wrap-testable members -- every CollisionShape3D in the
+## "structure_wrap_posts" scene group (the 12 TMS/Manifold/Jacket
+## posts, see scenes/main.tscn's own groups=[...] tags), read directly
+## from each node's own global_transform + BoxShape3D.size at _ready()
+## rather than hand-copied into hardcoded per-structure constants.
+## Generalizes cleanly to ANY member orientation (rotated/diagonal/
+## horizontal, not just the axis-aligned-in-structure-local-space posts
+## that exist today) because global_transform already captures
+## whatever position/rotation/scale that node actually has -- no
+## per-structure special-casing needed, and no risk of these numbers
+## silently drifting out of sync with the scene the way hand-copied
+## constants could (see this branch's own task-1 investigation, which
+## checked exactly that risk for the current posts and found it hadn't
+## happened yet, but flagged it as a real risk for future authoring
+## changes). Each entry: {"transform": Transform3D, "transform_inverse":
+## Transform3D, "half_extents": Vector3} -- inverse cached once here
+## rather than recomputed every frame, same reasoning as every other
+## cached-transform var in this file.
+var _wrap_members: Array[Dictionary] = []
+
+## Previous frame's `end`, in WORLD space (converted once at the top
+## of _find_via_point, not TMS-local like the caller's own anchor/end
+## params -- world space is what every member's own transform_inverse
+## expects) -- used only to build the swept-AABB expansion in
+## _find_via_point, guarding against tunneling through a thin (0.225m)
+## post in one large frame-step at high ROV speed (the same
+## "speculative contacts" idea used to stop tunneling in rope/collision
+## literature generally, implemented here as AABB growth rather than a
+## second shape query). Updated at the end of _find_via_point itself
+## (both its found and not-found return paths), not by the caller --
+## seeded on first use rather than defaulting to Vector3.ZERO so frame
+## 1 doesn't compute a spurious huge "delta" against an arbitrary seed.
+var _prev_end_world_for_sweep: Vector3
+var _has_prev_end_for_sweep: bool = false
+
 ## Persistent Verlet state -- current and previous-frame positions per
 ## chain point, in TMS-local space. Unlike the flat, stateless formula
 ## this replaced, a real integration inherently needs to remember
@@ -781,6 +845,29 @@ func _ready() -> void:
 	_tether_line.mesh = _tether_mesh
 	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 	_base_platform_collision = get_node("BasePlatformCollision")
+	_rov_rid = (_rov as CollisionObject3D).get_rid()
+	_seabed_rid = (get_node(seabed_path) as CollisionObject3D).get_rid()
+	_structure_collision_query = PhysicsShapeQueryParameters3D.new()
+	_structure_collision_shape = SphereShape3D.new()
+	_structure_collision_shape.radius = tether_tube_radius
+	_structure_collision_query.shape = _structure_collision_shape
+	_structure_collision_query.exclude = [_rov_rid, _seabed_rid]
+	_structure_collision_query.collide_with_bodies = true
+	_structure_collision_query.collide_with_areas = false
+
+	## Auto-discovery (see _wrap_members' own comment) -- built once
+	## here, not read live each frame, same "static, never moves after
+	## scene load" assumption every other cached transform in this file
+	## already makes. get_tree().get_nodes_in_group() only works once
+	## this node is inside the tree, which _ready() already guarantees.
+	for node in get_tree().get_nodes_in_group("structure_wrap_posts"):
+		if node is CollisionShape3D and (node as CollisionShape3D).shape is BoxShape3D:
+			var member_transform: Transform3D = (node as CollisionShape3D).global_transform
+			_wrap_members.append({
+				"transform": member_transform,
+				"transform_inverse": member_transform.affine_inverse(),
+				"half_extents": ((node as CollisionShape3D).shape as BoxShape3D).size * 0.5,
+			})
 
 	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
 	## with depth, which would otherwise dim an ordinary lit material's
@@ -1308,7 +1395,19 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## the chain is actually being pulled by, rather than a different,
 	## unscaled physical assumption.
 	var reference_force: Vector3 = CatenarySolver.compute_effective_force(ROPE_GRAVITY_ACCEL * gravity_multiplier, current_strength, current_direction_degrees)
-	var reference_curve: PackedVector3Array = CatenarySolver.solve(anchor, end, visual_length, reference_force, ROPE_POINT_COUNT)
+
+	## Geometry-aware routing (tether-structure-collision branch, see
+	## _find_via_point's own header comment) -- checked BEFORE the
+	## single-segment solve below so a genuine obstacle gets a curve
+	## that actually routes around it instead of straight through it.
+	## _find_via_point updates _prev_end_world_for_sweep itself (both
+	## its found and not-found paths), not the caller here.
+	var obstacle: Dictionary = _find_via_point(anchor, end)
+	var reference_curve: PackedVector3Array
+	if obstacle["found"]:
+		reference_curve = _solve_piecewise_catenary(anchor, obstacle["via_point"], end, visual_length, reference_force)
+	else:
+		reference_curve = CatenarySolver.solve(anchor, end, visual_length, reference_force, ROPE_POINT_COUNT)
 
 	## Substepping (Macklin et al., "Small Steps in Physics Simulation"):
 	## splits the frame's own delta into ROPE_SUBSTEP_COUNT smaller
@@ -1582,7 +1681,327 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	else:
 		_divergence_frame_count = 0
 
+	_apply_structure_collision()
+
 	return _rope_points
+
+
+## ISOLATED-BRANCH FEATURE (tether-structure-collision, not yet merged
+## to main) -- see tether_structure_collision_enabled's own comment for
+## the toggle and the risk this is scoped to guard against.
+##
+## Additive, ONCE-PER-FRAME final pass, called after the whole
+## substep/iteration nest above (NOT once per substep/iteration like
+## the reference-curve blend's own lerp) -- this only needs to react to
+## the chain's final settled shape for the frame, matching the
+## reference curve's own once-per-frame cost reasoning (see that
+## local's comment above). Pushes every free point (endpoints 0 and
+## ROPE_POINT_COUNT-1 stay pinned to anchor/end, untouched, same as
+## every other pass in this file) out of whatever structure geometry
+## it's ended up inside, via a single depenetration query per point --
+## same positional-correction family as the distance/bend/azimuthal
+## passes, not a force or velocity change.
+##
+## Query excludes the ROV itself and the seabed (see seabed_path's own
+## comment) -- scoped deliberately to STRUCTURE geometry only, per the
+## proposal this implements. Reuses one PhysicsShapeQueryParameters3D/
+## SphereShape3D built in _ready() rather than allocating fresh ones
+## per point per frame; only the query's own transform changes here.
+##
+## Depenetration math: PhysicsDirectSpaceState3D.get_rest_info returns
+## the deepest contact as a world-space point on the OTHER collider's
+## surface plus a separating normal (points away from that surface,
+## toward where the query shape should move) -- placing the query
+## sphere's center at contact_point + normal * radius guarantees its
+## surface exactly touches that contact point with zero remaining
+## overlap, regardless of how deep the original penetration was
+## (robust to a single bad frame teleporting a point deep inside
+## geometry, not just a small per-frame nudge).
+## STRUCTURE_COLLISION_SUB_ITERATIONS -- tuning attempt #1 tried 3
+## here (running the whole per-point pass 3x in immediate succession
+## before returning). RESULT (see this branch's commit history):
+## min_clearance improved only marginally (-0.0564m vs -0.0672m at 1x,
+## still net penetrating) while max_kink_angle_deg jumped from ~16deg
+## to 41deg with 4 points over the 20deg threshold -- a real new shape
+## distortion that wasn't present at 1x, for a small gain. Reverted to
+## 1 (this constant now a no-op multiplier, kept rather than removed
+## so the next person doesn't have to re-derive why 3 looked tempting
+## and re-discover the same regression). Confirms the earlier
+## reasoning: repeating this function's OWN loop doesn't touch the
+## actual fight, which happens in the reference blend's 16 per-frame
+## pulls between one call of this function and the next -- it just
+## adds extra per-point query cost for a fraction of a percent of
+## improvement, at the cost of a real kink-angle regression.
+const STRUCTURE_COLLISION_SUB_ITERATIONS: int = 1
+
+## Tuning attempt #2 (tested after #1 was reverted, not stacked on top
+## of it, to keep the comparison clean against the original 1x
+## baseline rather than against #1's already-regressed shape): push
+## the corrected point PAST the surface by this extra margin, not
+## exactly onto it, so it starts each frame's 16 blend-pulls further
+## from the boundary and needs a larger pull to re-penetrate before
+## this pass catches it again next frame. RESULT: tested at 0.1 --
+## min_clearance came back bit-for-bit identical to attempt #1's
+## result (-0.0564m either way), while max_kink_angle_deg got WORSE
+## (69.5deg/5 points over threshold vs 41deg/4) -- decisive evidence
+## the reference blend's fixed-strength pull toward its fixed,
+## geometry-blind target dominates the outcome regardless of how far
+## out this pass starts each frame, so extra margin only pays a bigger
+## single-frame jump for zero additional penetration resistance.
+## Reverted to 0.0 (exact-surface, matching the original design) --
+## this constant is a no-op at that value, kept for the same reason as
+## STRUCTURE_COLLISION_SUB_ITERATIONS above.
+const STRUCTURE_COLLISION_MARGIN_METERS: float = 0.0
+
+func _apply_structure_collision() -> void:
+	if not tether_structure_collision_enabled:
+		return
+
+	var space_state: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+
+	for _sub_iteration in range(STRUCTURE_COLLISION_SUB_ITERATIONS):
+		for j in range(1, ROPE_POINT_COUNT - 1):
+			var world_point: Vector3 = global_transform * _rope_points[j]
+			_structure_collision_query.transform = Transform3D(Basis.IDENTITY, world_point)
+			var rest: Dictionary = space_state.get_rest_info(_structure_collision_query)
+			if rest.is_empty():
+				continue
+			var normal: Vector3 = rest["normal"]
+			if normal.length() < 0.0001:
+				continue
+			var contact_point: Vector3 = rest["point"]
+			var corrected_world_point: Vector3 = contact_point + normal * (tether_tube_radius + STRUCTURE_COLLISION_MARGIN_METERS)
+			_rope_points[j] = global_transform.affine_inverse() * corrected_world_point
+
+
+## === Geometry-aware catenary routing (tether-structure-collision
+## branch, generalized to full segment-vs-OBB per this branch's own
+## design-proposal report, follow-up task) ===
+##
+## Only the 12 auto-discovered members in _wrap_members are wrap-
+## tested (see that var's own comment) -- the other 12 (compact)
+## structures Phase 1 gave colliders to are dense, roughly-convex
+## single-volume assemblies with no thin member a cable would catch
+## on (a line through them is either fully clear or fully blocked,
+## never "wraps"); they stay on _apply_structure_collision's general
+## push-out pass alone, unchanged by anything below. Flat base/top
+## plates on the three covered structures are excluded the same way.
+##
+## Returns {"found": true, "via_point": Vector3} (via_point in the SAME
+## TMS-local/world-aligned space _simulate_rope's own anchor/end params
+## use) if the anchor->end line, swept against last frame's end (see
+## _prev_end_world_for_sweep), crosses one of the 12 known members, else
+## {"found": false}. Checked once per frame, same cost tier as the
+## reference-curve solve itself -- pure arithmetic against a fixed,
+## small, known list, no PhysicsServer round-trip (deliberately
+## different from _apply_structure_collision's own per-point physics
+## queries above, which reuses the general collision shapes because it
+## needs to catch arbitrary geometry; this only ever needs to know
+## about these 12 specific, known-shaped boxes).
+##
+## Generalized to ANY member orientation: each _wrap_members entry
+## carries its OWN full world transform (position + rotation + scale),
+## not just a structure-local center -- the anchor/end segment gets
+## converted into THAT MEMBER's own local frame (via its cached
+## transform_inverse) before the axis-aligned box tests below run, so
+## a rotated/diagonal/horizontal member works identically to today's
+## vertical posts with zero special-casing. Godot's own
+## Transform3D.affine_inverse() correctly undoes position, rotation,
+## AND non-uniform scale together, so this generalization was mostly a
+## data-representation change (Transform3D instead of Vector3 center),
+## not new math beyond what's in _closest_point_on_box_boundary_3d.
+func _find_via_point(anchor: Vector3, end: Vector3) -> Dictionary:
+	var anchor_world: Vector3 = global_transform * anchor
+	var end_world: Vector3 = global_transform * end
+	var delta_world: Vector3 = (end_world - _prev_end_world_for_sweep) if _has_prev_end_for_sweep else Vector3.ZERO
+
+	for member in _wrap_members:
+		var member_transform: Transform3D = member["transform"]
+		var member_transform_inverse: Transform3D = member["transform_inverse"]
+		var half_extents: Vector3 = member["half_extents"]
+
+		var seg_a: Vector3 = member_transform_inverse * anchor_world
+		var seg_b: Vector3 = member_transform_inverse * end_world
+		## Sweep delta converted into this member's OWN local frame via
+		## its basis inverse (direction/magnitude only, no translation
+		## -- a plain Basis.inverse(), not the full affine_inverse used
+		## for the two position points above) -- correct for ANY
+		## member rotation/scale, not just the identity-rotation case
+		## the previous (structure-local, not member-local) version
+		## had to assume and document as a limitation.
+		var delta_local: Vector3 = member_transform.basis.inverse() * delta_world
+		var sweep_expand: Vector3 = Vector3(absf(delta_local.x), absf(delta_local.y), absf(delta_local.z))
+		var expanded_half_extents: Vector3 = half_extents + sweep_expand
+
+		var hit: Dictionary = _segment_intersects_box(seg_a, seg_b, -expanded_half_extents, expanded_half_extents)
+		if not hit["hit"]:
+			continue
+
+		var via_local: Vector3 = _compute_wrap_point_3d(seg_a, seg_b, half_extents, hit["t_min"], hit["t_max"], tether_tube_radius)
+		var via_world: Vector3 = member_transform * via_local
+		_prev_end_world_for_sweep = end_world
+		_has_prev_end_for_sweep = true
+		return {"found": true, "via_point": global_transform.affine_inverse() * via_world}
+
+	_prev_end_world_for_sweep = end_world
+	_has_prev_end_for_sweep = true
+	return {"found": false}
+
+
+## Standard slab-method segment-vs-AABB test (seg_a/seg_b in the box's
+## OWN local space, where a BoxShape3D is always centered at its local
+## origin by definition -- box_min/box_max are simply -half_extents/
+## +half_extents in that same space) -- pure arithmetic against a
+## known, static box, not general mesh raycasting, per this branch's
+## own design-proposal report. Returns t_min/t_max (the parametric
+## overlap interval along the segment, [0,1] scale) alongside the hit
+## bool -- reused by _compute_wrap_point_3d to search only the
+## CONFIRMED-overlapping portion of the segment rather than its whole
+## [0,1] length, which matters once members can be long/thin/diagonal
+## rather than just a squat vertical post.
+static func _segment_intersects_box(seg_a: Vector3, seg_b: Vector3, box_min: Vector3, box_max: Vector3) -> Dictionary:
+	var dir: Vector3 = seg_b - seg_a
+	var t_min: float = 0.0
+	var t_max: float = 1.0
+	for axis in range(3):
+		var a: float = seg_a[axis]
+		var d: float = dir[axis]
+		var lo: float = box_min[axis]
+		var hi: float = box_max[axis]
+		if absf(d) < 0.000001:
+			if a < lo or a > hi:
+				return {"hit": false}
+		else:
+			var t1: float = (lo - a) / d
+			var t2: float = (hi - a) / d
+			if t1 > t2:
+				var tmp: float = t1
+				t1 = t2
+				t2 = tmp
+			t_min = maxf(t_min, t1)
+			t_max = minf(t_max, t2)
+			if t_min > t_max:
+				return {"hit": false}
+	return {"hit": true, "t_min": t_min, "t_max": t_max}
+
+
+## Minimum width (in the segment's own [0,1] parametric range) the
+## [t_min, t_max] overlap interval gets widened to before searching it
+## for a wrap point -- see _compute_wrap_point_3d's own comment for
+## why: a segment that only grazes a corner produces a very narrow (or
+## numerically near-zero) overlap interval, and searching within an
+## overly tight range risks the wrap point landing exactly on that
+## same corner repeatedly (an ambiguous nearest-face tie, see this
+## branch's own risk assessment) rather than finding a stable nearby
+## surface point.
+const WRAP_MIN_T_RANGE: float = 0.05
+
+## Wrap-point computation, generalized to full 3D (see this branch's
+## own design-proposal report's OBB-generalization section): unlike
+## the previous vertical-prism-only 2D version, this makes NO
+## assumption about which axis is "up" -- seg_a/seg_b/half_extents are
+## all already in the member's own local space (a BoxShape3D is always
+## centered at its own local origin), so the closest-point search and
+## the boundary push below both work identically regardless of the
+## member's real-world orientation. `margin` is passed explicitly
+## (tether_tube_radius at the one real call site in _find_via_point)
+## rather than read as an instance var, purely so this function has NO
+## dependency on `self` at all and can be marked `static` -- lets
+## _debug_catenary_test.gd-style isolated unit tests call it directly
+## with synthetic geometry, the same way that file already tests
+## CatenarySolver, without needing a live TMS node instance. Separate
+## from sweep_expand (the tunneling guard used only for detection, in
+## _find_via_point) -- same two-margins-for-two-purposes split the
+## original 2D version already used.
+static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, t_min: float, t_max: float, margin: float) -> Vector3:
+	if t_max - t_min < WRAP_MIN_T_RANGE:
+		var mid: float = (t_min + t_max) * 0.5
+		t_min = clampf(mid - WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+		t_max = clampf(mid + WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+
+	var dir: Vector3 = seg_b - seg_a
+	## Closest point on the segment to the box's own local origin
+	## (its center, by BoxShape3D definition), restricted to
+	## [t_min, t_max] -- the CONFIRMED overlap interval from the slab
+	## test -- rather than the whole [0,1] segment.
+	var t: float = clampf((-seg_a).dot(dir) / maxf(dir.length_squared(), 0.000001), t_min, t_max)
+	var closest: Vector3 = seg_a + dir * t
+	var margined_half_extents: Vector3 = half_extents + Vector3.ONE * margin
+	return _closest_point_on_box_boundary_3d(closest, margined_half_extents)
+
+
+## Closest point on a 3D axis-aligned box's own BOUNDARY (not just
+## clamped into its interior) to the given point, both already in the
+## box's own local space (box centered at local origin, so no
+## separate "center" parameter is needed): if point is outside,
+## clamping alone already lands exactly on the boundary; if point is
+## inside, clamping is a no-op (still inside, per definition not on
+## the boundary), so push along whichever of the 3 axes has the
+## smaller remaining margin to its nearest face. Direct 3D
+## generalization of the previous 2D version -- same algorithm, one
+## more axis to compare.
+static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3) -> Vector3:
+	var clamped: Vector3 = Vector3(
+		clampf(point.x, -half_extents.x, half_extents.x),
+		clampf(point.y, -half_extents.y, half_extents.y),
+		clampf(point.z, -half_extents.z, half_extents.z),
+	)
+	if clamped.is_equal_approx(point):
+		var margin_x: float = half_extents.x - absf(point.x)
+		var margin_y: float = half_extents.y - absf(point.y)
+		var margin_z: float = half_extents.z - absf(point.z)
+		if margin_x <= margin_y and margin_x <= margin_z:
+			clamped.x = half_extents.x if point.x >= 0.0 else -half_extents.x
+		elif margin_y <= margin_z:
+			clamped.y = half_extents.y if point.y >= 0.0 else -half_extents.y
+		else:
+			clamped.z = half_extents.z if point.z >= 0.0 else -half_extents.z
+	return clamped
+
+
+## Piecewise catenary through a via-point (see _find_via_point) -- two
+## independent, UNMODIFIED CatenarySolver.solve() calls, stitched into
+## one ROPE_POINT_COUNT-length array. Length and point-count split
+## proportionally to the straight-line anchor->via/via->end distances
+## (see this branch's design-proposal report, section 3), not a fixed
+## 50/50 -- gives each segment a physically reasonable share of the
+## real slack. Recomputed fresh every frame from anchor/via_point/end
+## alone, no persistent state -- same principle the single-segment
+## version already follows, which is also what makes "unwrapping"
+## free: the moment _find_via_point stops finding an obstacle, next
+## frame's caller just goes back to the plain CatenarySolver.solve()
+## call with no explicit transition code needed anywhere.
+func _solve_piecewise_catenary(anchor: Vector3, via_point: Vector3, end: Vector3, visual_length: float, reference_force: Vector3) -> PackedVector3Array:
+	var dist_a: float = anchor.distance_to(via_point)
+	var dist_b: float = via_point.distance_to(end)
+	var total_dist: float = maxf(dist_a + dist_b, 0.0001)
+	var length_a: float = visual_length * dist_a / total_dist
+	var length_b: float = visual_length - length_a
+
+	## n_a + n_b == ROPE_POINT_COUNT + 1 (via_point shared as segment
+	## A's last point AND segment B's first point, de-duplicated
+	## below) -- split proportional to length, same reasoning
+	## CatenarySolver.solve already uses internally for its own
+	## by-arc-length sampling. Floored/ceiled so neither segment ever
+	## drops below CatenarySolver.solve's own 2-point minimum, even for
+	## a very lopsided length split.
+	var n_a: int = clampi(roundi(float(ROPE_POINT_COUNT + 1) * length_a / visual_length), 2, ROPE_POINT_COUNT - 1)
+	var n_b: int = ROPE_POINT_COUNT + 1 - n_a
+
+	var curve_a: PackedVector3Array = CatenarySolver.solve(anchor, via_point, length_a, reference_force, n_a)
+	var curve_b: PackedVector3Array = CatenarySolver.solve(via_point, end, length_b, reference_force, n_b)
+
+	var combined: PackedVector3Array = PackedVector3Array()
+	combined.resize(ROPE_POINT_COUNT)
+	for i in range(n_a):
+		combined[i] = curve_a[i]
+	## curve_b[0] == via_point == curve_a[n_a - 1] already (both
+	## CatenarySolver.solve calls re-pin their own endpoints exactly),
+	## so start at curve_b[1] to avoid writing the shared via-point
+	## twice.
+	for i in range(1, n_b):
+		combined[n_a - 1 + i] = curve_b[i]
+	return combined
 
 
 ## One Gauss-Seidel sweep of the distance constraint across all 17
