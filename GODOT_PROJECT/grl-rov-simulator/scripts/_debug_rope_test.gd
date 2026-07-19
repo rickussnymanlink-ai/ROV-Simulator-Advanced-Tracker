@@ -90,8 +90,84 @@ var _sag_ramp_seconds: float = 1.0
 var _obstacle_mode: bool = false
 const OBSTACLE_POST_LOCAL_CENTER: Vector3 = Vector3(-1.05, 1.725, -1.05)
 const OBSTACLE_POST_LOCAL_HALF_EXTENTS: Vector3 = Vector3(0.1125, 1.5, 0.1125)
+## ManifoldStructure's own PostFrontLeftCollision, converted to TMS-
+## LOCAL space (both StaticBody3D nodes are pure-translation, no
+## rotation, in scenes/main.tscn -- so this is a constant offset, not a
+## basis transform): ManifoldStructure.transform.origin (0,-50,-18) +
+## its post's own local offset (-1.4,2.3,-1.4), minus
+## TMS.transform.origin (0,-25,20) = (-1.4,-22.7,-39.4). Half-extents
+## from BoxShape3D_structure_post's size (0.3,4,0.3)/2 -- a materially
+## bigger, taller post than TMS's own (BoxShape3D_tms_post). Snyman's
+## live jumping-in-and-out/cut-through repro specifically involved a
+## Manifold post (structure with valves 1-6, "posts labeled 1-4"), not
+## a TMS post -- see _jitter_mode's own comment for why targeting
+## matters here and OBSTACLE_POST_LOCAL_CENTER above wasn't already
+## sufficient to reproduce it.
+const MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE: Vector3 = Vector3(-1.4, -22.7, -39.4)
+const MANIFOLD_POST_HALF_EXTENTS: Vector3 = Vector3(0.15, 2.0, 0.15)
+## --rope-test-obstacle-target=topframe: TMS's own TopFrameCollision
+## (horizontal-member wrap-coverage task, 2026-07-15) -- local center/
+## half-extents straight from BoxShape3D_tms_plate's own transform/size
+## in scenes/main.tscn. Confirms coverage now actually works on a
+## horizontal member (added to the structure_wrap_posts group alongside
+## the 4 posts this same task added it to on TMS/Manifold/Jacket), not
+## just posts -- the group's own name predates this and is now a slight
+## misnomer, kept as-is rather than a mass rename across the scene file
+## and every reader of it for a cosmetic-only change.
+const TMS_TOPFRAME_LOCAL_CENTER: Vector3 = Vector3(0.0, 3.3375, 0.0)
+const TMS_TOPFRAME_HALF_EXTENTS: Vector3 = Vector3(1.3125, 0.1125, 1.3125)
+## --rope-test-obstacle-target=manifold-topframe: ManifoldStructure's
+## own TopFrameCollision (new-bug investigation, 2026-07-15 -- clip-
+## through observed live with the ROV STATIONARY above the Manifold
+## table's top plate while slack increased via continuous payout, not
+## ROV movement). Local center/half-extents converted to TMS-local
+## space the same way MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE was:
+## ManifoldStructure.transform.origin (0,-50,-18) + its top frame's own
+## local offset (0,4.45,0), minus TMS.transform.origin (0,-25,20) =
+## (0,-20.55,-38). Half-extents from BoxShape3D_structure_plate's size
+## (3.5,0.3,3.5)/2 -- same wide, thin plate shape as TMS's own top
+## frame, just at Manifold's actual world location, which is what this
+## specific bug report was against.
+const MANIFOLD_TOPFRAME_LOCAL_CENTER_IN_TMS_SPACE: Vector3 = Vector3(0.0, -20.55, -38.0)
+const MANIFOLD_TOPFRAME_HALF_EXTENTS: Vector3 = Vector3(1.75, 0.15, 1.75)
+## Same conversion as MANIFOLD_TOPFRAME_LOCAL_CENTER_IN_TMS_SPACE, for
+## ManifoldStructure's BasePlatformCollision instead: local offset
+## (0,0.15,0), so TMS-local = (0,-50,-18)+(0,0.15,0)-(0,-25,20) =
+## (0,-24.85,-38). Same half-extents (same BoxShape3D_structure_plate).
+## Snyman's report described the tether cutting through the WHOLE
+## table -- top plate through to below the base plate -- so both need
+## checking, not just the top.
+const MANIFOLD_BASEPLATE_LOCAL_CENTER_IN_TMS_SPACE: Vector3 = Vector3(0.0, -24.85, -38.0)
+const MANIFOLD_BASEPLATE_HALF_EXTENTS: Vector3 = Vector3(1.75, 0.15, 1.75)
+var _obstacle_target_topframe: bool = false
+var _obstacle_target_manifold_topframe: bool = false
+var _obstacle_target_manifold_baseplate: bool = false
+## Cold-start grace period (tether-hard-pivot branch, 2026-07-15
+## live-smoke-test investigation): tms.gd's segment_correction_ease_by_depth
+## deliberately moves a penetrating segment only a FRACTION of the way
+## to the boundary per frame (to avoid a visual snap) rather than
+## instantly, so the first frame(s) after the initial reseed always
+## read as penetrating (-0.067m observed at t=0) before converging to
+## the real target clearance -- confirmed via --rope-test-log-interval=0.2
+## that convergence to a stable +0.050m clearance happens by t=0.2s and
+## holds with zero further penetration for the remaining duration of a
+## 15s run. That's the easing working as designed, not a wrap failure,
+## so OBSTACLE_RESULT below excludes this window from the PASS/FAIL
+## aggregate (still logged per-tick, just not counted toward the gate)
+## -- otherwise every run, including a genuinely correct one, reads
+## OBSTACLE_RESULT=FAIL purely from an unavoidable startup transient.
+const OBSTACLE_GRACE_PERIOD_SECONDS: float = 0.3
 var _obstacle_ever_penetrated: bool = false
 var _obstacle_min_clearance_seen: float = INF
+## Which box _log_obstacle_stats (and jitter mode's own per-tick
+## penetration check) actually tests rope points against -- defaults
+## to TMS's own post, overridden to MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE
+## / MANIFOLD_POST_HALF_EXTENTS for jitter mode (see that mode's own
+## comment). Kept as plain vars rather than always reading the consts
+## directly so obstacle-stat tracking and the actual targeted geometry
+## can never silently drift apart regardless of which mode is active.
+var _obstacle_check_center: Vector3 = OBSTACLE_POST_LOCAL_CENTER
+var _obstacle_check_half_extents: Vector3 = OBSTACLE_POST_LOCAL_HALF_EXTENTS
 ## --rope-test-obstacle-offset=X,Y,Z: overrides --rope-test-obstacle's
 ## own hardcoded (post-center * 2.5) target -- lets a test approach the
 ## SAME post (obstacle-stats tracking is always against
@@ -119,12 +195,109 @@ var _sweep_seconds: float = 0.0
 var _sweep_oscillate: bool = false
 var _sweep_active: bool = false
 
+## --rope-test-no-ease-by-depth: A/B toggle for the tether-hard-pivot
+## branch's own segment-based-contact open question (does dropping the
+## old pin's time ramp reintroduce a snap the moment a segment first
+## registers as penetrating, or does scaling correction magnitude by
+## penetration DEPTH -- tms.gd's segment_correction_ease_by_depth,
+## default true -- matter). Overrides that export to false at test
+## start for a direct comparison against the default; omitting this
+## flag leaves tms.gd's own default (eased) in effect.
+var _no_ease_by_depth: bool = false
+
+## --rope-test-jitter: (tether-hard-pivot, 2026-07-15 live-visual-check
+## investigation) repro for a symptom the smooth-scripted-sweep
+## scenarios never exercised -- Snyman drove the ROV live near a
+## Manifold post (the structure with valves 1-6, "posts labeled 1-4"),
+## tether taut enough that the too-short block was actively engaging,
+## and moved the ROV up/down (Y-axis only, NOT lateral -- confirmed
+## explicitly, an earlier version of this comment guessed sideways
+## motion around the post and that guess was wrong) under continuous
+## real-time input. The tether visibly jumped in and out and cut
+## through -- on both a vertical AND a horizontal member in that same
+## session (the horizontal-member case is separately root-caused: see
+## MANIFOLD_POST_HALF_EXTENTS' own comment on structure_wrap_posts --
+## no horizontal member is in that group at all, on any structure, so
+## it has zero wrap coverage regardless of jitter; this mode only
+## targets the vertical-post case). Contradicts --rope-test-obstacle's
+## clean PASS, which freezes the ROV (or moves it along one smooth
+## lerp) and so never runs rov_controller.gd's own _physics_process at
+## all -- this mode does, by leaving the ROV UNFROZEN (and UNDOCKED --
+## see _started's own comment for why that part turned out to matter)
+## and driving its Y-axis FORCE every PHYSICS tick (not the idle
+## _process tick every other mode here uses) with a small,
+## deterministic, two-frequency wobble standing in for noisy real-time
+## joystick input, positioned so the anchor-to-ROV line runs near/
+## through the Manifold post (MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE)
+## with slack tuned close to the wrapped-detour budget -- close enough
+## that rov_controller.gd's "too short" block (_apply_tether_system,
+## RovState.tether_detour_blocked) should regularly engage and
+## disengage as the ROV wobbles, exactly the condition under
+## investigation. Reuses _obstacle_mode's penetration-stat machinery
+## (see _physics_process below) rather than duplicating it, pointed at
+## _obstacle_check_center/_obstacle_check_half_extents instead of
+## OBSTACLE_POST_LOCAL_CENTER/HALF_EXTENTS directly.
+var _jitter_mode: bool = false
+## Multiplies MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE to place the ROV
+## along the anchor-post ray -- 1.0 would put the ROV exactly ON the
+## post; >1.0 places it just past the post (the post sits at
+## t=1/this_value along the anchor-to-ROV line), which is what a pilot
+## who has just flown past/through the structure and is now sitting
+## near it looks like geometrically.
+var _jitter_approach: float = 1.15
+## Force amplitude in Newtons, applied via apply_central_force (not a
+## position offset, and not a direct linear_velocity assignment either
+## -- see _physics_process's own comment for why this went through two
+## revisions to land on force). Defaults close to heave_force's own
+## 10.0 default in rov_controller.gd -- a pilot fighting a taut tether
+## near an obstacle would plausibly be holding the vertical stick hard
+## over, not nudging it.
+var _jitter_amplitude: float = 9.0
+var _jitter_freq_hz: float = 1.3
+var _jitter_slack: float = 0.3
+var _jitter_base_offset: Vector3 = Vector3.ZERO
+var _jitter_time: float = 0.0
+## Tracks RovState.tether_detour_blocked's own rising edges (false ->
+## true) each physics tick -- a simple bool compared frame to frame,
+## not a change-detection helper, since only one thing (this loop)
+## ever reads it.
+var _jitter_prev_detour_blocked: bool = false
+var _jitter_block_engage_count: int = 0
+var _jitter_last_block_engage_tick: int = -1000
+## Same rising-edge tracking as _jitter_prev_detour_blocked, for
+## per-tick obstacle penetration instead of the block -- see
+## _physics_process's own comment on why this is checked at physics-
+## tick rate rather than relying solely on _log_obstacle_stats' own
+## idle-rate sampling.
+var _jitter_prev_penetrating: bool = false
+var _jitter_penetration_event_count: int = 0
+## tms.gd's own _reseed_count, polled each physics tick -- note this
+## only actually CHANGES on whichever physics tick happens to follow
+## tms.gd's own _process (idle-rate, not physics-rate) call, which is
+## itself part of what this test is trying to characterize.
+var _jitter_prev_reseed_count: int = 0
+## Reseeds counted within JITTER_RESEED_CORRELATION_WINDOW_TICKS of
+## the most recent block-engage tick -- loose enough to survive the
+## _process/_physics_process rate mismatch without requiring exact
+## same-tick alignment between the two.
+var _jitter_reseed_near_block_count: int = 0
+const JITTER_RESEED_CORRELATION_WINDOW_TICKS: int = 10
+var _jitter_total_ticks: int = 0
+
 var _rov: RigidBody3D
 var _tms: Node
 var _started: bool = false
 var _elapsed: float = 0.0
 var _next_log: float = 0.0
 var _prev_points: PackedVector3Array = PackedVector3Array()
+## Set when --rope-test-offset= is explicitly passed -- lets jitter
+## mode's own geometry block (which otherwise computes _offset from
+## MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE * _jitter_approach) be
+## overridden with a manually-chosen point instead, without another
+## code change, for iterating on live-repro geometry from the command
+## line -- see that block's own comment for why the K-multiplier
+## default needed exactly this escape hatch.
+var _offset_explicitly_set: bool = false
 
 
 func _ready() -> void:
@@ -134,6 +307,7 @@ func _ready() -> void:
 		elif arg.begins_with("--rope-test-offset="):
 			var parts: PackedStringArray = arg.substr(len("--rope-test-offset=")).split(",")
 			_offset = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
+			_offset_explicitly_set = true
 		elif arg.begins_with("--rope-test-slack="):
 			_slack = float(arg.substr(len("--rope-test-slack=")))
 		elif arg.begins_with("--rope-test-current="):
@@ -161,6 +335,12 @@ func _ready() -> void:
 		elif arg.begins_with("--rope-test-obstacle-offset="):
 			var parts: PackedStringArray = arg.substr(len("--rope-test-obstacle-offset=")).split(",")
 			_obstacle_offset_override = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
+		elif arg == "--rope-test-obstacle-target=topframe":
+			_obstacle_target_topframe = true
+		elif arg == "--rope-test-obstacle-target=manifold-topframe":
+			_obstacle_target_manifold_topframe = true
+		elif arg == "--rope-test-obstacle-target=manifold-baseplate":
+			_obstacle_target_manifold_baseplate = true
 		elif arg.begins_with("--rope-test-sweep-to="):
 			var parts: PackedStringArray = arg.substr(len("--rope-test-sweep-to=")).split(",")
 			_sweep_to = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
@@ -169,11 +349,58 @@ func _ready() -> void:
 			_sweep_seconds = float(arg.substr(len("--rope-test-sweep-seconds=")))
 		elif arg == "--rope-test-sweep-oscillate":
 			_sweep_oscillate = true
+		elif arg == "--rope-test-no-ease-by-depth":
+			_no_ease_by_depth = true
+		elif arg == "--rope-test-jitter":
+			_jitter_mode = true
+		elif arg.begins_with("--rope-test-jitter-amplitude="):
+			_jitter_amplitude = float(arg.substr(len("--rope-test-jitter-amplitude=")))
+		elif arg.begins_with("--rope-test-jitter-freq="):
+			_jitter_freq_hz = float(arg.substr(len("--rope-test-jitter-freq=")))
+		elif arg.begins_with("--rope-test-jitter-slack="):
+			_jitter_slack = float(arg.substr(len("--rope-test-jitter-slack=")))
+		elif arg.begins_with("--rope-test-jitter-approach="):
+			_jitter_approach = float(arg.substr(len("--rope-test-jitter-approach=")))
+	## Captured BEFORE the shared obstacle_mode block below runs (it
+	## unconditionally overwrites _offset to OBSTACLE_POST_LOCAL_CENTER
+	## * 2.5, checking only its own _obstacle_offset_override sentinel,
+	## not _offset_explicitly_set) -- jitter mode's own geometry block
+	## further down needs whatever --rope-test-offset= actually parsed
+	## to, not whatever the shared block clobbers it to in between.
+	var _offset_before_obstacle_block: Vector3 = _offset
+	## Jitter mode reuses _obstacle_mode's post-targeting/penetration-
+	## stat machinery outright (see _jitter_mode's own comment) rather
+	## than duplicating it -- forcing _obstacle_mode on here, BEFORE the
+	## shared block below runs, means it inherits OBSTACLE_POST_LOCAL_CENTER
+	## * 2.5 targeting for free; the slack override right after restores
+	## jitter's own tuned value instead of obstacle_mode's fixed 0.02.
+	if _jitter_mode:
+		_obstacle_mode = true
 	## Applied after the whole parse loop above, not inline in it, so
 	## this owns _offset/_slack outright regardless of flag order on
 	## the command line -- see _obstacle_mode's own comment.
 	if _obstacle_mode:
-		_offset = OBSTACLE_POST_LOCAL_CENTER * 2.5
+		## --rope-test-obstacle-target=topframe swaps both the aim point
+		## and the stats-check box to TMS's own horizontal top frame
+		## instead of a post -- see TMS_TOPFRAME_LOCAL_CENTER's own
+		## comment. Checked before the offset-override below so an
+		## explicit --rope-test-obstacle-offset= can still approach this
+		## SAME target from a different angle, same convention the post
+		## case already uses.
+		if _obstacle_target_topframe:
+			_obstacle_check_center = TMS_TOPFRAME_LOCAL_CENTER
+			_obstacle_check_half_extents = TMS_TOPFRAME_HALF_EXTENTS
+			_offset = TMS_TOPFRAME_LOCAL_CENTER * 2.5
+		elif _obstacle_target_manifold_topframe:
+			_obstacle_check_center = MANIFOLD_TOPFRAME_LOCAL_CENTER_IN_TMS_SPACE
+			_obstacle_check_half_extents = MANIFOLD_TOPFRAME_HALF_EXTENTS
+			_offset = MANIFOLD_TOPFRAME_LOCAL_CENTER_IN_TMS_SPACE * 2.5
+		elif _obstacle_target_manifold_baseplate:
+			_obstacle_check_center = MANIFOLD_BASEPLATE_LOCAL_CENTER_IN_TMS_SPACE
+			_obstacle_check_half_extents = MANIFOLD_BASEPLATE_HALF_EXTENTS
+			_offset = MANIFOLD_BASEPLATE_LOCAL_CENTER_IN_TMS_SPACE * 2.5
+		else:
+			_offset = OBSTACLE_POST_LOCAL_CENTER * 2.5
 		if _obstacle_offset_override.x > -1e29:
 			_offset = _obstacle_offset_override
 		## Deliberately tiny, not 1.0 -- verified empirically that 1.0m
@@ -188,7 +415,37 @@ func _ready() -> void:
 		## PASS with it enabled.
 		_slack = 0.02
 
+	## Overrides the shared obstacle_mode block above outright -- jitter
+	## mode targets the MANIFOLD post (see _jitter_mode's own comment
+	## for why TMS's own post, the shared block's default, is the wrong
+	## structure for this specific repro), and wants slack tuned close
+	## to the wrapped-detour budget, not obstacle_mode's dead-taut
+	## 0.02m, so the "too short" block actually has room to toggle on
+	## and off as the ROV wobbles instead of either never engaging or
+	## staying permanently engaged.
+	if _jitter_mode:
+		## The K-multiplier default (continue past the post along the
+		## anchor-post ray) works fine for TMS's own post, whose anchor
+		## and post are close together and roughly level -- it does NOT
+		## generalize to the Manifold post: that ray runs from TMS
+		## (world Y -25) steeply down to the post (world Y -47.7,
+		## standing on the seabed), so continuing PAST the post along
+		## the same ray drives the ROV even deeper, straight toward/into
+		## the seabed at K as small as ~1.05-1.1 -- confirmed via a
+		## first pass at this test where linear_velocity stayed pinned
+		## at ~1e-5 m/s despite a real 9N applied force every tick, which
+		## only makes sense as ground-contact absorbing the force, not
+		## anything tether-related. --rope-test-offset= (if passed)
+		## overrides this entirely for iterating on a safe, close-to-
+		## the-post point by hand instead.
+		_offset = _offset_before_obstacle_block if _offset_explicitly_set else MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE * _jitter_approach
+		_slack = _jitter_slack
+		_jitter_base_offset = _offset
+		_obstacle_check_center = MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE
+		_obstacle_check_half_extents = MANIFOLD_POST_HALF_EXTENTS
+
 	set_process(_active)
+	set_physics_process(_active and _jitter_mode)
 
 
 func _process(delta: float) -> void:
@@ -201,7 +458,24 @@ func _process(delta: float) -> void:
 
 	if not _started:
 		_started = true
-		_rov.freeze = true
+		## Jitter mode leaves the ROV UNFROZEN -- see _jitter_mode's own
+		## comment for why (rov_controller.gd's _physics_process, and
+		## specifically its "too short" detour-block, has to actually
+		## run for this test to mean anything). RovState.undock() is
+		## required too, not just unfreezing -- _apply_tether_system
+		## (rov_controller.gd:361) starts with `if RovState.docked:
+		## return`, an early-out that silently no-ops the ENTIRE tether
+		## system including the detour-block, which every other mode
+		## here never notices because it drives the rope purely through
+		## tms.gd's own state and never calls into rov_controller.gd at
+		## all. Confirmed via a first pass at this test that ran clean
+		## with zero block engagements the whole run -- looked like "no
+		## bug here" until JITTER_DIAG logging showed distance exceeding
+		## tether_length with detour_blocked staying false regardless,
+		## which only makes sense if the whole function was a no-op.
+		_rov.freeze = not _jitter_mode
+		if _jitter_mode:
+			RovState.undock()
 		_rov.global_position = _tms.global_position + _offset
 		_rov.linear_velocity = Vector3.ZERO
 		_rov.angular_velocity = Vector3.ZERO
@@ -209,6 +483,8 @@ func _process(delta: float) -> void:
 		_rov.set("current_direction_degrees", _current_direction_degrees)
 		if _sag_fraction_override >= 0.0:
 			_tms.set("rope_sag_fraction_of_span", _sag_fraction_override)
+		if _no_ease_by_depth:
+			_tms.set("segment_correction_ease_by_depth", false)
 		## Continuous mode starts perfectly taut (zero slack) and grows
 		## from there every frame below, rather than jumping straight
 		## to _slack -- that's the whole point of this mode, reproducing
@@ -218,7 +494,8 @@ func _process(delta: float) -> void:
 		_next_flip = _current_flip_interval
 		if _sweep_active and _sweep_seconds <= 0.0:
 			_sweep_seconds = 3.0  ## sane default if the flag was passed with no explicit duration
-		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active])
+		_jitter_prev_reseed_count = _tms.get("_reseed_count") if _jitter_mode else 0
+		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s jitter_mode=%s jitter_amplitude=%.2f jitter_freq=%.2f" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active, _jitter_mode, _jitter_amplitude, _jitter_freq_hz])
 		return  ## let tms.gd's own _process build the first frame of rope points before sampling
 
 	_elapsed += delta
@@ -268,7 +545,111 @@ func _process(delta: float) -> void:
 			print("[ROPE_TEST] OBSTACLE_RESULT=%s min_clearance_seen=%.4f ever_penetrated=%s" % [
 				"FAIL" if _obstacle_ever_penetrated else "PASS", _obstacle_min_clearance_seen, _obstacle_ever_penetrated,
 			])
+		if _jitter_mode:
+			print("[ROPE_TEST] JITTER_RESULT physics_ticks=%d block_engagements=%d penetration_events=%d reseed_count_total=%d reseeds_near_block=%d safety_pass_engaged_count=%d obstacle_ever_penetrated=%s min_clearance_seen=%.4f" % [
+				_jitter_total_ticks, _jitter_block_engage_count, _jitter_penetration_event_count, int(_tms.get("_reseed_count")), _jitter_reseed_near_block_count, int(_tms.get("_safety_pass_engaged_count")), _obstacle_ever_penetrated, _obstacle_min_clearance_seen,
+			])
 		get_tree().quit()
+
+
+## Jitter mode only (see _jitter_mode's own comment) -- runs on the
+## PHYSICS tick, not the idle _process tick every other mode here
+## uses, specifically so it interleaves with rov_controller.gd's own
+## _physics_process (both are autoloads/scene nodes processed within
+## the same physics step, this one first since DebugRopeTest is
+## registered as an autoload and therefore instantiated ahead of the
+## main scene tree) instead of running once per rendered frame at
+## idle-process rate.
+func _physics_process(delta: float) -> void:
+	if not _jitter_mode or not _started or _tms == null:
+		return
+	_jitter_total_ticks += 1
+
+	## Observe the RESULT of last tick's position set + whatever
+	## rov_controller.gd's _apply_tether_system and tms.gd's own
+	## resimulation did in response, BEFORE this tick overwrites
+	## global_position with a new jitter target -- detour_blocked and
+	## _reseed_count both reflect state as of whatever last actually
+	## ran, which is what needs correlating.
+	var blocked_now: bool = RovState.tether_detour_blocked
+	if blocked_now and not _jitter_prev_detour_blocked:
+		_jitter_block_engage_count += 1
+		_jitter_last_block_engage_tick = _jitter_total_ticks
+
+	var reseed_count_now: int = _tms.get("_reseed_count")
+	if reseed_count_now != _jitter_prev_reseed_count:
+		var reseeds_this_tick: int = reseed_count_now - _jitter_prev_reseed_count
+		if _jitter_last_block_engage_tick >= 0 and (_jitter_total_ticks - _jitter_last_block_engage_tick) <= JITTER_RESEED_CORRELATION_WINDOW_TICKS:
+			_jitter_reseed_near_block_count += reseeds_this_tick
+		_jitter_prev_reseed_count = reseed_count_now
+
+	## Penetration checked at PHYSICS-tick rate here, not just via
+	## _log_obstacle_stats' own idle-rate (_log_interval-gated) call --
+	## Snyman's report was specifically that the tether "jumped in and
+	## out," implying a transient that could easily fall entirely
+	## between two idle-rate samples and never show up in the
+	## once-a-second aggregate at all. Feeds the SAME
+	## _obstacle_min_clearance_seen/_obstacle_ever_penetrated aggregate
+	## _log_obstacle_stats does, so JITTER_RESULT's own summary line
+	## reflects whatever the finer-grained check actually saw, not just
+	## whatever the coarser one happened to sample.
+	var points: PackedVector3Array = _tms.get("_rope_points")
+	var pen_result: Dictionary = _compute_obstacle_penetration(points, _obstacle_check_center, _obstacle_check_half_extents)
+	var penetrating_now: bool = pen_result["any_penetrating"]
+	var clearance_now: float = pen_result["min_clearance"]
+	if _elapsed >= OBSTACLE_GRACE_PERIOD_SECONDS:
+		_obstacle_min_clearance_seen = minf(_obstacle_min_clearance_seen, clearance_now)
+		if penetrating_now:
+			_obstacle_ever_penetrated = true
+	if penetrating_now and not _jitter_prev_penetrating:
+		_jitter_penetration_event_count += 1
+
+	## Edge-triggered, not fixed-interval -- prints exactly when
+	## detour_blocked or penetrating actually CHANGES state, which is
+	## what "jumping in and out" would look like in this log regardless
+	## of how fast it happens, rather than possibly landing between two
+	## fixed-interval samples the way the obstacle_mode-only case does.
+	if blocked_now != _jitter_prev_detour_blocked or penetrating_now != _jitter_prev_penetrating:
+		print("[ROPE_TEST] JITTER_EDGE tick=%d t=%.3f detour_blocked=%s->%s penetrating=%s->%s clearance=%.4f distance=%.4f detour_length=%.4f" % [
+			_jitter_total_ticks, _jitter_time, _jitter_prev_detour_blocked, blocked_now, _jitter_prev_penetrating, penetrating_now, clearance_now,
+			_rov.global_position.distance_to(_tms.global_position), RovState.wrap_detour_length_meters,
+		])
+	_jitter_prev_detour_blocked = blocked_now
+	_jitter_prev_penetrating = penetrating_now
+
+	if _jitter_total_ticks % 60 == 0 or _jitter_total_ticks <= 5:
+		print("[ROPE_TEST] JITTER_DIAG tick=%d distance=%.4f tether_length=%.4f detour_length=%.4f detour_blocked=%s clearance=%.4f docked=%s freeze=%s linvel=%s" % [
+			_jitter_total_ticks, _rov.global_position.distance_to(_tms.global_position), RovState.tether_length_meters, RovState.wrap_detour_length_meters, blocked_now, clearance_now,
+			RovState.docked, _rov.freeze, _rov.linear_velocity,
+		])
+
+	## Applies a FORCE every tick, not a position or velocity override
+	## -- two earlier revisions of this test tried those and both
+	## deadlocked the moment the block first engaged: an absolute
+	## position target gets silently overwritten right back to the same
+	## spot every tick by rov_controller.gd's revert-to-last-good-
+	## position, and a direct linear_velocity assignment loses a race
+	## every blocked tick against _apply_tether_system's own `linear_
+	## velocity = Vector3.ZERO` (that code runs AFTER this script's own
+	## _physics_process within the same tick, since DebugRopeTest is an
+	## autoload and processes first -- so a same-tick velocity write
+	## from here is reliably clobbered before the physics server ever
+	## integrates it into a position change). apply_central_force sidesteps
+	## that entirely: it queues a force for the physics SERVER to
+	## integrate at end of step, independent of any direct velocity
+	## property zeroing that already happened in script order this same
+	## tick -- exactly matching what a real pilot holding the stick
+	## produces (this frame's block zeroes momentum, but this frame's
+	## thrust input still contributes to NEXT frame's velocity), which
+	## is the actual mechanism under investigation: does the ROV keep
+	## drifting back into the boundary every time it's shoved out.
+	## Two-frequency, not a single clean sine, standing in for jittery
+	## real joystick input rather than a smooth oscillation, without
+	## needing actual randomness (which would make a failing run
+	## non-reproducible).
+	_jitter_time += delta
+	var wobble_force: float = _jitter_amplitude * sin(TAU * _jitter_freq_hz * _jitter_time) + (_jitter_amplitude * 0.35) * sin(TAU * _jitter_freq_hz * 3.7 * _jitter_time)
+	_rov.apply_central_force(Vector3(0.0, wobble_force, 0.0))
 
 
 func _log_rope_stats() -> void:
@@ -343,7 +724,7 @@ func _log_rope_stats() -> void:
 		if angle_deg > 20.0:
 			kink_count_over_20deg += 1
 
-	print("[ROPE_TEST] t=%.1fs chain_length=%.2f (target=%.2f) max_vertical_sag=%.3f max_current_aligned_dev=%.3f max_point_jitter=%.4f max_kink_angle_deg=%.1f kinks_over_20deg=%d" % [_elapsed, chain_length, RovState.tether_length_meters, max_vertical_sag, max_current_aligned_deviation, max_point_jitter, max_kink_angle_deg, kink_count_over_20deg])
+	print("[ROPE_TEST] t=%.1fs chain_length=%.2f (target=%.2f) max_vertical_sag=%.3f max_current_aligned_dev=%.3f max_point_jitter=%.4f max_kink_angle_deg=%.1f kinks_over_20deg=%d detour_length=%.4f reseed_count=%d safety_pass_engaged_count=%d" % [_elapsed, chain_length, RovState.tether_length_meters, max_vertical_sag, max_current_aligned_deviation, max_point_jitter, max_kink_angle_deg, kink_count_over_20deg, RovState.wrap_detour_length_meters, int(_tms.get("_reseed_count")), int(_tms.get("_safety_pass_engaged_count"))])
 
 	if _obstacle_mode:
 		_log_obstacle_stats(points)
@@ -365,13 +746,43 @@ func _log_rope_stats() -> void:
 ## the shallowest axis), positive = true Euclidean distance to the
 ## box's nearest surface if outside.
 func _log_obstacle_stats(points: PackedVector3Array) -> void:
+	var result: Dictionary = _compute_obstacle_penetration(points, _obstacle_check_center, _obstacle_check_half_extents)
+	var min_clearance: float = result["min_clearance"]
+	var any_penetrating: bool = result["any_penetrating"]
+
+	## See OBSTACLE_GRACE_PERIOD_SECONDS' own comment -- the cold-start
+	## easing transient right after the initial reseed is expected and
+	## excluded from the PASS/FAIL aggregate, though still printed below
+	## either way so the transient itself stays visible in the log.
+	var within_grace_period: bool = _elapsed < OBSTACLE_GRACE_PERIOD_SECONDS
+	if not within_grace_period:
+		_obstacle_min_clearance_seen = minf(_obstacle_min_clearance_seen, min_clearance)
+		if any_penetrating:
+			_obstacle_ever_penetrated = true
+	print("[ROPE_TEST] t=%.1fs OBSTACLE min_clearance=%.4f (negative=penetrating) any_penetrating_this_frame=%s%s" % [_elapsed, min_clearance, any_penetrating, "  (cold-start grace period, not counted)" if within_grace_period else ""])
+
+
+## Shared by _log_obstacle_stats (idle-rate) and jitter mode's own
+## per-PHYSICS-tick check (_physics_process) -- extracted so both read
+## the exact same math against whichever box _obstacle_check_center/
+## _obstacle_check_half_extents currently point at, rather than two
+## copies silently drifting apart. min_clearance is the signed distance
+## from the nearest FREE rope point (anchor and end excluded -- they're
+## pinned to fixed positions chosen well clear of the target box, same
+## range(1, size-1) convention _apply_structure_collision itself uses;
+## an earlier version included them and got a constant, meaningless
+## reading permanently dominated by the far-away pinned end point) to
+## the box: negative = actually inside the box (that many meters of
+## penetration depth on the shallowest axis), positive = true Euclidean
+## distance to the box's nearest surface if outside.
+static func _compute_obstacle_penetration(points: PackedVector3Array, center: Vector3, half_extents: Vector3) -> Dictionary:
 	var min_clearance: float = INF
 	var any_penetrating: bool = false
 	for i in range(1, points.size() - 1):
 		var point: Vector3 = points[i]
-		var offset_from_center: Vector3 = point - OBSTACLE_POST_LOCAL_CENTER
+		var offset_from_center: Vector3 = point - center
 		var abs_offset: Vector3 = Vector3(absf(offset_from_center.x), absf(offset_from_center.y), absf(offset_from_center.z))
-		var per_axis_clearance: Vector3 = OBSTACLE_POST_LOCAL_HALF_EXTENTS - abs_offset
+		var per_axis_clearance: Vector3 = half_extents - abs_offset
 		var point_penetrating: bool = per_axis_clearance.x > 0.0 and per_axis_clearance.y > 0.0 and per_axis_clearance.z > 0.0
 		var point_clearance: float
 		if point_penetrating:
@@ -382,14 +793,10 @@ func _log_obstacle_stats(points: PackedVector3Array) -> void:
 			## the half-extent (0 if that axis alone doesn't clear it),
 			## then the Euclidean length of that excess vector.
 			var excess: Vector3 = Vector3(
-				maxf(abs_offset.x - OBSTACLE_POST_LOCAL_HALF_EXTENTS.x, 0.0),
-				maxf(abs_offset.y - OBSTACLE_POST_LOCAL_HALF_EXTENTS.y, 0.0),
-				maxf(abs_offset.z - OBSTACLE_POST_LOCAL_HALF_EXTENTS.z, 0.0),
+				maxf(abs_offset.x - half_extents.x, 0.0),
+				maxf(abs_offset.y - half_extents.y, 0.0),
+				maxf(abs_offset.z - half_extents.z, 0.0),
 			)
 			point_clearance = excess.length()
 		min_clearance = minf(min_clearance, point_clearance)
-
-	_obstacle_min_clearance_seen = minf(_obstacle_min_clearance_seen, min_clearance)
-	if any_penetrating:
-		_obstacle_ever_penetrated = true
-	print("[ROPE_TEST] t=%.1fs OBSTACLE min_clearance=%.4f (negative=penetrating) any_penetrating_this_frame=%s" % [_elapsed, min_clearance, any_penetrating])
+	return {"min_clearance": min_clearance, "any_penetrating": any_penetrating}

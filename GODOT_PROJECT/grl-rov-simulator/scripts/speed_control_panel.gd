@@ -19,7 +19,15 @@ extends Control
 ## added so the pilot can sweep the tether's target sag live while
 ## flying instead of guessing at numbers through code round-trips;
 ## defaults to 0.1, tms.gd's own pre-existing value, so nothing changes
-## until the pilot actually moves it.
+## until the pilot actually moves it. Tether Payout Speed (0.5-10,
+## default 5.0, same range/step convention as Lateral/Vertical) drives
+## rov_controller.gd's tether_pay_rate_meters_per_sec -- exported
+## specifically for this slider (2026-07-15), was a const before, so
+## the live pay-out rate (--rope-test-continuous-payout's own fixed 5
+## m/s in the headless harness is a separate, unrelated constant) can
+## be tuned during play instead of only through a code round-trip, same
+## reasoning as Sag Amount above. Reel-in rate stays fixed -- only
+## pay-out was asked for.
 ##
 ## Every slider here has focus_mode = FOCUS_NONE in the scene. Godot's
 ## built-in ui_left/ui_right/ui_up/ui_down actions carry default
@@ -47,6 +55,7 @@ extends Control
 @export var current_strength_slider_path: NodePath
 @export var current_direction_slider_path: NodePath
 @export var sag_amount_slider_path: NodePath
+@export var tether_payout_slider_path: NodePath
 
 @export var forward_value_label_path: NodePath
 @export var lateral_value_label_path: NodePath
@@ -55,6 +64,7 @@ extends Control
 @export var current_strength_value_label_path: NodePath
 @export var current_direction_value_label_path: NodePath
 @export var sag_amount_value_label_path: NodePath
+@export var tether_payout_value_label_path: NodePath
 
 ## TurnSlider's displayed range, matching ForwardSlider (see header
 ## comment above).
@@ -82,6 +92,7 @@ func _ready() -> void:
 	_wire_slider(_rov, current_strength_slider_path, current_strength_value_label_path, "CURRENT STRENGTH", "current_strength", 1)
 	_wire_slider(_rov, current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
 	_wire_slider(_tms, sag_amount_slider_path, sag_amount_value_label_path, "SAG AMOUNT", "rope_sag_fraction_of_span", 2)
+	_wire_slider(_rov, tether_payout_slider_path, tether_payout_value_label_path, "TETHER PAYOUT SPEED", "tether_pay_rate_meters_per_sec", 1)
 
 
 ## target is whichever node actually owns property_name -- _rov for

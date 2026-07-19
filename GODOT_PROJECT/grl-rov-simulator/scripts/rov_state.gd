@@ -52,6 +52,28 @@ var tms_door_open: bool = false
 ## direct node reference between two otherwise-unrelated scripts.
 var tms_anchor_transform: Transform3D = Transform3D.IDENTITY
 
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main).
+## Live "detour distance" the tether would need to actually reach the
+## ROV's CURRENT position if a hard via-point wrap is active this
+## frame (anchor->via_point->end, not the plain anchor->end straight-
+## line distance) -- published every frame by tms.gd's
+## _update_wrap_pin_state, read by rov_controller.gd's own tether
+## distance clamp so a pilot can't fly somewhere the wrapped route
+## doesn't have cable for, even when the STRAIGHT-LINE distance would
+## still be within tether_length_meters. -1.0 means "no wrap detected
+## this frame, use the ordinary straight-line distance instead" -- same
+## "lives here rather than forcing a direct node reference between two
+## otherwise-unrelated scripts" reasoning as tms_anchor_transform above.
+var wrap_detour_length_meters: float = -1.0
+
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot). True while
+## rov_controller.gd's own detour-distance clamp is actively blocking
+## further ROV movement because wrap_detour_length_meters exceeds
+## tether_length_meters (the wrapped route is genuinely too short to
+## reach here) -- read by hud_telemetry.gd to show/hide the "TETHER
+## TAUT" banner, same read-only-elsewhere pattern as `docked` above.
+var tether_detour_blocked: bool = false
+
 
 func set_depth(m: float) -> void:
 	depth_meters = m

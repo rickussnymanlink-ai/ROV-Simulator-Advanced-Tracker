@@ -35,7 +35,13 @@ const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 ## Was 100m, an arbitrary placeholder -- raised to 300m to match a
 ## typical small/mid-sized real-world TMS tether capacity.
 const TETHER_MAX_METERS: float = 300.0
-const TETHER_PAY_RATE_METERS_PER_SEC: float = 5.0
+## Exported, not a const (2026-07-15) -- drives the SPEED CONTROLS
+## panel's own TETHER PAYOUT SPEED slider (speed_control_panel.gd),
+## same reflection convention every other live-adjustable speed
+## already uses, so the pay-out rate can be tuned live instead of only
+## through a code round-trip. TETHER_REEL_RATE_METERS_PER_SEC stays a
+## const -- only pay-out was asked for.
+@export var tether_pay_rate_meters_per_sec: float = 5.0
 const TETHER_REEL_RATE_METERS_PER_SEC: float = 5.0
 ## How close to the TMS anchor the ROV has to be, once the tether's
 ## fully reeled in, to count as docked rather than just taut at zero
@@ -124,6 +130,14 @@ var _reel_in_press_frames: int = 0
 ## never passes it, so this is a zero-cost no-op outside of
 ## deliberate debugging.
 var _tether_debug_logging: bool = false
+
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to
+## main). Last position confirmed NOT to exceed the current wrap's
+## detour budget -- see _apply_tether_system's own comment for how
+## this is used to block further movement without needing to solve an
+## exact nearest-reachable-point projection along a bent path.
+var _last_detour_reachable_position: Vector3 = Vector3.ZERO
+var _has_last_detour_reachable_position: bool = false
 
 
 func _ready() -> void:
@@ -372,7 +386,7 @@ func _apply_tether_system(delta: float) -> void:
 
 	var previous_tether_length: float = RovState.tether_length_meters
 	if pay_out_active:
-		RovState.tether_length_meters = minf(TETHER_MAX_METERS, RovState.tether_length_meters + TETHER_PAY_RATE_METERS_PER_SEC * delta)
+		RovState.tether_length_meters = minf(TETHER_MAX_METERS, RovState.tether_length_meters + tether_pay_rate_meters_per_sec * delta)
 		_log_tether_change("PAY_OUT", previous_tether_length, raw_pay_out, raw_reel_in)
 	elif reeling_in:
 		RovState.tether_length_meters = maxf(distance, RovState.tether_length_meters - TETHER_REEL_RATE_METERS_PER_SEC * delta)
@@ -394,6 +408,38 @@ func _apply_tether_system(delta: float) -> void:
 		if outward_speed > 0.0:
 			linear_velocity -= direction * outward_speed
 		distance = RovState.tether_length_meters
+
+	## ISOLATED-BRANCH FEATURE (tether-hard-pivot) -- if a hard
+	## via-point wrap is active this frame (tms.gd publishes
+	## wrap_detour_length_meters whenever one is, -1.0 otherwise -- see
+	## that var's own comment) and the resulting detour distance
+	## (anchor->via_point->end) exceeds what's actually paid out, the
+	## wrapped route is genuinely too short to reach here. Per this
+	## branch's own design-proposal report (Q3): block movement rather
+	## than letting the tether stretch or the rope clip through the
+	## obstacle -- revert to the last position confirmed to fit within
+	## the detour budget, rather than computing an exact nearest-
+	## reachable-point projection along a bent path (a materially
+	## harder continuous-optimization problem this task didn't scope
+	## solving). Checked AFTER the straight-line clamp above so it can
+	## further correct a position that clamp alone found acceptable but
+	## the detour-aware distance doesn't. Zeroes the FULL velocity
+	## (not just an outward-radial component like the clamp above) --
+	## unlike a straight-line tether limit, a detour has no single
+	## well-defined "outward" direction to partially cancel against,
+	## so a full stop is the simplest correct behavior at this
+	## boundary, not a design gap.
+	var detour_length: float = RovState.wrap_detour_length_meters
+	var detour_blocked: bool = detour_length >= 0.0 and detour_length > RovState.tether_length_meters
+	if detour_blocked:
+		if _has_last_detour_reachable_position:
+			global_position = _last_detour_reachable_position
+		linear_velocity = Vector3.ZERO
+		distance = (global_position - anchor).length()
+	else:
+		_last_detour_reachable_position = global_position
+		_has_last_detour_reachable_position = true
+	RovState.tether_detour_blocked = detour_blocked
 
 	if reeling_in and distance <= TETHER_DOCK_PROXIMITY_METERS:
 		_dock()
@@ -435,6 +481,12 @@ func _dock() -> void:
 	RovState.dock()
 	RovState.resync_heading_baseline()
 	_log_tether_change("DOCK", previous_tether_length, false, false)
+	## tether-hard-pivot: _apply_tether_system returns early while
+	## docked, so the detour-block check never runs to naturally clear
+	## these -- reset explicitly here rather than leaving a stale
+	## block state (and its HUD banner) from before this dock.
+	RovState.tether_detour_blocked = false
+	_has_last_detour_reachable_position = false
 
 
 func _undock() -> void:

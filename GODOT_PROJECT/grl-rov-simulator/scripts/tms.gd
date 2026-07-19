@@ -757,10 +757,30 @@ var _structure_collision_shape: SphereShape3D
 ## checked exactly that risk for the current posts and found it hadn't
 ## happened yet, but flagged it as a real risk for future authoring
 ## changes). Each entry: {"transform": Transform3D, "transform_inverse":
-## Transform3D, "half_extents": Vector3} -- inverse cached once here
-## rather than recomputed every frame, same reasoning as every other
-## cached-transform var in this file.
+## Transform3D, "half_extents": Vector3, "is_plate_like": bool,
+## "thin_axis": int} -- inverse and shape classification both cached
+## once here rather than recomputed every frame, same reasoning as
+## every other cached-transform var in this file. Members the tether's
+## own anchor point sits inside (within ANCHOR_EXCLUSION_MARGIN_METERS)
+## are filtered out entirely at _ready() -- see that filter's own
+## comment.
 var _wrap_members: Array[Dictionary] = []
+## See the plate-like/post-like classification in _ready() for what
+## this gates. 3.0 -- comfortably separates every member currently in
+## the scene (a post's smallest-vs-largest ratio is ~13:1, a plate's
+## thin-vs-wide ratio is ~11.7:1, but the ACTUAL test compares the
+## smallest axis against BOTH others, which cleanly tells a post
+## (two small axes) from a plate (one small axis) regardless of the
+## exact ratio -- see that classification's own comment for why a
+## post-vs-plate SHAPE test, not a raw ratio, is what actually matters
+## here).
+const PLATE_ASPECT_RATIO_THRESHOLD: float = 3.0
+## See _wrap_members' own comment on the anchor-exclusion filter.
+## 0.05m -- comfortably bigger than ordinary float rounding on a
+## boundary-touching comparison (the case this exists for), while
+## still far too small to accidentally exclude a member the anchor is
+## merely near rather than actually inside/touching.
+const ANCHOR_EXCLUSION_MARGIN_METERS: float = 0.05
 
 ## Previous frame's `end`, in WORLD space (converted once at the top
 ## of _find_via_point, not TMS-local like the caller's own anchor/end
@@ -776,6 +796,65 @@ var _wrap_members: Array[Dictionary] = []
 ## 1 doesn't compute a spurious huge "delta" against an arbitrary seed.
 var _prev_end_world_for_sweep: Vector3
 var _has_prev_end_for_sweep: bool = false
+
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
+## -- segment-based multi-point contact (2026-07-15, replaces the
+## single hard-pinned via-point from the two prior attempts on this
+## branch). See _apply_segment_wrap_correction's own comment for the
+## full mechanics. Deliberately holds NO persistent per-episode state
+## (no active/index/strength/via-point fields like the pin version
+## had) -- detection and correction both run fresh, from scratch,
+## every iteration, directly off _rope_points' own live positions.
+## This is a genuine complexity reduction, not just a different
+## mechanism: the old pin needed an episode/ramp state machine
+## specifically to avoid a snap when ONE point jumped to a fixed
+## target; per-segment correction never jumps a point further than
+## that segment's own current overlap with a box, so nothing analogous
+## to "episode start/end" exists for it to track.
+##
+## SEGMENT_CORRECTION_EASE_BY_DEPTH / SEGMENT_CORRECTION_EASE_DEPTH_METERS
+## resolve the open question from this branch's own segment-contact
+## design proposal ("does dropping the ramp reintroduce a snap the
+## moment a segment first registers as penetrating?") -- tested via a
+## dedicated approach-and-wrap scenario (see this task's own test
+## report), comparing full-strength-immediately correction against a
+## correction scaled by how deep the segment's own closest point
+## currently sits past the box surface, eased from 0 up to full
+## strength over EASE_DEPTH_METERS of penetration depth. Kept as a
+## live toggle (same "fast A/B without a git revert" reasoning as
+## tether_structure_collision_enabled above) rather than deleting the
+## losing variant outright, since the losing variant was still a
+## reasonable engineering hypothesis, not a mistake.
+@export var segment_correction_ease_by_depth: bool = true
+const SEGMENT_CORRECTION_EASE_DEPTH_METERS: float = 0.1
+## Cheap frame-level prefilter (see _build_wrap_candidates) -- the
+## tether's own bounding region (built from LAST frame's settled
+## _rope_points, since this frame's points don't exist yet when the
+## prefilter runs) gets expanded by this flat safety margin before
+## testing against each member's own conservative world AABB, to cover
+## both this frame's own point motion since last frame AND the
+## conservative-AABB approximation error from a possibly-rotated OBB.
+## Deliberately generous -- false positives (a member that gets tested
+## per-segment this frame but was never actually close enough to hit)
+## only cost a few extra cheap slab tests; false negatives (skipping a
+## member that a fast-moving point actually reaches) would silently
+## reopen exactly the tunneling risk _find_via_point's own sweep-expand
+## guard exists to close.
+const PREFILTER_MARGIN_METERS: float = 1.0
+
+## Ceiling on the per-segment tunneling-guard expansion in
+## _apply_segment_wrap_correction (see that function's own comment) --
+## a real point-to-point delta from normal per-substep motion should
+## never approach this; it exists specifically to bound the delta on a
+## RESEED frame, where _rope_prev_points can differ from _rope_points
+## by many meters (the old, discarded shape vs. the brand-new seeded
+## one) for reasons that have nothing to do with how far a point
+## actually needs a tunneling guard to cover this frame. 2.0m is
+## generous relative to any real single-substep displacement this
+## simulation produces (see ROPE_SUBSTEP_COUNT's own comment on typical
+## motion scale) while still well below the multi-meter jumps a reseed
+## on a long-span tether can produce.
+const MAX_SWEEP_EXPAND_METERS: float = 2.0
 
 ## Persistent Verlet state -- current and previous-frame positions per
 ## chain point, in TMS-local space. Unlike the flat, stateless formula
@@ -806,6 +885,31 @@ var _seeded_force_dir: Vector3 = Vector3.ZERO
 ## a chance to diverge yet, and the point-count mismatch already forces
 ## the very first call's reseed regardless.
 var _divergence_frame_count: int = 0
+
+## Diagnostic-only counter (tether-hard-pivot branch, 2026-07-15 live-
+## visual-check investigation): incremented every time needs_reset
+## fires below, regardless of which condition triggered it. Exists so
+## a headless test can directly observe reseed FREQUENCY (via
+## _tms.get("_reseed_count")) instead of inferring it indirectly --
+## read by _debug_rope_test.gd's --rope-test-jitter mode to test the
+## hypothesis that rov_controller.gd's "too short" detour-block revert
+## (a same-frame position snap-back) routinely exceeds
+## ROPE_RESEED_SLACK_DELTA_METERS and retriggers a full reseed, which
+## would explain reported live-play symptoms ("tether jumping in and
+## out near a post, cutting through") that the smooth-scripted-sweep
+## test scenarios never reproduced.
+var _reseed_count: int = 0
+
+## Diagnostic-only counter (tether-hard-pivot branch, 2026-07-15
+## catch-up-rate fix): incremented every time _apply_wrap_safety_pass
+## actually corrects a segment -- i.e., every time the eased per-
+## iteration correction alone did NOT fully resolve a penetration by
+## the end of the frame, and the hard-guarantee pass had to step in.
+## Exists so a headless test can tell "never needed the safety net"
+## apart from "needed it and it held" (_tms.get("_safety_pass_engaged_count")),
+## rather than only being able to observe that min_clearance_seen never
+## went negative, which doesn't distinguish those two cases.
+var _safety_pass_engaged_count: int = 0
 
 ## Same --tether-debug flag rov_controller.gd/structure_selector.gd
 ## read, checked independently here per this project's established
@@ -863,10 +967,75 @@ func _ready() -> void:
 	for node in get_tree().get_nodes_in_group("structure_wrap_posts"):
 		if node is CollisionShape3D and (node as CollisionShape3D).shape is BoxShape3D:
 			var member_transform: Transform3D = (node as CollisionShape3D).global_transform
+			var member_transform_inverse: Transform3D = member_transform.affine_inverse()
+			var half_extents: Vector3 = ((node as CollisionShape3D).shape as BoxShape3D).size * 0.5
+			## Excludes any member the tether's own ANCHOR point sits
+			## inside (with ANCHOR_EXCLUSION_MARGIN_METERS of slop, not a
+			## bare <= comparison -- the case this exists for is exactly
+			## boundary-touching, not comfortably inside, so float
+			## rounding on either side of the boundary can't be trusted
+			## to land on the "excluded" side reliably without one).
+			## Horizontal-member wrap-coverage task, 2026-07-15: adding
+			## TMS's own BasePlatformCollision to this group made EVERY
+			## tether calculation register a spurious detour around the
+			## plate the tether is physically mounted to and starts
+			## inside of -- confirmed via a plain, obstacle-free
+			## --rope-test run reporting wrap_detour_length_meters >
+			## direct distance, and confirmed this crosses the too-short
+			## block's own threshold immediately on a fresh undock (2m
+			## paid out, zero slack): detour_length 2.0506 > tether_length
+			## 2.00, which would block ALL movement right after undocking
+			## with no real obstacle anywhere nearby. A member enclosing
+			## the anchor can never be a genuine routing obstacle for a
+			## rope that starts inside it, so this is a permanent,
+			## once-at-_ready() exclusion (the anchor -- this node's own
+			## global position -- never moves during gameplay), not a
+			## per-frame check. Only ever actually excludes TMS's own
+			## BasePlatformCollision in practice, since every other
+			## member (including Manifold's/Jacket's own base plates) sits
+			## many meters from the anchor, which always lives at TMS.
+			var anchor_local: Vector3 = member_transform_inverse * global_transform.origin
+			var margined_half_extents: Vector3 = half_extents + Vector3.ONE * ANCHOR_EXCLUSION_MARGIN_METERS
+			var anchor_inside_member: bool = (
+				absf(anchor_local.x) <= margined_half_extents.x
+				and absf(anchor_local.y) <= margined_half_extents.y
+				and absf(anchor_local.z) <= margined_half_extents.z
+			)
+			if anchor_inside_member:
+				continue
+			## Plate-like/post-like classification (2026-07-15
+			## wide-flat-plate edge-routing fix) -- see this task's own
+			## root-cause report: a post (two axes small relative to the
+			## third, e.g. TMS's own 0.1125/1.5/0.1125) only ever needs a
+			## single-face push to clear a whole rope segment, since its
+			## cross-section is small in every horizontal direction. A
+			## plate (exactly ONE axis small relative to the other two,
+			## e.g. Manifold's 1.75/0.15/1.75) does not -- its "face" is
+			## enormous relative to its thickness, so pushing one point to
+			## sit exactly on that face doesn't get the ROPE (the curve
+			## around it) clear of the plate's much wider footprint.
+			## Computed once here, not per-frame -- a member's shape never
+			## changes after scene load, same assumption every other
+			## cached field on this dict already makes. min_extent*3 <
+			## BOTH other extents is a simple, scale-invariant test:
+			## correctly classifies every member currently in the scene
+			## (verified against TMS/Manifold/Jacket's actual post and
+			## plate dimensions) without hand-tuning per structure.
+			var extents_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
+			var thin_axis: int = 0
+			for axis_index in range(1, 3):
+				if extents_by_axis[axis_index] < extents_by_axis[thin_axis]:
+					thin_axis = axis_index
+			var min_extent: float = extents_by_axis[thin_axis]
+			var other_extent_a: float = extents_by_axis[(thin_axis + 1) % 3]
+			var other_extent_b: float = extents_by_axis[(thin_axis + 2) % 3]
+			var is_plate_like: bool = min_extent * PLATE_ASPECT_RATIO_THRESHOLD < other_extent_a and min_extent * PLATE_ASPECT_RATIO_THRESHOLD < other_extent_b
 			_wrap_members.append({
 				"transform": member_transform,
-				"transform_inverse": member_transform.affine_inverse(),
-				"half_extents": ((node as CollisionShape3D).shape as BoxShape3D).size * 0.5,
+				"transform_inverse": member_transform_inverse,
+				"half_extents": half_extents,
+				"is_plate_like": is_plate_like,
+				"thin_axis": thin_axis,
 			})
 
 	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
@@ -1209,6 +1378,26 @@ func _tube_ring(center: Vector3, tangent: Vector3, side_a: Vector3) -> PackedVec
 ## instead of the direct anchor->end distance, which is what actually
 ## produces the drape.
 func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_distance: float, delta: float) -> PackedVector3Array:
+	## Geometry-aware routing (tether-hard-pivot branch) -- computed
+	## FIRST, before anything else in this function: _find_via_point
+	## only needs anchor/end (no dependency on anything computed
+	## later). Reused for two independent things below: (1) the
+	## piecewise-catenary REFERENCE curve's soft blend target
+	## (unchanged from the prior two attempts on this branch), and (2)
+	## RovState.wrap_detour_length_meters, published here directly now
+	## that the pin/episode state machine that used to own this
+	## publish call has been removed (see this task's own segment-based
+	## multi-point contact work) -- rov_controller.gd's "genuinely too
+	## short" detour-distance block still needs this every frame
+	## regardless of which live-enforcement mechanism is in use.
+	var obstacle: Dictionary = _find_via_point(anchor, end)
+	RovState.wrap_detour_length_meters = anchor.distance_to(obstacle["via_point"]) + obstacle["via_point"].distance_to(end) if obstacle["found"] else -1.0
+	## Frame-level prefilter (see PREFILTER_MARGIN_METERS' own comment)
+	## -- built ONCE per frame, off last frame's settled _rope_points,
+	## and reused by every iteration's segment-vs-box pass below rather
+	## than re-testing all 12 members from scratch 16 times/frame.
+	var wrap_candidates: Array[Dictionary] = _build_wrap_candidates()
+
 	## Real slack (uncapped) drives perturbation_scale -- a taut tether
 	## should read as taut regardless of the visual cap below, and a
 	## tether with 50m of real slack should still feel fully "loose"
@@ -1253,6 +1442,27 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	var acceleration: Vector3 = (Vector3.DOWN * ROPE_GRAVITY_ACCEL * gravity_multiplier + current_accel) * perturbation_scale
 
 	var current_force_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.ZERO
+
+	## Reference-curve blend (added 2026-07-18) -- see
+	## REFERENCE_BLEND_STRENGTH's own comment for what this is testing.
+	## Computed ONCE per frame, not per substep/iteration: anchor, end,
+	## visual_length, and the effective force are all already fixed for
+	## the whole frame by this point, so recomputing the solve every
+	## iteration would just be repeated work for an identical answer.
+	## gravity_accel here is ROPE_GRAVITY_ACCEL * gravity_multiplier
+	## (the SAME scaled weight the live Verlet step below actually
+	## integrates, see acceleration above), not the bare constant --
+	## keeps the reference curve's own force model consistent with what
+	## the chain is actually being pulled by, rather than a different,
+	## unscaled physical assumption. Moved up here (2026-07-15,
+	## wrap-aware reseed task -- used to sit right before the reference-
+	## curve block further down) so the needs_reset/seed block below can
+	## also use it -- a pure reordering, no behavior change of its own:
+	## every input (gravity_multiplier, current_strength,
+	## current_direction_degrees) is already computed by this point
+	## either way.
+	var reference_force: Vector3 = CatenarySolver.compute_effective_force(ROPE_GRAVITY_ACCEL * gravity_multiplier, current_strength, current_direction_degrees)
+
 	var needs_reset: bool = (
 		_rope_points.size() != ROPE_POINT_COUNT
 		or _rope_points[ROPE_POINT_COUNT - 1].distance_to(end) > ROPE_TELEPORT_RESET_DISTANCE
@@ -1261,6 +1471,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		or _divergence_frame_count >= ROPE_DIVERGENCE_FRAME_COUNT
 	)
 	if needs_reset:
+		_reseed_count += 1
 		## Seeded with an approximate parabolic droop (the same shape
 		## the previous, non-simulated version of this tether drew)
 		## rather than a flat straight line -- a flat start requires
@@ -1305,36 +1516,59 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## azimuthal pass (reacting to the wrongly-aligned seed) was
 		## the direct cause, not the reseed logic or the radial clamp.
 		_rope_points.resize(ROPE_POINT_COUNT)
-		## seed_sag -- peak parabola depth, sized from the actual chain
-		## geometry rather than a flat visual_slack*0.5 guess (that guess
-		## predates real, uncapped slack and badly undershoots once
-		## slack can be many times the span). Modeled as an isoceles
-		## triangle: two straight sides of length visual_length/2 running
-		## from each pinned endpoint down to a single shared low point,
-		## spanning the same direct_distance base -- solving for the
-		## triangle's own height via Pythagoras (half_chain^2 = half_span^2
-		## + seed_sag^2) gives a depth that stays a good approximation of
-		## the old shallow-arc seed for small excess length (both scale
-		## as roughly sqrt(direct_distance * slack) there) while also
-		## staying well-defined and physically sane for excess length many
-		## times the span, unlike the shallow-arc formula it replaces
-		## (only valid for sag << span). Only an initial GUESS either way
-		## -- the constraint solve below refines the actual shape every
-		## frame after this against the real total_length target (though
-		## see BEND_STIFFNESS's own comment: at extreme slack-to-span
-		## ratios the converged length can settle measurably short of
-		## that target, a disclosed quality-of-convergence limitation,
-		## not a seeding problem).
-		var half_chain: float = visual_length * 0.5
-		var half_span: float = direct_distance * 0.5
-		var seed_sag: float = sqrt(maxf(half_chain * half_chain - half_span * half_span, 0.0))
-		_last_seed_sag = seed_sag
-		var seed_bow_dir: Vector3 = current_force_dir if current_force_dir != Vector3.ZERO else Vector3.DOWN
-		for i in range(ROPE_POINT_COUNT):
-			var t: float = float(i) / float(ROPE_POINT_COUNT - 1)
-			var point: Vector3 = anchor.lerp(end, t)
-			point += seed_bow_dir * seed_sag * 4.0 * t * (1.0 - t)
-			_rope_points[i] = point
+		## Wrap-aware reseed (2026-07-15) -- if a wrap is currently
+		## active (obstacle["found"], the same single-via-point
+		## _find_via_point result already computed at the top of this
+		## function and already driving the reference curve further
+		## down), seed straight from the existing piecewise-catenary
+		## machinery instead of the flat, obstacle-blind parabola below.
+		## Confirmed live: under continuous payout, reseed fires ~9-10
+		## times/second (see ROPE_RESEED_SLACK_DELTA_METERS), and every
+		## one of those previously discarded whatever wrap-corrected
+		## shape existed in favor of a fresh parabola with zero knowledge
+		## of the obstacle -- a wrap held fine at moderate slack, then
+		## visibly degraded as more slack paid out, exactly matching that
+		## reseed rate. _compute_piecewise_split/_solve_piecewise_catenary
+		## are the SAME functions the reference curve already uses a few
+		## lines down -- not new geometry, just reused one call earlier,
+		## for the SEED instead of only the blend target. Every other
+		## needs_reset trigger (teleport, current-redirect, divergence)
+		## still fires exactly as before; only what gets seeded, when a
+		## wrap happens to already be active, changes.
+		if obstacle["found"]:
+			var wrap_split: Dictionary = _compute_piecewise_split(anchor, obstacle["via_point"], end, visual_length)
+			_rope_points = _solve_piecewise_catenary(anchor, obstacle["via_point"], end, visual_length, reference_force, wrap_split)
+		else:
+			## seed_sag -- peak parabola depth, sized from the actual chain
+			## geometry rather than a flat visual_slack*0.5 guess (that guess
+			## predates real, uncapped slack and badly undershoots once
+			## slack can be many times the span). Modeled as an isoceles
+			## triangle: two straight sides of length visual_length/2 running
+			## from each pinned endpoint down to a single shared low point,
+			## spanning the same direct_distance base -- solving for the
+			## triangle's own height via Pythagoras (half_chain^2 = half_span^2
+			## + seed_sag^2) gives a depth that stays a good approximation of
+			## the old shallow-arc seed for small excess length (both scale
+			## as roughly sqrt(direct_distance * slack) there) while also
+			## staying well-defined and physically sane for excess length many
+			## times the span, unlike the shallow-arc formula it replaces
+			## (only valid for sag << span). Only an initial GUESS either way
+			## -- the constraint solve below refines the actual shape every
+			## frame after this against the real total_length target (though
+			## see BEND_STIFFNESS's own comment: at extreme slack-to-span
+			## ratios the converged length can settle measurably short of
+			## that target, a disclosed quality-of-convergence limitation,
+			## not a seeding problem).
+			var half_chain: float = visual_length * 0.5
+			var half_span: float = direct_distance * 0.5
+			var seed_sag: float = sqrt(maxf(half_chain * half_chain - half_span * half_span, 0.0))
+			_last_seed_sag = seed_sag
+			var seed_bow_dir: Vector3 = current_force_dir if current_force_dir != Vector3.ZERO else Vector3.DOWN
+			for i in range(ROPE_POINT_COUNT):
+				var t: float = float(i) / float(ROPE_POINT_COUNT - 1)
+				var point: Vector3 = anchor.lerp(end, t)
+				point += seed_bow_dir * seed_sag * 4.0 * t * (1.0 - t)
+				_rope_points[i] = point
 		_rope_prev_points = _rope_points
 		_seeded_slack = slack
 		_seeded_force_dir = current_force_dir
@@ -1382,30 +1616,18 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		if plane_seed.length() > 0.0001:
 			azimuthal_dir = line_dir.cross(plane_seed.normalized()).normalized()
 
-	## Reference-curve blend (added 2026-07-18) -- see
-	## REFERENCE_BLEND_STRENGTH's own comment for what this is testing.
-	## Computed ONCE per frame, not per substep/iteration: anchor, end,
-	## visual_length, and the effective force are all already fixed for
-	## the whole frame by this point, so recomputing the solve every
-	## iteration would just be repeated work for an identical answer.
-	## gravity_accel here is ROPE_GRAVITY_ACCEL * gravity_multiplier
-	## (the SAME scaled weight the live Verlet step below actually
-	## integrates, see acceleration above), not the bare constant --
-	## keeps the reference curve's own force model consistent with what
-	## the chain is actually being pulled by, rather than a different,
-	## unscaled physical assumption.
-	var reference_force: Vector3 = CatenarySolver.compute_effective_force(ROPE_GRAVITY_ACCEL * gravity_multiplier, current_strength, current_direction_degrees)
-
 	## Geometry-aware routing (tether-structure-collision branch, see
-	## _find_via_point's own header comment) -- checked BEFORE the
-	## single-segment solve below so a genuine obstacle gets a curve
-	## that actually routes around it instead of straight through it.
-	## _find_via_point updates _prev_end_world_for_sweep itself (both
-	## its found and not-found paths), not the caller here.
-	var obstacle: Dictionary = _find_via_point(anchor, end)
+	## _find_via_point's own header comment) -- `obstacle` was already
+	## computed at the very top of this function (see that call site's
+	## own comment for why), reused here rather than calling
+	## _find_via_point a second time. Checked before the single-segment
+	## solve below so a genuine obstacle gets a curve that actually
+	## routes around it instead of straight through it.
 	var reference_curve: PackedVector3Array
+	var wrap_split: Dictionary = {}
 	if obstacle["found"]:
-		reference_curve = _solve_piecewise_catenary(anchor, obstacle["via_point"], end, visual_length, reference_force)
+		wrap_split = _compute_piecewise_split(anchor, obstacle["via_point"], end, visual_length)
+		reference_curve = _solve_piecewise_catenary(anchor, obstacle["via_point"], end, visual_length, reference_force, wrap_split)
 	else:
 		reference_curve = CatenarySolver.solve(anchor, end, visual_length, reference_force, ROPE_POINT_COUNT)
 
@@ -1480,6 +1702,14 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		for iteration in range(ROPE_SUBSTEP_CONSTRAINT_ITERATIONS):
 			var forward: bool = sweep_toggle % 2 == 0
 			sweep_toggle += 1
+			## tether-hard-pivot (2026-07-15): back to the single,
+			## unmodified distance sweep -- the pin-aware split sweep
+			## from the two prior attempts on this branch is gone along
+			## with the rest of the pin/episode state machine (see
+			## segment_correction_ease_by_depth's own comment). Live
+			## wrap enforcement now happens entirely in
+			## _apply_segment_wrap_correction, at the end of this same
+			## iteration, not here.
 			_apply_distance_constraint_sweep(forward, segment_length, anchor, end)
 
 			## Bending constraint (Position-Based Dynamics, Muller et al.) --
@@ -1656,6 +1886,25 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 			## end of each iteration.
 			for j in range(1, ROPE_POINT_COUNT - 1):
 				_rope_points[j] = _rope_points[j].lerp(reference_curve[j], REFERENCE_BLEND_STRENGTH)
+
+			## tether-hard-pivot (2026-07-15, segment-based multi-point
+			## contact) -- true last word each iteration, after
+			## distance, bend, azimuthal, endpoint guard, AND the
+			## reference blend have all already run. Same "nothing runs
+			## after it to undo it" lesson the single-pin reorder fix
+			## (prior task on this branch) already proved necessary --
+			## kept here even though the mechanism it's protecting is
+			## now completely different (many possible live-corrected
+			## segments instead of one fixed pinned point).
+			_apply_segment_wrap_correction(wrap_candidates)
+
+	## True last word for the WHOLE frame, after every substep and every
+	## iteration within it -- see _apply_wrap_safety_pass' own comment
+	## for why the eased pass above, despite running many times per
+	## frame already, still isn't a hard guarantee under fast enough
+	## real motion. Reuses the same wrap_candidates prefilter built once
+	## at the top of this function.
+	_apply_wrap_safety_pass(wrap_candidates)
 
 	## Sustained-divergence detection (see ROPE_DIVERGENCE_ANGLE_THRESHOLD_DEG/
 	## ROPE_DIVERGENCE_FRAME_COUNT's own comments) -- computed once per
@@ -1837,7 +2086,7 @@ func _find_via_point(anchor: Vector3, end: Vector3) -> Dictionary:
 		if not hit["hit"]:
 			continue
 
-		var via_local: Vector3 = _compute_wrap_point_3d(seg_a, seg_b, half_extents, hit["t_min"], hit["t_max"], tether_tube_radius)
+		var via_local: Vector3 = _compute_wrap_point_3d(seg_a, seg_b, half_extents, hit["t_min"], hit["t_max"], tether_tube_radius, member["is_plate_like"], member["thin_axis"])
 		var via_world: Vector3 = member_transform * via_local
 		_prev_end_world_for_sweep = end_world
 		_has_prev_end_for_sweep = true
@@ -1846,6 +2095,331 @@ func _find_via_point(anchor: Vector3, end: Vector3) -> Dictionary:
 	_prev_end_world_for_sweep = end_world
 	_has_prev_end_for_sweep = true
 	return {"found": false}
+
+
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
+## -- frame-level prefilter for segment-based multi-point contact (see
+## segment_correction_ease_by_depth's own comment for the branch
+## history). Called once per frame, before the substep loop, off LAST
+## frame's settled _rope_points (this frame's own points don't exist
+## yet) -- returns the subset of _wrap_members whose conservative world
+## AABB overlaps the tether's own (expanded) bounding region, so
+## _apply_segment_wrap_correction's per-iteration, per-segment loop
+## only tests real nearby candidates instead of all 12 members
+## unconditionally, 16 times/frame. Both AABBs are conservative
+## (OVER-approximations, built from a box's local half-extents pushed
+## through the absolute value of its own transform's basis columns --
+## the standard OBB-to-AABB bound) rather than exact, which is exactly
+## right for a prefilter: false positives (a member tested per-segment
+## this frame that was never actually close enough to hit) only cost a
+## few extra cheap slab tests; the conservative bound guarantees no
+## false negatives.
+func _build_wrap_candidates() -> Array[Dictionary]:
+	var candidates: Array[Dictionary] = []
+	if _rope_points.size() < 2:
+		return candidates
+
+	var local_min: Vector3 = _rope_points[0]
+	var local_max: Vector3 = _rope_points[0]
+	for i in range(1, _rope_points.size()):
+		local_min = local_min.min(_rope_points[i])
+		local_max = local_max.max(_rope_points[i])
+	var local_center: Vector3 = (local_min + local_max) * 0.5
+	var local_half: Vector3 = (local_max - local_min) * 0.5
+
+	var tether_basis: Basis = global_transform.basis
+	var tether_world_center: Vector3 = global_transform * local_center
+	var tether_world_half: Vector3 = Vector3(
+		absf(tether_basis.x.x) * local_half.x + absf(tether_basis.y.x) * local_half.y + absf(tether_basis.z.x) * local_half.z,
+		absf(tether_basis.x.y) * local_half.x + absf(tether_basis.y.y) * local_half.y + absf(tether_basis.z.y) * local_half.z,
+		absf(tether_basis.x.z) * local_half.x + absf(tether_basis.y.z) * local_half.y + absf(tether_basis.z.z) * local_half.z,
+	) + Vector3.ONE * PREFILTER_MARGIN_METERS
+
+	for member in _wrap_members:
+		var member_transform: Transform3D = member["transform"]
+		var member_half: Vector3 = member["half_extents"]
+		var member_basis: Basis = member_transform.basis
+		var member_world_half: Vector3 = Vector3(
+			absf(member_basis.x.x) * member_half.x + absf(member_basis.y.x) * member_half.y + absf(member_basis.z.x) * member_half.z,
+			absf(member_basis.x.y) * member_half.x + absf(member_basis.y.y) * member_half.y + absf(member_basis.z.y) * member_half.z,
+			absf(member_basis.x.z) * member_half.x + absf(member_basis.y.z) * member_half.y + absf(member_basis.z.z) * member_half.z,
+		) + Vector3.ONE * tether_tube_radius
+
+		var center_delta: Vector3 = (tether_world_center - member_transform.origin).abs()
+		var combined_half: Vector3 = tether_world_half + member_world_half
+		if center_delta.x <= combined_half.x and center_delta.y <= combined_half.y and center_delta.z <= combined_half.z:
+			candidates.append(member)
+
+	return candidates
+
+
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
+## -- segment-based multi-point contact (2026-07-15), replacing the
+## single hard-pinned via-point from the two prior attempts on this
+## branch. Called once per ITERATION (not per substep), as the true
+## last word after every other constraint pass this iteration -- see
+## its own call site's comment for why that ordering matters.
+##
+## Tests every adjacent live-point pair against every candidate member
+## using the SAME _segment_intersects_box slab test _find_via_point
+## already uses for the single anchor-end line -- fully generic, no
+## changes needed to reuse it per live segment instead. Any segment
+## found penetrating gets BOTH its endpoints corrected (split the same
+## way _apply_distance_constraint_sweep splits its own corrections,
+## excluding the true anchor/end endpoints), toward the nearest
+## box-boundary point (with tether_tube_radius margin) to that
+## segment's own closest-approach point -- not toward one point
+## pre-designated as "the" contact. However many consecutive segments
+## actually touch a surface this frame get corrected; the "contact
+## region" this implements is whatever that turns out to be, not a
+## fixed size decided in advance.
+##
+## Tunneling guard: per-segment sweep_expand, built from each
+## ENDPOINT's own _rope_prev_points delta (same swept-AABB idea
+## _find_via_point already uses for the whole anchor-end line, just
+## computed per point instead of only at the tether's own end).
+## _rope_prev_points is updated once per SUBSTEP, not per iteration, so
+## both iterations within one substep read the same snapshot -- the
+## delta still grows correctly within the substep as _rope_points
+## itself gets corrected by iteration 1 before iteration 2 reads it,
+## just coarser than a true per-iteration history would be. Verified
+## via this task's own tunneling-guard-granularity test (see test
+## report) rather than assumed adequate.
+##
+## No persistent state, no ramp -- see segment_correction_ease_by_depth
+## for how the "does dropping the ramp reintroduce a snap" question was
+## resolved.
+## Shared segment-vs-box correction geometry -- used by both
+## _apply_segment_wrap_correction (eased, runs every iteration inside
+## every substep, the ongoing "smoother" role) and _apply_wrap_safety_pass
+## (unconditional, runs once at the true end of the whole frame, the
+## "hard guarantee" role added by this task, 2026-07-15). Neither
+## duplicates this geometry -- see each caller's own comment for why a
+## single eased pass, however many times it runs per frame, still can't
+## promise a non-penetrating END-OF-FRAME result under fast enough real
+## motion (confirmed via --rope-test-jitter: up to -0.15m surviving to
+## end-of-frame despite dozens of eased iterations already having run).
+##
+## hit_test_half_extents is whatever the intersection test itself runs
+## against -- the eased caller expands this for its own tunneling guard
+## (mid-substep sweep), the safety-pass caller passes the member's real,
+## unexpanded half_extents (it's checking an already-settled shape, not
+## sweeping across a substep, so there's nothing left to tunnel through).
+## target_half_extents is ALWAYS the member's real half_extents -- the
+## corrected position should land on the real surface regardless of
+## whatever the hit test itself was expanded by. ease=true reproduces
+## segment_correction_ease_by_depth's own depth-scaled ramp; ease=false
+## (the safety pass) returns the full correction regardless of depth.
+static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: Vector3, hit_test_half_extents: Vector3, target_half_extents: Vector3, tube_radius: float, ease: bool, ease_depth_meters: float, is_plate_like: bool, thin_axis: int) -> Dictionary:
+	var hit: Dictionary = _segment_intersects_box(seg_a_local, seg_b_local, -hit_test_half_extents, hit_test_half_extents)
+	if not hit["hit"]:
+		return {"hit": false}
+
+	## Same [t_min, t_max] widening _compute_wrap_point_3d does
+	## internally (WRAP_MIN_T_RANGE) -- duplicated here (rather than
+	## calling that function directly) because this also needs the
+	## intermediate closest-point-on-SEGMENT value for the correction-
+	## vector math below, which _compute_wrap_point_3d doesn't expose
+	## to its caller. Keeping both searches over the same widened range
+	## is what keeps "the point being corrected" and "the target it's
+	## corrected toward" describing the same neighborhood.
+	var t_min: float = hit["t_min"]
+	var t_max: float = hit["t_max"]
+	if t_max - t_min < WRAP_MIN_T_RANGE:
+		var mid: float = (t_min + t_max) * 0.5
+		t_min = clampf(mid - WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+		t_max = clampf(mid + WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+
+	var dir_local: Vector3 = seg_b_local - seg_a_local
+	var t_closest: float = clampf((-seg_a_local).dot(dir_local) / maxf(dir_local.length_squared(), 0.000001), t_min, t_max)
+	var closest_on_segment_local: Vector3 = seg_a_local + dir_local * t_closest
+	var margined_half_extents: Vector3 = target_half_extents + Vector3.ONE * tube_radius
+	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis)
+	var correction_local: Vector3 = via_local - closest_on_segment_local
+
+	if ease and correction_local.length() > 0.00001:
+		var ease_factor: float = clampf(correction_local.length() / ease_depth_meters, 0.0, 1.0)
+		correction_local *= ease_factor
+
+	return {"hit": true, "correction": correction_local}
+
+
+func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
+	if candidates.is_empty():
+		return
+
+	for i in range(0, ROPE_POINT_COUNT - 1):
+		var seg_a_local_tms: Vector3 = _rope_points[i]
+		var seg_b_local_tms: Vector3 = _rope_points[i + 1]
+		var seg_a_world: Vector3 = global_transform * seg_a_local_tms
+		var seg_b_world: Vector3 = global_transform * seg_b_local_tms
+		var delta_a_world: Vector3 = global_transform.basis * (seg_a_local_tms - _rope_prev_points[i])
+		var delta_b_world: Vector3 = global_transform.basis * (seg_b_local_tms - _rope_prev_points[i + 1])
+
+		for member in candidates:
+			var member_transform: Transform3D = member["transform"]
+			var member_transform_inverse: Transform3D = member["transform_inverse"]
+			var half_extents: Vector3 = member["half_extents"]
+
+			var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
+			var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
+			var delta_a_local: Vector3 = member_transform.basis.inverse() * delta_a_world
+			var delta_b_local: Vector3 = member_transform.basis.inverse() * delta_b_world
+			## Clamped -- see MAX_SWEEP_EXPAND_METERS' own comment. A
+			## real bug found via this task's own regression run (not
+			## the tunneling-guard-granularity test that was actually
+			## targeting it): _rope_prev_points can jump by many meters
+			## on a reseed frame (a point's stale pre-reset position vs.
+			## its brand-new seeded-shape position), producing a
+			## sweep_expand so large the detection box balloons well
+			## past the member's real size -- _segment_intersects_box
+			## then reports a spurious hit for a segment nowhere near
+			## the box, and the correction math below (which targets the
+			## box's REAL, unexpanded surface) computes a multi-meter
+			## bogus correction toward it. Confirmed via a plain
+			## current-flip regression scenario, far from any obstacle
+			## (max_point_jitter=11.13 at the exact frame after a
+			## current-reversal-triggered reseed).
+			var sweep_expand: Vector3 = Vector3(
+				clampf(maxf(absf(delta_a_local.x), absf(delta_b_local.x)), 0.0, MAX_SWEEP_EXPAND_METERS),
+				clampf(maxf(absf(delta_a_local.y), absf(delta_b_local.y)), 0.0, MAX_SWEEP_EXPAND_METERS),
+				clampf(maxf(absf(delta_a_local.z), absf(delta_b_local.z)), 0.0, MAX_SWEEP_EXPAND_METERS),
+			)
+			var expanded_half_extents: Vector3 = half_extents + sweep_expand
+
+			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"])
+			if not result["hit"]:
+				continue
+
+			var correction_local: Vector3 = result["correction"]
+			if correction_local.length() < 0.00001:
+				break
+
+			if _tether_debug_logging:
+				print("[EASED_PASS_DEBUG] seg=%d member_origin=%s correction_local=%s is_plate_like=%s" % [i, member_transform.origin, correction_local, member["is_plate_like"]])
+
+			var correction_world: Vector3 = member_transform.basis * correction_local
+			var correction_tms_local: Vector3 = global_transform.basis.inverse() * correction_world
+
+			## Split 50/50 between the segment's two points, same
+			## convention _apply_distance_constraint_sweep already uses
+			## -- except a true anchor/end endpoint (index 0 or
+			## ROPE_POINT_COUNT-1) never moves, so its share goes to
+			## the other point instead of being lost.
+			var move_a: bool = i != 0
+			var move_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
+			if move_a and move_b:
+				_rope_points[i] += correction_tms_local * 0.5
+				_rope_points[i + 1] += correction_tms_local * 0.5
+			elif move_a:
+				_rope_points[i] += correction_tms_local
+			elif move_b:
+				_rope_points[i + 1] += correction_tms_local
+
+			## First-hit early exit per segment -- same convention
+			## _find_via_point already uses for the whole anchor-end
+			## line, not a new design decision.
+			break
+
+
+## Hard-guarantee safety net (tether-hard-pivot, 2026-07-15 catch-up-
+## rate investigation) -- called ONCE, at the true end of _simulate_rope(),
+## after the entire substep/iteration loop above has already finished
+## (see that call site's own comment). segment_correction_ease_by_depth's
+## eased pass runs many times per frame (every iteration, every substep)
+## and is deliberately gentle for shallow penetration to avoid a visual
+## snap on ordinary, slower approaches -- confirmed via --rope-test-jitter
+## that this is still not a hard guarantee: fast enough real player
+## motion can leave a segment genuinely penetrating (not the cold-start-
+## only transient the ORIGINAL hard-gate investigation found) at the
+## point the frame's simulation stops. This pass re-tests the FRAME'S
+## FINAL, SETTLED segments (no sweep/tunneling expansion -- there's
+## nothing left to sweep across once the substeps are done) and applies
+## the FULL, unescaped correction (ease=false) to anything still
+## penetrating, guaranteeing the _rope_points this function publishes --
+## the same array the HUD, renderer, and obstacle-clearance checks all
+## read -- never has negative clearance, regardless of how fast anything
+## moved this frame. In the ordinary/slow case the eased passes above
+## have already fully resolved everything, so this finds nothing to do
+## and is a no-op; it only ever actually corrects anything in exactly the
+## case that would otherwise have been visible clipping. _safety_pass_engaged_count
+## increments whenever it actually corrects a segment, so a test can tell
+## "never needed it" apart from "needed it and it held."
+## WRAP_SAFETY_PASS_MAX_ITERATIONS -- a single sweep over segments
+## isn't enough on its own: a real regression run (dense Manifold post
+## cluster -- 4 posts + the top frame this same task's own Task 1 just
+## added, all close enough together to be simultaneous candidates for
+## the same segment) showed a segment fixed against one member's box
+## still left penetrating a DIFFERENT nearby member's box that the
+## single pass's first-hit-then-break convention never got to test that
+## same call -- confirmed via --tether-debug: _safety_pass_engaged_count
+## climbed continuously (1491 engagements over a 20s run) while
+## min_clearance_seen stayed negative the whole time, because each call
+## resolved whichever conflict it happened to test first and left the
+## other one for a LATER frame, never both within the same frame.
+## Looping here, re-testing everything each pass until nothing needs
+## correcting (or this cap), resolves multi-member conflicts within the
+## SAME frame instead of shuffling them across frames. 6 is generous
+## headroom above the largest realistic simultaneous-conflict count on
+## any structure in this scene (4 posts + 1 top frame = 5) while still
+## being a small, bounded, cheap loop in the common case, where it exits
+## after the first pass finds nothing left to correct.
+const WRAP_SAFETY_PASS_MAX_ITERATIONS: int = 6
+
+func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
+	if candidates.is_empty():
+		return
+
+	var engaged_this_call: bool = false
+	for safety_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
+		var corrected_this_iteration: bool = false
+		for i in range(0, ROPE_POINT_COUNT - 1):
+			var seg_a_local_tms: Vector3 = _rope_points[i]
+			var seg_b_local_tms: Vector3 = _rope_points[i + 1]
+			var seg_a_world: Vector3 = global_transform * seg_a_local_tms
+			var seg_b_world: Vector3 = global_transform * seg_b_local_tms
+
+			for member in candidates:
+				var member_transform: Transform3D = member["transform"]
+				var member_transform_inverse: Transform3D = member["transform_inverse"]
+				var half_extents: Vector3 = member["half_extents"]
+
+				var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
+				var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
+
+				var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, half_extents, half_extents, tether_tube_radius, false, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"])
+				if not result["hit"]:
+					continue
+
+				var correction_local: Vector3 = result["correction"]
+				if correction_local.length() < 0.00001:
+					break
+
+				if _tether_debug_logging:
+					print("[SAFETY_PASS_DEBUG] safety_iter=%d seg=%d member_origin=%s correction_local=%s is_plate_like=%s" % [safety_iteration, i, member_transform.origin, correction_local, member["is_plate_like"]])
+
+				var correction_world: Vector3 = member_transform.basis * correction_local
+				var correction_tms_local: Vector3 = global_transform.basis.inverse() * correction_world
+
+				var move_a: bool = i != 0
+				var move_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
+				if move_a and move_b:
+					_rope_points[i] += correction_tms_local * 0.5
+					_rope_points[i + 1] += correction_tms_local * 0.5
+				elif move_a:
+					_rope_points[i] += correction_tms_local
+				elif move_b:
+					_rope_points[i + 1] += correction_tms_local
+				engaged_this_call = true
+				corrected_this_iteration = true
+
+				break
+
+		if not corrected_this_iteration:
+			break
+
+	if engaged_this_call:
+		_safety_pass_engaged_count += 1
 
 
 ## Standard slab-method segment-vs-AABB test (seg_a/seg_b in the box's
@@ -1913,7 +2487,7 @@ const WRAP_MIN_T_RANGE: float = 0.05
 ## from sweep_expand (the tunneling guard used only for detection, in
 ## _find_via_point) -- same two-margins-for-two-purposes split the
 ## original 2D version already used.
-static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, t_min: float, t_max: float, margin: float) -> Vector3:
+static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, t_min: float, t_max: float, margin: float, is_plate_like: bool, thin_axis: int) -> Vector3:
 	if t_max - t_min < WRAP_MIN_T_RANGE:
 		var mid: float = (t_min + t_max) * 0.5
 		t_min = clampf(mid - WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
@@ -1927,7 +2501,7 @@ static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 	var t: float = clampf((-seg_a).dot(dir) / maxf(dir.length_squared(), 0.000001), t_min, t_max)
 	var closest: Vector3 = seg_a + dir * t
 	var margined_half_extents: Vector3 = half_extents + Vector3.ONE * margin
-	return _closest_point_on_box_boundary_3d(closest, margined_half_extents)
+	return _closest_point_on_box_boundary_3d(closest, margined_half_extents, is_plate_like, thin_axis)
 
 
 ## Closest point on a 3D axis-aligned box's own BOUNDARY (not just
@@ -1940,7 +2514,43 @@ static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 ## smaller remaining margin to its nearest face. Direct 3D
 ## generalization of the previous 2D version -- same algorithm, one
 ## more axis to compare.
-static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3) -> Vector3:
+##
+## is_plate_like/thin_axis (2026-07-15 wide-flat-plate edge-routing
+## fix -- see this task's own root-cause report): the face push above
+## is correct and sufficient for post-like members (both OTHER axes
+## are already small, so a face push alone clears a whole rope
+## segment) but not for plate-like ones -- a plate's face is enormous
+## relative to its thickness, so parking one point exactly on that
+## huge flat surface doesn't get the rope (the curve around that
+## point) clear of the plate's much wider footprint. Confirmed via a
+## live-reported bug: a dead-center approach to a wide flat plate
+## converged fine with perfectly symmetric input, but a WEAK current
+## was enough to break it into real, persistent penetration -- the
+## face-only logic above never looks at the point's lateral (wide-
+## axis) position at all once the thin axis wins the margin comparison,
+## so a small, real asymmetry was simply being ignored rather than
+## acted on. This pass adds a second, lateral nudge ONLY for plate-like
+## members, and ONLY when the point sits within
+## EDGE_BIAS_DEAD_ZONE_FRACTION of true lateral center on BOTH wide
+## axes -- away from that dead zone (point already naturally off-
+## center, the common/realistic case), nothing here changes. The nudge
+## reinforces whichever wide axis the point already leans toward (even
+## marginally), rather than picking an arbitrary direction, and moves
+## it toward that axis's own dead-zone boundary -- not the box's true
+## edge outright, which would risk an oversized single-call snap.
+## Deliberately NOT eased in here -- returns the full target every
+## call, and lets the EXISTING outer ease_factor scaling in
+## _compute_segment_wrap_correction (based on the TOTAL correction_local
+## length, which now includes this lateral component when it applies)
+## handle gradual convergence uniformly for the whole correction
+## vector, exactly the same way it already does for the thin-axis-only
+## case today -- avoids a second, independent easing mechanism
+## fighting or compounding with the first. Post-like members never
+## enter this branch at all, by construction -- zero behavior change
+## for the already-validated post/jitter test suite.
+const EDGE_BIAS_DEAD_ZONE_FRACTION: float = 0.15
+
+static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0) -> Vector3:
 	var clamped: Vector3 = Vector3(
 		clampf(point.x, -half_extents.x, half_extents.x),
 		clampf(point.y, -half_extents.y, half_extents.y),
@@ -1956,6 +2566,33 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 			clamped.y = half_extents.y if point.y >= 0.0 else -half_extents.y
 		else:
 			clamped.z = half_extents.z if point.z >= 0.0 else -half_extents.z
+
+		if is_plate_like:
+			var wide_axis_a: int = (thin_axis + 1) % 3
+			var wide_axis_b: int = (thin_axis + 2) % 3
+			var point_by_axis: PackedFloat32Array = PackedFloat32Array([point.x, point.y, point.z])
+			var half_extent_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
+
+			var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
+			var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
+			## Reinforces whichever wide axis the point is already
+			## (even marginally) closer to being off-center in, rather
+			## than an arbitrary tie-break -- see this function's own
+			## comment on why this is what makes a small, real
+			## asymmetry (a weak current, imperfect centering) actually
+			## matter instead of being silently ignored.
+			var chosen_axis: int = wide_axis_a if lateral_fraction_a >= lateral_fraction_b else wide_axis_b
+			var chosen_fraction: float = maxf(lateral_fraction_a, lateral_fraction_b)
+
+			if chosen_fraction < EDGE_BIAS_DEAD_ZONE_FRACTION:
+				var chosen_half_extent: float = half_extent_by_axis[chosen_axis]
+				var chosen_point_value: float = point_by_axis[chosen_axis]
+				var dead_zone_boundary: float = chosen_half_extent * EDGE_BIAS_DEAD_ZONE_FRACTION
+				var target_value: float = dead_zone_boundary if chosen_point_value >= 0.0 else -dead_zone_boundary
+				match chosen_axis:
+					0: clamped.x = target_value
+					1: clamped.y = target_value
+					_: clamped.z = target_value
 	return clamped
 
 
@@ -1971,22 +2608,37 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 ## free: the moment _find_via_point stops finding an obstacle, next
 ## frame's caller just goes back to the plain CatenarySolver.solve()
 ## call with no explicit transition code needed anywhere.
-func _solve_piecewise_catenary(anchor: Vector3, via_point: Vector3, end: Vector3, visual_length: float, reference_force: Vector3) -> PackedVector3Array:
+## Point-count/length split for a via-point detour, used by the
+## reference curve (_solve_piecewise_catenary). Prior attempts on this
+## branch also shared this split with the live chain's own hard pin
+## (tether-hard-pivot branch, see _apply_segment_wrap_correction's own
+## comment for the segment-based mechanism that replaced it) -- now
+## only the reference curve reads this, since the live chain no longer
+## has a single designated via-point index of its own to keep in
+## agreement.
+## n_a + n_b == ROPE_POINT_COUNT + 1 (via_point shared as segment A's
+## last point AND segment B's first point, de-duplicated by callers) --
+## split proportional to length, same reasoning CatenarySolver.solve
+## already uses internally for its own by-arc-length sampling.
+## Floored/ceiled so neither segment ever drops below
+## CatenarySolver.solve's own 2-point minimum, even for a very
+## lopsided length split.
+static func _compute_piecewise_split(anchor: Vector3, via_point: Vector3, end: Vector3, visual_length: float) -> Dictionary:
 	var dist_a: float = anchor.distance_to(via_point)
 	var dist_b: float = via_point.distance_to(end)
 	var total_dist: float = maxf(dist_a + dist_b, 0.0001)
 	var length_a: float = visual_length * dist_a / total_dist
 	var length_b: float = visual_length - length_a
-
-	## n_a + n_b == ROPE_POINT_COUNT + 1 (via_point shared as segment
-	## A's last point AND segment B's first point, de-duplicated
-	## below) -- split proportional to length, same reasoning
-	## CatenarySolver.solve already uses internally for its own
-	## by-arc-length sampling. Floored/ceiled so neither segment ever
-	## drops below CatenarySolver.solve's own 2-point minimum, even for
-	## a very lopsided length split.
 	var n_a: int = clampi(roundi(float(ROPE_POINT_COUNT + 1) * length_a / visual_length), 2, ROPE_POINT_COUNT - 1)
 	var n_b: int = ROPE_POINT_COUNT + 1 - n_a
+	return {"n_a": n_a, "n_b": n_b, "length_a": length_a, "length_b": length_b}
+
+
+func _solve_piecewise_catenary(anchor: Vector3, via_point: Vector3, end: Vector3, visual_length: float, reference_force: Vector3, split: Dictionary) -> PackedVector3Array:
+	var n_a: int = split["n_a"]
+	var n_b: int = split["n_b"]
+	var length_a: float = split["length_a"]
+	var length_b: float = split["length_b"]
 
 	var curve_a: PackedVector3Array = CatenarySolver.solve(anchor, via_point, length_a, reference_force, n_a)
 	var curve_b: PackedVector3Array = CatenarySolver.solve(via_point, end, length_b, reference_force, n_b)
@@ -2035,3 +2687,5 @@ func _apply_distance_constraint_sweep(forward: bool, segment_length: float, anch
 	## a correction each time.
 	_rope_points[0] = anchor
 	_rope_points[ROPE_POINT_COUNT - 1] = end
+
+

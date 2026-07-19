@@ -143,7 +143,12 @@ func _run_case(label: String, box_transform: Transform3D, box_half_extents: Vect
 		print("[OBB_TEST] %s: PASS (correctly detected no intersection)" % label)
 		return
 
-	var via_local: Vector3 = TmsScript._compute_wrap_point_3d(seg_a, seg_b, box_half_extents, hit["t_min"], hit["t_max"], MARGIN)
+	## is_plate_like=false, thin_axis=0 -- this suite tests the generic
+	## OBB segment-intersection geometry with synthetic boxes, unrelated
+	## to the plate/post shape classification (2026-07-15 edge-routing
+	## fix), so it passes the no-op defaults to keep its own existing
+	## pass/fail expectations unchanged.
+	var via_local: Vector3 = TmsScript._compute_wrap_point_3d(seg_a, seg_b, box_half_extents, hit["t_min"], hit["t_max"], MARGIN, false, 0)
 	var via_world: Vector3 = box_transform * via_local
 
 	## Surface check: the wrap point should sit ON the margined box
