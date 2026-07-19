@@ -431,14 +431,36 @@ func _ready() -> void:
 		## (world Y -25) steeply down to the post (world Y -47.7,
 		## standing on the seabed), so continuing PAST the post along
 		## the same ray drives the ROV even deeper, straight toward/into
-		## the seabed at K as small as ~1.05-1.1 -- confirmed via a
-		## first pass at this test where linear_velocity stayed pinned
-		## at ~1e-5 m/s despite a real 9N applied force every tick, which
-		## only makes sense as ground-contact absorbing the force, not
-		## anything tether-related. --rope-test-offset= (if passed)
-		## overrides this entirely for iterating on a safe, close-to-
-		## the-post point by hand instead.
-		_offset = _offset_before_obstacle_block if _offset_explicitly_set else MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE * _jitter_approach
+		## the seabed. _jitter_approach=1.15 was believed to be far
+		## enough past the post to avoid this, but was never actually
+		## checked against the real seabed height function -- re-derived
+		## numerically during the tether-hard-pivot-autofix Phase 1
+		## runtime-verification pass (2026-07-19): at K=1.15 applied to
+		## all three axes, the point lands at world Y=-51.1, ~0.9m BELOW
+		## the seabed's own local surface height (~-50.2 at that XZ) --
+		## still embedded, just less deeply than smaller K. This is what
+		## a live headless run of --rope-test-jitter actually showed:
+		## linear_velocity pinned at ~1e-5 m/s for the full 18s run
+		## despite the constant 9N wobble force, and block_engagements=0
+		## the entire time -- ground-contact absorbing the force exactly
+		## like the original K~1.05-1.1 finding described, meaning the
+		## too-short detour block and wrap correction were never actually
+		## exercised by this test at all. Fix: scale ONLY the X/Z (the
+		## along-ground components) by _jitter_approach and leave Y fixed
+		## at the post's own center height (world Y=-47.7, 2.5m clear of
+		## the seabed and centered in the post's own 4m vertical span) --
+		## preserves "continue past the post horizontally" without ever
+		## re-introducing the vertical ray-extrapolation that drives
+		## underground. Re-verified via the same seabed height_at() math:
+		## clearance_above_seabed=2.55m at this geometry, comfortable.
+		## --rope-test-offset= (if passed) still overrides this entirely
+		## for iterating on a hand-picked point instead.
+		var manifold_post_approach_xz_only: Vector3 = Vector3(
+			MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE.x * _jitter_approach,
+			MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE.y,
+			MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE.z * _jitter_approach,
+		)
+		_offset = _offset_before_obstacle_block if _offset_explicitly_set else manifold_post_approach_xz_only
 		_slack = _jitter_slack
 		_jitter_base_offset = _offset
 		_obstacle_check_center = MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE
