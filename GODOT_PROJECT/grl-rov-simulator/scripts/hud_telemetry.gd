@@ -56,6 +56,9 @@ extends Control
 @export var tether_clearance_session_label_path: NodePath
 @export var tether_wrap_status_label_path: NodePath
 @export var tether_safety_pass_label_path: NodePath
+## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix, penetration-log
+## task). See _update_repeat_offender_readout's own comment.
+@export var repeat_offender_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -98,6 +101,14 @@ const CLEARANCE_UNKNOWN_COLOR: Color = Color(0.7, 0.7, 0.7, 1.0)
 const STATUS_IDLE_COLOR: Color = Color(0.6, 0.6, 0.6, 1.0)
 const STATUS_ACTIVE_COLOR: Color = TURNS_OK_COLOR
 
+## Automatic penetration event log (playtest-diagnostics task) -- how
+## often a "still penetrating" line gets written while a single
+## penetration event is ongoing, so a multi-second dip doesn't spam one
+## line per frame. The transition-to-penetrating and transition-to-
+## clear lines are ALWAYS written regardless of this throttle -- only
+## the in-between "still going" lines are rate-limited.
+const PENETRATION_LOG_THROTTLE_SECONDS: float = 0.5
+
 var depth_label: Label
 var heading_label: Label
 var altitude_label: Label
@@ -114,10 +125,21 @@ var tether_clearance_worst_label: Label
 var tether_clearance_session_label: Label
 var tether_wrap_status_label: Label
 var tether_safety_pass_label: Label
+var repeat_offender_label: Label
 
 var _rov: Node3D
 var _tms: Node
 var _turns_dot_color: Color = TURNS_OK_COLOR
+
+## Elapsed seconds since THIS SCRIPT's own _ready() (i.e. since the game
+## session started) -- unlike _run_elapsed_seconds below, this never
+## resets on undock. Exists specifically for the penetration log's own
+## "session-relative timestamp" field (see this task's own brief), which
+## needs a single continuously-increasing clock spanning the whole
+## PLAYTEST_PENETRATION_LOG_*.txt file, not a per-run one that would
+## restart at zero (and produce duplicate/out-of-order timestamps) every
+## time the pilot redocks and undocks again.
+var _session_elapsed_seconds: float = 0.0
 
 ## Running minimum of tms.gd's live_clearance_meters since the last
 ## reset (undock, or the manual reset_tether_clearance key) -- exists
@@ -184,6 +206,33 @@ var _safety_pass_count_baseline: int = 0
 ## on the very first frame.
 var _prev_docked: bool = false
 
+## Automatic penetration event log (playtest-diagnostics task) -- opened
+## once in _ready(), kept open (not reopened per write) for the whole
+## session, one PLAYTEST_PENETRATION_LOG_<timestamp>.txt file per game
+## session (see _ready()'s own comment for the exact path/naming). null
+## if the file couldn't be opened (e.g. a locked/read-only project
+## directory) -- _log_penetration_event guards every write on this so a
+## logging failure degrades to "no log this session" rather than a
+## script error interrupting actual gameplay.
+var _log_file: FileAccess = null
+## Read-only, per-frame state machine mirroring live_clearance_meters'
+## own >0/<=0 sign -- NOT a duplicate of any simulation state, purely
+## this script's own bookkeeping for when to write START/ongoing/END
+## log lines. is_inf(live) (no rope this frame, e.g. docked) counts as
+## "not penetrating" so a dangling event gets a clean END line instead
+## of staying open forever across a dock.
+var _log_prev_penetrating: bool = false
+var _log_event_start_session_elapsed: float = 0.0
+var _log_next_ongoing_write_session_elapsed: float = 0.0
+
+## REPEAT OFFENDER tracking (playtest-diagnostics task) -- counts
+## transitions into penetration (NOT every throttled log line) per
+## member name, so "how many separate times has this member been hit"
+## rather than "how many seconds total." Whichever member has the
+## highest count drives the HUD line; see
+## _update_repeat_offender_readout's own comment.
+var _penetration_event_count_by_member: Dictionary = {}
+
 
 func _ready() -> void:
 	_rov = get_node(rov_path)
@@ -204,6 +253,7 @@ func _ready() -> void:
 	tether_clearance_session_label = get_node(tether_clearance_session_label_path)
 	tether_wrap_status_label = get_node(tether_wrap_status_label_path)
 	tether_safety_pass_label = get_node(tether_safety_pass_label_path)
+	repeat_offender_label = get_node(repeat_offender_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -219,6 +269,34 @@ func _ready() -> void:
 	## existed.
 	_safety_pass_count_baseline = _tms.get("_safety_pass_engaged_count")
 	_prev_safety_pass_total = _safety_pass_count_baseline
+
+	## Timestamped filename (year/month/day_hour/minute/second, ":" -free
+	## for Windows path safety) so a new session never overwrites a
+	## previous one -- see this task's own brief ("one file per game
+	## session, timestamped filename"). Written to res:// (the project
+	## root, GODOT_PROJECT/grl-rov-simulator/ -- the exact location named
+	## in this task's own brief) rather than user://: this project has no
+	## export build yet (every FileAccess.open in this codebase already
+	## assumes an editor/uncompiled run, same as e.g.
+	## _debug_screenshot.gd's own output path), and the brief specifically
+	## wants this sitting next to the project for Snyman to find directly,
+	## not buried in Godot's per-OS user-data directory. WRITE mode
+	## creates a fresh, empty file (there is no distinct "append" FileAccess
+	## mode in Godot -- keeping this single handle open for the whole
+	## session and never reopening it is what makes every subsequent
+	## store_line/store_string call behave as an append). flush() is
+	## called after every write (see _log_penetration_event) rather than
+	## only at session end, so a crash or force-quit doesn't lose
+	## already-recorded events.
+	var dt: Dictionary = Time.get_datetime_dict_from_system()
+	var log_path: String = "res://PLAYTEST_PENETRATION_LOG_%04d%02d%02d_%02d%02d%02d.txt" % [dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second]
+	_log_file = FileAccess.open(log_path, FileAccess.WRITE)
+	if _log_file != null:
+		_log_file.store_line("=== PLAYTEST PENETRATION LOG === session start %04d-%02d-%02d %02d:%02d:%02d" % [dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second])
+		_log_file.store_line("Columns: [T+session-seconds] EVENT clearance member pos vel wrap route/straight safety_pass tether_length")
+		_log_file.flush()
+	else:
+		push_warning("hud_telemetry.gd: could not open penetration log at %s (error %d) -- this session will not be logged to file" % [log_path, FileAccess.get_open_error()])
 
 
 func _process(delta: float) -> void:
@@ -266,6 +344,7 @@ func _update_clearance_readout(delta: float) -> void:
 		tether_clearance_label.add_theme_color_override("font_color", _clearance_color(live))
 
 	_run_elapsed_seconds += delta
+	_session_elapsed_seconds += delta
 
 	## Auto-reset on undock (falling edge of RovState.docked) -- a
 	## fresh mission run shouldn't inherit the previous run's worst
@@ -321,7 +400,11 @@ func _update_clearance_readout(delta: float) -> void:
 	_format_worst_label(tether_clearance_session_label, "WORST THIS SESSION", _session_worst_clearance_meters, _session_worst_clearance_member, _session_worst_clearance_position, _session_worst_clearance_elapsed_seconds)
 
 	_update_wrap_status_readout(live)
-	_update_safety_pass_readout()
+	var safety_pass_status: Dictionary = _compute_safety_pass_status()
+	_update_safety_pass_readout(safety_pass_status["engaged_this_frame"], safety_pass_status["this_run_count"])
+
+	_update_penetration_log(live, live_member, safety_pass_status)
+	_update_repeat_offender_readout()
 
 
 ## Shared by the run-worst and session-worst labels -- both display the
@@ -389,24 +472,143 @@ func _update_wrap_status_readout(live: float) -> void:
 		tether_wrap_status_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
 
 
-## Reads tms.gd's own _safety_pass_engaged_count (a lifetime total that
-## script never resets on its own -- see that var's own comment there)
-## -- see _prev_safety_pass_total/_safety_pass_count_baseline's own
-## comments for how "engaged this frame" and "this run" are both
-## derived from that single total without reimplementing or duplicating
-## anything _apply_wrap_safety_pass itself already tracks.
-func _update_safety_pass_readout() -> void:
-	var total: int = _tms.get("_safety_pass_engaged_count")
-	var engaged_this_frame: bool = total != _prev_safety_pass_total
-	_prev_safety_pass_total = total
-	var this_run_count: int = total - _safety_pass_count_baseline
-
+## Pure formatter -- see _compute_safety_pass_status (the caller, in
+## _update_clearance_readout) for where engaged_this_frame/this_run_count
+## actually come from. Split into a compute step + this formatter
+## (playtest-diagnostics task, was previously one function that both
+## computed AND displayed) specifically so _update_penetration_log can
+## read the exact same "engaged this frame" edge this label shows,
+## without a second, independent read of tms.gd's own
+## _safety_pass_engaged_count racing this one for who gets to consume
+## the frame-to-frame diff first.
+func _update_safety_pass_readout(engaged_this_frame: bool, this_run_count: int) -> void:
 	if engaged_this_frame:
 		tether_safety_pass_label.text = "SAFETY PASS: ENGAGED  (this run: %d)" % this_run_count
 		tether_safety_pass_label.add_theme_color_override("font_color", STATUS_ACTIVE_COLOR)
 	else:
 		tether_safety_pass_label.text = "SAFETY PASS: idle  (this run: %d)" % this_run_count
 		tether_safety_pass_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
+
+
+## Reads tms.gd's own _safety_pass_engaged_count (a lifetime total that
+## script never resets on its own -- see that var's own comment there)
+## -- see _prev_safety_pass_total/_safety_pass_count_baseline's own
+## comments for how "engaged this frame" and "this run" are both
+## derived from that single total without reimplementing or duplicating
+## anything _apply_wrap_safety_pass itself already tracks. Called ONCE
+## per frame from _update_clearance_readout, result shared by the HUD
+## label (_update_safety_pass_readout) and the penetration log
+## (_update_penetration_log).
+func _compute_safety_pass_status() -> Dictionary:
+	var total: int = _tms.get("_safety_pass_engaged_count")
+	var engaged_this_frame: bool = total != _prev_safety_pass_total
+	_prev_safety_pass_total = total
+	var this_run_count: int = total - _safety_pass_count_baseline
+	return {"engaged_this_frame": engaged_this_frame, "this_run_count": this_run_count}
+
+
+## Automatic penetration event log (playtest-diagnostics task) -- three
+## kinds of lines, all written through the same _write_log_line helper
+## so their field layout can never drift apart:
+##   START     -- the frame live crosses from >0 (or no reading) to <=0
+##   PENETRATING (ongoing) -- while still <=0, throttled to at most once
+##                            every PENETRATION_LOG_THROTTLE_SECONDS
+##   END       -- the frame live crosses back to >0 (or is_inf, e.g. an
+##                undock mid-penetration), includes the event's own
+##                total duration
+## Every field is read from an existing, already-established source of
+## truth (live/live_member/safety_pass_status are the caller's own
+## already-fetched values for THIS frame; _rov.global_position/
+## get("linear_velocity"), RovState.wrap_detour_length_meters,
+## RovState.tether_length_meters, and tms.gd's own _last_direct_distance
+## are read exactly the same way the HUD labels above already read
+## them) -- nothing here recomputes clearance, routing, or correction
+## state independently; see this task's own brief.
+func _update_penetration_log(live: float, live_member: String, safety_pass_status: Dictionary) -> void:
+	## is_inf(live) (no rope this frame) counts as "not penetrating" --
+	## see _log_prev_penetrating's own comment -- so a dock mid-
+	## penetration still closes the event out with a clean END line
+	## instead of leaving it open for the rest of the session.
+	var penetrating_now: bool = not is_inf(live) and live <= 0.0
+
+	if penetrating_now and not _log_prev_penetrating:
+		_log_event_start_session_elapsed = _session_elapsed_seconds
+		_log_next_ongoing_write_session_elapsed = _session_elapsed_seconds + PENETRATION_LOG_THROTTLE_SECONDS
+		_write_log_line("START", live, live_member, safety_pass_status)
+		_penetration_event_count_by_member[live_member] = _penetration_event_count_by_member.get(live_member, 0) + 1
+	elif penetrating_now and _log_prev_penetrating:
+		if _session_elapsed_seconds >= _log_next_ongoing_write_session_elapsed:
+			_write_log_line("PENETRATING", live, live_member, safety_pass_status)
+			_log_next_ongoing_write_session_elapsed = _session_elapsed_seconds + PENETRATION_LOG_THROTTLE_SECONDS
+	elif not penetrating_now and _log_prev_penetrating:
+		var duration: float = _session_elapsed_seconds - _log_event_start_session_elapsed
+		## live_member is this FRAME's closest member, which may already
+		## read "" /a different member the instant clearance recovers
+		## past 0 -- the event's own member identity (who was actually
+		## penetrated) is whatever START recorded, not necessarily
+		## whatever's closest one frame later. is_inf(live) (cleared via
+		## undock, not via distance) has no real clearance value to log;
+		## 0.0 is printed for that case with an explicit note in the
+		## END line's own event label rather than a fabricated distance.
+		var end_live: float = live if not is_inf(live) else 0.0
+		_write_log_line("END (undocked)" if is_inf(live) else "END", end_live, live_member, safety_pass_status, duration)
+
+	_log_prev_penetrating = penetrating_now
+
+
+## Shared formatter for every log line kind -- see _update_penetration_log's
+## own comment for why every field here is a read of an already-
+## established source, not a recomputation.
+func _write_log_line(event_label: String, clearance: float, member: String, safety_pass_status: Dictionary, duration_seconds: float = -1.0) -> void:
+	if _log_file == null:
+		return
+	var pos: Vector3 = _rov.global_position
+	var vel: Vector3 = _rov.get("linear_velocity")
+	var detour_length: float = RovState.wrap_detour_length_meters
+	var wrap_active: bool = detour_length >= 0.0
+	var straight_length: float = _tms.get("_last_direct_distance")
+	var route_length: float = detour_length if wrap_active else straight_length
+	var wrap_field: String = ("ACTIVE(%s)" % member) if wrap_active else "INACTIVE"
+	var duration_suffix: String = "  duration=%.2fs" % duration_seconds if duration_seconds >= 0.0 else ""
+
+	_log_file.store_line(
+		"[T+%.3fs] %-10s clearance=%.4fm member=\"%s\" pos=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f,%.2f) wrap=%s route=%.2fm straight=%.2fm safety_pass_this_frame=%s safety_pass_total=%d tether_length=%.2fm%s" % [
+			_session_elapsed_seconds, event_label, clearance, member,
+			pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
+			wrap_field, route_length, straight_length,
+			"YES" if safety_pass_status["engaged_this_frame"] else "NO", safety_pass_status["this_run_count"],
+			RovState.tether_length_meters, duration_suffix,
+		]
+	)
+	## Flushed after every write, not just at session end -- see
+	## _log_file's own comment: a crash/force-quit mid-session shouldn't
+	## lose events that already happened.
+	_log_file.flush()
+
+
+## Compact HUD line (playtest-diagnostics task) -- whichever member has
+## the most penetration-event STARTS this session (see
+## _penetration_event_count_by_member's own comment: event count, not
+## total seconds penetrating), so a member that's been hit many brief
+## times outranks one hit once for a long time, which is the more
+## actionable signal for "is this a repeatable bug at one specific
+## spot." Shares the diagnostic column with the other clearance
+## readouts, single line, dim gray (no reading yet) until the first
+## penetration event of the session.
+func _update_repeat_offender_readout() -> void:
+	if _penetration_event_count_by_member.is_empty():
+		repeat_offender_label.text = "REPEAT OFFENDER: --"
+		repeat_offender_label.add_theme_color_override("font_color", CLEARANCE_UNKNOWN_COLOR)
+		return
+	var worst_member: String = ""
+	var worst_count: int = 0
+	for member_name in _penetration_event_count_by_member:
+		var count: int = _penetration_event_count_by_member[member_name]
+		if count > worst_count:
+			worst_count = count
+			worst_member = member_name
+	repeat_offender_label.text = "REPEAT OFFENDER: %s (%dx)" % [worst_member, worst_count]
+	repeat_offender_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
 
 
 ## Shared by both clearance labels above -- see CLEARANCE_YELLOW_THRESHOLD_METERS'

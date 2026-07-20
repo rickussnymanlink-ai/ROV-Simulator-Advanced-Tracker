@@ -3,3 +3,4 @@ godot.zip
 GODOT_PROJECT/.godot/
 GODOT_PROJECT/export_presets.cfg
 *.tmp
+GODOT_PROJECT/grl-rov-simulator/PLAYTEST_PENETRATION_LOG_*.txt
