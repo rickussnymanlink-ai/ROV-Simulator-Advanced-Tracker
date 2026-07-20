@@ -2369,6 +2369,9 @@ docked_status_label_path = NodePath("DockedStatusLabel")
 tether_taut_label_path = NodePath("TetherTautLabel")
 tether_clearance_label_path = NodePath("TetherClearanceLabel")
 tether_clearance_worst_label_path = NodePath("TetherClearanceWorstLabel")
+tether_clearance_session_label_path = NodePath("TetherClearanceSessionLabel")
+tether_wrap_status_label_path = NodePath("TetherWrapStatusLabel")
+tether_safety_pass_label_path = NodePath("TetherSafetyPassLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2506,9 +2509,38 @@ layout_mode = 1
 offset_left = 290.0
 offset_top = 398.0
 offset_right = 620.0
-offset_bottom = 420.0
+offset_bottom = 440.0
 theme_override_font_sizes/font_size = 16
 text = "WORST THIS RUN: --"
+
+[node name="TetherClearanceSessionLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 446.0
+offset_right = 620.0
+offset_bottom = 488.0
+theme_override_font_sizes/font_size = 16
+text = "WORST THIS SESSION: --"
+
+[node name="TetherWrapStatusLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 494.0
+offset_right = 620.0
+offset_bottom = 536.0
+theme_override_font_sizes/font_size = 16
+theme_override_colors/font_color = Color(0.6, 0.6, 0.6, 1)
+text = "WRAP: INACTIVE"
+
+[node name="TetherSafetyPassLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 542.0
+offset_right = 620.0
+offset_bottom = 564.0
+theme_override_font_sizes/font_size = 16
+theme_override_colors/font_color = Color(0.6, 0.6, 0.6, 1)
+text = "SAFETY PASS: idle"
 
 [node name="DockedStatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
