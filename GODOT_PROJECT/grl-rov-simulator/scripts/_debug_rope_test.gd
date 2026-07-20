@@ -159,6 +159,27 @@ var _obstacle_target_manifold_baseplate: bool = false
 const OBSTACLE_GRACE_PERIOD_SECONDS: float = 0.3
 var _obstacle_ever_penetrated: bool = false
 var _obstacle_min_clearance_seen: float = INF
+## Extends OBSTACLE_GRACE_PERIOD_SECONDS' own cold-start easing-transient
+## reasoning to a wrap that engages MID-RUN, not just the test's overall
+## start (tether-hard-pivot-autofix, 2026-07-19 sag-into-obstacle
+## investigation): a --rope-test-continuous-payout scenario where the
+## straight-line anchor->end never crosses anything (the actual sag-
+## into-obstacle bug this branch fixes) only discovers its wrap once
+## enough real sag has developed, which can be many seconds into the
+## run -- well outside the original grace window, which only ever
+## covered t=0. Confirmed via a live headless run that the SAME eased-
+## correction cold-start transient the t=0 case already produces (a
+## brief, single-frame, self-resolving negative dip while
+## segment_correction_ease_by_depth ramps up from zero, same order of
+## magnitude as the documented -0.067m t=0 case) also happens the first
+## time detour_length transitions from -1 (no wrap) to >=0 (wrap just
+## found) at ANY point in the run, not only at t=0 -- and, like the t=0
+## case, resolves within a fraction of a second and never recurs for
+## the rest of the run. Tracked via _wrap_newly_engaged_grace_until
+## (set by _log_rope_stats, which already reads detour_length every
+## tick) rather than duplicating that read here.
+var _wrap_newly_engaged_grace_until: float = -1.0
+var _prev_detour_active: bool = false
 ## Which box _log_obstacle_stats (and jitter mode's own per-tick
 ## penetration check) actually tests rope points against -- defaults
 ## to TMS's own post, overridden to MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE
@@ -728,6 +749,15 @@ func _log_rope_stats() -> void:
 	if _time_to_visible_sag < 0.0 and max_vertical_sag >= VISIBLE_SAG_THRESHOLD_METERS:
 		_time_to_visible_sag = _elapsed
 
+	## See _wrap_newly_engaged_grace_until's own comment -- a rising
+	## edge on detour_length (was inactive, now active) opens a fresh
+	## grace window, the same easing-transient reasoning
+	## OBSTACLE_GRACE_PERIOD_SECONDS already applies at t=0.
+	var detour_active_now: bool = RovState.wrap_detour_length_meters >= 0.0
+	if detour_active_now and not _prev_detour_active:
+		_wrap_newly_engaged_grace_until = _elapsed + OBSTACLE_GRACE_PERIOD_SECONDS
+	_prev_detour_active = detour_active_now
+
 	## Smoothness: angle between consecutive segments at each interior
 	## point -- 0 deg means that point sits exactly on the straight
 	## line between its neighbors (a perfectly smooth run), large
@@ -775,8 +805,10 @@ func _log_obstacle_stats(points: PackedVector3Array) -> void:
 	## See OBSTACLE_GRACE_PERIOD_SECONDS' own comment -- the cold-start
 	## easing transient right after the initial reseed is expected and
 	## excluded from the PASS/FAIL aggregate, though still printed below
-	## either way so the transient itself stays visible in the log.
-	var within_grace_period: bool = _elapsed < OBSTACLE_GRACE_PERIOD_SECONDS
+	## either way so the transient itself stays visible in the log. Also
+	## excludes the same transient right after a wrap NEWLY engages
+	## mid-run (see _wrap_newly_engaged_grace_until's own comment).
+	var within_grace_period: bool = _elapsed < OBSTACLE_GRACE_PERIOD_SECONDS or _elapsed < _wrap_newly_engaged_grace_until
 	if not within_grace_period:
 		_obstacle_min_clearance_seen = minf(_obstacle_min_clearance_seen, min_clearance)
 		if any_penetrating:

@@ -1378,26 +1378,6 @@ func _tube_ring(center: Vector3, tangent: Vector3, side_a: Vector3) -> PackedVec
 ## instead of the direct anchor->end distance, which is what actually
 ## produces the drape.
 func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_distance: float, delta: float) -> PackedVector3Array:
-	## Geometry-aware routing (tether-hard-pivot branch) -- computed
-	## FIRST, before anything else in this function: _find_via_point
-	## only needs anchor/end (no dependency on anything computed
-	## later). Reused for two independent things below: (1) the
-	## piecewise-catenary REFERENCE curve's soft blend target
-	## (unchanged from the prior two attempts on this branch), and (2)
-	## RovState.wrap_detour_length_meters, published here directly now
-	## that the pin/episode state machine that used to own this
-	## publish call has been removed (see this task's own segment-based
-	## multi-point contact work) -- rov_controller.gd's "genuinely too
-	## short" detour-distance block still needs this every frame
-	## regardless of which live-enforcement mechanism is in use.
-	var obstacle: Dictionary = _find_via_point(anchor, end)
-	RovState.wrap_detour_length_meters = anchor.distance_to(obstacle["via_point"]) + obstacle["via_point"].distance_to(end) if obstacle["found"] else -1.0
-	## Frame-level prefilter (see PREFILTER_MARGIN_METERS' own comment)
-	## -- built ONCE per frame, off last frame's settled _rope_points,
-	## and reused by every iteration's segment-vs-box pass below rather
-	## than re-testing all 12 members from scratch 16 times/frame.
-	var wrap_candidates: Array[Dictionary] = _build_wrap_candidates()
-
 	## Real slack (uncapped) drives perturbation_scale -- a taut tether
 	## should read as taut regardless of the visual cap below, and a
 	## tether with 50m of real slack should still feel fully "loose"
@@ -1443,25 +1423,54 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 
 	var current_force_dir: Vector3 = acceleration.normalized() if acceleration.length() > 0.0001 else Vector3.ZERO
 
-	## Reference-curve blend (added 2026-07-18) -- see
+	## Reference-curve blend force (added 2026-07-18) -- see
 	## REFERENCE_BLEND_STRENGTH's own comment for what this is testing.
-	## Computed ONCE per frame, not per substep/iteration: anchor, end,
-	## visual_length, and the effective force are all already fixed for
-	## the whole frame by this point, so recomputing the solve every
-	## iteration would just be repeated work for an identical answer.
 	## gravity_accel here is ROPE_GRAVITY_ACCEL * gravity_multiplier
 	## (the SAME scaled weight the live Verlet step below actually
 	## integrates, see acceleration above), not the bare constant --
 	## keeps the reference curve's own force model consistent with what
 	## the chain is actually being pulled by, rather than a different,
-	## unscaled physical assumption. Moved up here (2026-07-15,
-	## wrap-aware reseed task -- used to sit right before the reference-
-	## curve block further down) so the needs_reset/seed block below can
-	## also use it -- a pure reordering, no behavior change of its own:
-	## every input (gravity_multiplier, current_strength,
-	## current_direction_degrees) is already computed by this point
-	## either way.
+	## unscaled physical assumption. Computed here, BEFORE the via-point
+	## walk below (moved up on tether-hard-pivot-autofix, 2026-07-19) --
+	## the walk's own sag-aware crossing detection solves this SAME
+	## sagging catenary per leg (see _find_via_points' own comment), so
+	## it needs this force available before it runs, not just the
+	## blend/seed steps further down that used to be its only consumers.
 	var reference_force: Vector3 = CatenarySolver.compute_effective_force(ROPE_GRAVITY_ACCEL * gravity_multiplier, current_strength, current_direction_degrees)
+
+	## Geometry-aware routing (tether-hard-pivot branch, extended to a
+	## sag-aware multi-point walk on tether-hard-pivot-autofix,
+	## 2026-07-19 -- see _find_via_points' own header comment for both
+	## changes) -- computed once per frame, reused for three things
+	## below: (1) the piecewise-catenary REFERENCE curve's soft blend
+	## target, (2) the SEED when a wrap is already active (wrap-aware
+	## reseed), and (3) RovState.wrap_detour_length_meters, published
+	## here directly -- rov_controller.gd's "genuinely too short"
+	## detour-distance block needs the FULL polyline distance through
+	## every via-point the walk found, not just a single leg.
+	var obstacle: Dictionary = _find_via_points(anchor, end, total_length, reference_force)
+	## detour_polyline -- anchor, then every via-point the walk placed
+	## (in travel order, empty if none), then end. Built once here and
+	## reused by both the seed block and the reference-curve block below
+	## instead of each re-deriving it, so they can never disagree about
+	## which via-points are actually active this frame.
+	var detour_polyline: Array[Vector3] = [anchor]
+	if obstacle["found"]:
+		detour_polyline.append_array(obstacle["via_points"])
+	detour_polyline.append(end)
+	if obstacle["found"]:
+		var detour_length: float = 0.0
+		for i in range(detour_polyline.size() - 1):
+			detour_length += detour_polyline[i].distance_to(detour_polyline[i + 1])
+		RovState.wrap_detour_length_meters = detour_length
+	else:
+		RovState.wrap_detour_length_meters = -1.0
+
+	## Frame-level prefilter (see PREFILTER_MARGIN_METERS' own comment)
+	## -- built ONCE per frame, off last frame's settled _rope_points,
+	## and reused by every iteration's segment-vs-box pass below rather
+	## than re-testing all 12 members from scratch 16 times/frame.
+	var wrap_candidates: Array[Dictionary] = _build_wrap_candidates()
 
 	var needs_reset: bool = (
 		_rope_points.size() != ROPE_POINT_COUNT
@@ -1516,19 +1525,20 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## azimuthal pass (reacting to the wrongly-aligned seed) was
 		## the direct cause, not the reseed logic or the radial clamp.
 		_rope_points.resize(ROPE_POINT_COUNT)
-		## Wrap-aware reseed (2026-07-15) -- if a wrap is currently
-		## active (obstacle["found"], the same single-via-point
-		## _find_via_point result already computed at the top of this
-		## function and already driving the reference curve further
-		## down), seed straight from the existing piecewise-catenary
-		## machinery instead of the flat, obstacle-blind parabola below.
-		## Confirmed live: under continuous payout, reseed fires ~9-10
-		## times/second (see ROPE_RESEED_SLACK_DELTA_METERS), and every
-		## one of those previously discarded whatever wrap-corrected
-		## shape existed in favor of a fresh parabola with zero knowledge
-		## of the obstacle -- a wrap held fine at moderate slack, then
-		## visibly degraded as more slack paid out, exactly matching that
-		## reseed rate. _compute_piecewise_split/_solve_piecewise_catenary
+		## Wrap-aware reseed (2026-07-15, generalized to N via-points on
+		## tether-hard-pivot-autofix) -- if a wrap is currently active
+		## (obstacle["found"], the same _find_via_points result already
+		## computed at the top of this function and already driving the
+		## reference curve further down), seed straight from the
+		## existing piecewise-catenary machinery instead of the flat,
+		## obstacle-blind parabola below. Confirmed live: under
+		## continuous payout, reseed fires ~9-10 times/second (see
+		## ROPE_RESEED_SLACK_DELTA_METERS), and every one of those
+		## previously discarded whatever wrap-corrected shape existed in
+		## favor of a fresh parabola with zero knowledge of the obstacle
+		## -- a wrap held fine at moderate slack, then visibly degraded
+		## as more slack paid out, exactly matching that reseed rate.
+		## _compute_piecewise_split_multi/_solve_piecewise_catenary_multi
 		## are the SAME functions the reference curve already uses a few
 		## lines down -- not new geometry, just reused one call earlier,
 		## for the SEED instead of only the blend target. Every other
@@ -1536,8 +1546,8 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## still fires exactly as before; only what gets seeded, when a
 		## wrap happens to already be active, changes.
 		if obstacle["found"]:
-			var wrap_split: Dictionary = _compute_piecewise_split(anchor, obstacle["via_point"], end, visual_length)
-			_rope_points = _solve_piecewise_catenary(anchor, obstacle["via_point"], end, visual_length, reference_force, wrap_split)
+			var wrap_split: Dictionary = _compute_piecewise_split_multi(detour_polyline, visual_length)
+			_rope_points = _solve_piecewise_catenary_multi(detour_polyline, visual_length, reference_force, wrap_split)
 		else:
 			## seed_sag -- peak parabola depth, sized from the actual chain
 			## geometry rather than a flat visual_slack*0.5 guess (that guess
@@ -1617,17 +1627,17 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 			azimuthal_dir = line_dir.cross(plane_seed.normalized()).normalized()
 
 	## Geometry-aware routing (tether-structure-collision branch, see
-	## _find_via_point's own header comment) -- `obstacle` was already
-	## computed at the very top of this function (see that call site's
-	## own comment for why), reused here rather than calling
-	## _find_via_point a second time. Checked before the single-segment
-	## solve below so a genuine obstacle gets a curve that actually
-	## routes around it instead of straight through it.
+	## _find_via_points' own header comment) -- `obstacle` and
+	## `detour_polyline` were already computed at the top of this
+	## function (see that call site's own comment for why), reused here
+	## rather than calling _find_via_points a second time. Checked
+	## before the single-segment solve below so a genuine obstacle gets
+	## a curve that actually routes around it (through however many
+	## via-points the walk found) instead of straight through it.
 	var reference_curve: PackedVector3Array
-	var wrap_split: Dictionary = {}
 	if obstacle["found"]:
-		wrap_split = _compute_piecewise_split(anchor, obstacle["via_point"], end, visual_length)
-		reference_curve = _solve_piecewise_catenary(anchor, obstacle["via_point"], end, visual_length, reference_force, wrap_split)
+		var wrap_split: Dictionary = _compute_piecewise_split_multi(detour_polyline, visual_length)
+		reference_curve = _solve_piecewise_catenary_multi(detour_polyline, visual_length, reference_force, wrap_split)
 	else:
 		reference_curve = CatenarySolver.solve(anchor, end, visual_length, reference_force, ROPE_POINT_COUNT)
 
@@ -2025,7 +2035,8 @@ func _apply_structure_collision() -> void:
 
 ## === Geometry-aware catenary routing (tether-structure-collision
 ## branch, generalized to full segment-vs-OBB per this branch's own
-## design-proposal report, follow-up task) ===
+## design-proposal report, follow-up task; extended to multi-point
+## sag-aware routing on tether-hard-pivot-autofix, 2026-07-19) ===
 ##
 ## Only the 12 auto-discovered members in _wrap_members are wrap-
 ## tested (see that var's own comment) -- the other 12 (compact)
@@ -2036,65 +2047,301 @@ func _apply_structure_collision() -> void:
 ## push-out pass alone, unchanged by anything below. Flat base/top
 ## plates on the three covered structures are excluded the same way.
 ##
-## Returns {"found": true, "via_point": Vector3} (via_point in the SAME
-## TMS-local/world-aligned space _simulate_rope's own anchor/end params
-## use) if the anchor->end line, swept against last frame's end (see
-## _prev_end_world_for_sweep), crosses one of the 12 known members, else
-## {"found": false}. Checked once per frame, same cost tier as the
-## reference-curve solve itself -- pure arithmetic against a fixed,
-## small, known list, no PhysicsServer round-trip (deliberately
-## different from _apply_structure_collision's own per-point physics
-## queries above, which reuses the general collision shapes because it
-## needs to catch arbitrary geometry; this only ever needs to know
-## about these 12 specific, known-shaped boxes).
+## Max via-points a single walk will ever place before giving up and
+## returning whatever it's found so far -- a safety net against a
+## pathological/degenerate geometry chain (e.g. a cluster of members
+## packed edge-to-edge) looping indefinitely, not a limit expected to
+## bind in any real scene today (the densest real case this task's own
+## regression scenarios exercise is 2 sequential obstacles).
+const MAX_VIA_POINT_WALK_LEGS: int = 4
+## Point count for the WALK's OWN per-leg crossing-detection curve --
+## deliberately much coarser than ROPE_POINT_COUNT (the live chain's
+## own resolution): this curve only needs enough samples to reliably
+## catch a real sag-into-obstacle crossing along each leg, not to look
+## good rendered. Kept separate from ROPE_POINT_COUNT so tuning one
+## doesn't silently perturb the other.
 ##
-## Generalized to ANY member orientation: each _wrap_members entry
-## carries its OWN full world transform (position + rotation + scale),
-## not just a structure-local center -- the anchor/end segment gets
-## converted into THAT MEMBER's own local frame (via its cached
-## transform_inverse) before the axis-aligned box tests below run, so
-## a rotated/diagonal/horizontal member works identically to today's
-## vertical posts with zero special-casing. Godot's own
-## Transform3D.affine_inverse() correctly undoes position, rotation,
-## AND non-uniform scale together, so this generalization was mostly a
-## data-representation change (Transform3D instead of Vector3 center),
-## not new math beyond what's in _closest_point_on_box_boundary_3d.
-func _find_via_point(anchor: Vector3, end: Vector3) -> Dictionary:
+## BUG FOUND AND FIXED (tether-hard-pivot-autofix, 2026-07-19): a FIXED
+## low count here (originally 10) is not resolution-independent -- with
+## points spread evenly BY ARC LENGTH, a long curve (this project's
+## real spans run from ~5m up to 100m+) puts many meters between
+## consecutive samples, and the thinnest real members (a post's
+## 0.225m-wide cross-section) can fall entirely between two samples:
+## neither the sample points themselves nor the straight CHORD
+## connecting them needs to pass anywhere near where the true smooth
+## curve actually threads through the post. Confirmed via a live
+## headless regression: the default TMS-post continuous-payout scenario
+## (previously a clean, continuously-active wrap the whole run) found
+## the wrap on frame 0 (near-zero slack, curve ~= a straight line) and
+## then LOST it every frame after slack started accumulating, well
+## before the sag genuinely cleared the post -- confirmed not a
+## no-longer-crosses case (the post's 3m vertical span and the sag
+## depth at that point in the run made a genuine miss implausible) by
+## the resulting chain immediately swinging into an unrelated, chaotic
+## 15m+ lateral deviation / 100+ degree kink pattern, the live
+## per-segment correction system fighting a seed/reference curve that
+## had silently stopped accounting for the post at all.
+##
+## Fix: scale sample count with the actual curve length being tested
+## (~1 sample per 1.5m of remaining_length) instead of a fixed count,
+## clamped to a sane [MIN, MAX] range -- cheap short legs (most real
+## frames, see MAX_VIA_POINT_WALK_LEGS' own comment on real scenario
+## density) stay near the floor; only a genuinely long remaining span
+## pays for the extra samples it actually needs. See
+## CROSSING_DETECTION_MARGIN_METERS below for the second, complementary
+## half of this fix.
+const CROSSING_DETECTION_SAMPLE_COUNT_MIN: int = 14
+const CROSSING_DETECTION_SAMPLE_COUNT_MAX: int = 48
+const CROSSING_DETECTION_METERS_PER_SAMPLE: float = 1.5
+## Belt-and-suspenders companion to the scaled sample count above --
+## expands each member's half-extents by this much for the DETECTION
+## test only (never for the final exit-point placement in
+## _compute_exit_point_3d, which still uses the member's true size plus
+## tether_tube_radius) so a true crossing that still falls in the
+## residual gap between two samples at the MAX sample count on a very
+## long curve still registers. 0.3m is comfortably bigger than half the
+## sample spacing at the worst realistic case this project's real spans
+## produce at CROSSING_DETECTION_SAMPLE_COUNT_MAX (a 300m max-length
+## tether, TETHER_MAX_METERS, at 48 samples is ~6.25m/sample -- 0.3m
+## alone wouldn't close a gap that wide on its own, which is exactly
+## why this is a companion to the scaled count above, not a
+## replacement for it).
+const CROSSING_DETECTION_MARGIN_METERS: float = 0.3
+##
+## Returns {"found": bool, "via_points": Array[Vector3]} (each via_point
+## in the SAME TMS-local/world-aligned space _simulate_rope's own
+## anchor/end params use). Unlike the single-via-point version this
+## replaced, TWO things changed:
+##
+## 1) SAG-AWARE crossing detection -- each leg of the walk tests the
+## actual SAGGING reference catenary curve for that leg (via
+## CatenarySolver.solve, the same solver the reference-curve blend
+## already uses) against every wrap member, not just the straight
+## anchor->end line. A straight-line-only test misses the real bug
+## this task exists to fix: a ROV sitting still above a table with the
+## anchor->ROV straight line clearing the table entirely, while the
+## rope's own real gravity sag droops down INTO the table as more
+## slack pays out -- the straight line never crosses it, but the curve
+## the rope actually takes does.
+##
+## 2) MULTI-POINT WALK using the EXIT point, not nearest-surface-point
+## -- the prior single-via-point attempt placed the via-point at the
+## nearest point on the obstacle's own surface, which has no concept
+## of travel direction: for a straight-through crossing this can
+## resolve to the ENTRY face, so continuing the walk from there
+## re-discovers the same obstacle and bounces forever. The slab method
+## in _segment_intersects_box already computes t_max (where the
+## segment EXITS the box) alongside t_min (where it enters) -- using
+## the point at t_max instead (see _compute_exit_point_3d) means each
+## new leg starts already past whatever it just crossed, so the walk
+## provably makes forward progress leg over leg (each leg's remaining
+## budget only shrinks) instead of potentially cycling.
+##
+## Checked once per frame, same cost tier as the reference-curve solve
+## itself (which this now shares call inputs with) -- MAX_VIA_POINT_WALK_LEGS
+## catenary solves against a fixed, small, known member list, no
+## PhysicsServer round-trip.
+func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, reference_force: Vector3) -> Dictionary:
 	var anchor_world: Vector3 = global_transform * anchor
 	var end_world: Vector3 = global_transform * end
 	var delta_world: Vector3 = (end_world - _prev_end_world_for_sweep) if _has_prev_end_for_sweep else Vector3.ZERO
+	_prev_end_world_for_sweep = end_world
+	_has_prev_end_for_sweep = true
 
+	var via_points: Array[Vector3] = []
+	var remaining_start: Vector3 = anchor
+
+	for _leg_index in range(MAX_VIA_POINT_WALK_LEGS):
+		var remaining_straight_dist: float = remaining_start.distance_to(end)
+		## BUG FOUND AND FIXED (tether-hard-pivot-autofix, 2026-07-19,
+		## two revisions): this leg's detection curve MUST use the exact
+		## same length this leg will actually get in the FINAL rendered/
+		## corrected curve -- anything else lets detection and the real,
+		## live curve disagree about how much this leg sags. Two earlier
+		## versions of this line got that wrong in different ways: (1)
+		## `total_length - consumed_straight_dist` handed almost the
+		## ENTIRE original slack budget to any later leg that happened to
+		## follow short earlier legs (the common case -- a via-point sits
+		## right at an obstacle's surface), producing wild, unrealistic
+		## sag for a short remaining span; (2) a fixed proportional split
+		## against the single ORIGINAL anchor->end distance fixed that,
+		## but is still a DIFFERENT formula than what
+		## _compute_piecewise_split_multi actually uses to build the real
+		## curve once every via-point is known -- confirmed via a live
+		## headless run that this mismatch alone (detection curve clean,
+		## FINAL curve still sagging back into the very member the walk
+		## had just "cleared") produced a sustained ~0.045m penetration
+		## for over a full second once real slack grew large, not a
+		## one-frame transient: the live per-segment correction system
+		## and the reference-curve BLEND (REFERENCE_BLEND_STRENGTH) were
+		## fighting each other every frame, one pushing the point out,
+		## the SOFT blend pulling it back toward a reference curve that
+		## was itself still slightly penetrating, settling into a stable
+		## near-boundary equilibrium instead of clearing. Fixed by
+		## calling _compute_piecewise_split_multi -- the SAME function
+		## that will build the real curve -- on the walk's own
+		## current best-guess polyline (anchor, every via-point found so
+		## far, then end) and reading off its LAST leg's own length,
+		## guaranteeing detection and the eventual real curve can never
+		## disagree about how much slack this leg gets.
+		var trial_polyline: Array[Vector3] = [anchor]
+		trial_polyline.append_array(via_points)
+		trial_polyline.append(end)
+		var trial_split: Dictionary = _compute_piecewise_split_multi(trial_polyline, total_length)
+		var trial_leg_lengths: Array = trial_split["leg_lengths"]
+		var remaining_length: float = maxf(trial_leg_lengths[trial_leg_lengths.size() - 1], remaining_straight_dist)
+		## See CROSSING_DETECTION_SAMPLE_COUNT_MIN's own comment for why
+		## this scales with remaining_length rather than using a fixed
+		## count.
+		var sample_count: int = clampi(int(remaining_length / CROSSING_DETECTION_METERS_PER_SAMPLE) + 2, CROSSING_DETECTION_SAMPLE_COUNT_MIN, CROSSING_DETECTION_SAMPLE_COUNT_MAX)
+		var detection_curve: PackedVector3Array = CatenarySolver.solve(remaining_start, end, remaining_length, reference_force, sample_count)
+
+		## Straight-line check FIRST, curve check only if that comes up
+		## clear -- BUG FOUND AND FIXED (tether-hard-pivot-autofix,
+		## 2026-07-19, same investigation as CROSSING_DETECTION_SAMPLE_COUNT_MIN's
+		## own comment): testing ONLY the sagging curve regressed the
+		## wrap-aware-reseed TMS-post scenario (a live headless
+		## regression this task's own Phase 5 acceptance criteria
+		## requires stay passing) -- that scenario deliberately aims the
+		## frozen ROV so the anchor->end line sits DEAD ON the post
+		## regardless of slack, and previously stayed wrapped
+		## continuously (reseed_count climbing past 1600 over 18s,
+		## confirmed in AUTOFIX_LOG.md's Phase 1 section) because the
+		## OLD single-via-point version tested only that fixed straight
+		## line, which never stops crossing the post no matter how much
+		## slack accumulates. Testing only the REAL sag curve instead
+		## lost this: once enough slack piled up, the actual catenary
+		## genuinely sags away from the post's tiny 0.225m cross-section
+		## (confirmed via a live headless run: detour_length went from
+		## "found" on frame 0 straight to "not found" by well under a
+		## second in), and the resulting found/not-found FLICKER (the
+		## curve crosses again briefly as more samples happen to land
+		## near it, then doesn't) fed directly into the wrap-aware
+		## reseed/reference-curve-blend logic further up the caller,
+		## which is what actually produced the observed 100+ degree
+		## kinks and 15m+ lateral swings -- not a missed-penetration
+		## bug (min_clearance_seen never went negative even mid-flicker,
+		## the live per-segment correction system's own separate,
+		## exact test still caught everything), a SEED/REFERENCE-CURVE
+		## quality regression from an unstable detection signal. Keeping
+		## the straight-line check as the FIRST, authoritative test
+		## restores that scenario's exact old behavior (a fixed line
+		## either crosses or it doesn't, no slack-dependent flicker
+		## possible) while the curve check below still independently
+		## catches the sag-into-obstacle case a straight-line-only test
+		## would miss entirely (this task's own actual target bug,
+		## confirmed via a separate live headless run: ROV frozen well
+		## above the Manifold table, straight line clear throughout,
+		## wrap engages only once real sag develops, holds cleanly, zero
+		## penetration for the rest of a 25s continuous-payout run).
+		var hit_via_point: Vector3 = Vector3.ZERO
+		var hit_found: bool = false
+		var straight_result: Dictionary = _first_crossing_in_segment(global_transform * remaining_start, global_transform * end, delta_world)
+		if straight_result["hit_found"]:
+			hit_via_point = straight_result["via_point"]
+			hit_found = true
+		else:
+			## First crossing along the curve, in TRAVEL order (segment 0
+			## first) -- not the first member in _wrap_members' own
+			## declaration order -- so a multi-obstacle leg (e.g. a
+			## table's top plate then something behind it) always
+			## resolves the NEARER obstacle first, matching what a rope
+			## actually encounters first as it sags from remaining_start
+			## toward end.
+			for seg_i in range(detection_curve.size() - 1):
+				var curve_result: Dictionary = _first_crossing_in_segment(global_transform * detection_curve[seg_i], global_transform * detection_curve[seg_i + 1], delta_world)
+				if curve_result["hit_found"]:
+					hit_via_point = curve_result["via_point"]
+					hit_found = true
+					break
+
+		if not hit_found:
+			break
+		via_points.append(hit_via_point)
+		remaining_start = hit_via_point
+
+	return {"found": via_points.size() > 0, "via_points": via_points}
+
+
+## Shared by _find_via_points' straight-line check and its curve-segment
+## walk (see that function's own comment on why both exist) -- tests one
+## WORLD-space segment against every _wrap_members entry, returning the
+## first hit (in _wrap_members' own order; see the caller's comment on
+## why that ordering doesn't matter across MEMBERS the way it matters
+## across the curve's own SEGMENTS) with its exit point already computed,
+## or {"hit_found": false} if the segment clears every member.
+func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delta_world: Vector3) -> Dictionary:
 	for member in _wrap_members:
 		var member_transform: Transform3D = member["transform"]
 		var member_transform_inverse: Transform3D = member["transform_inverse"]
 		var half_extents: Vector3 = member["half_extents"]
 
-		var seg_a: Vector3 = member_transform_inverse * anchor_world
-		var seg_b: Vector3 = member_transform_inverse * end_world
+		var seg_a: Vector3 = member_transform_inverse * seg_a_world
+		var seg_b: Vector3 = member_transform_inverse * seg_b_world
 		## Sweep delta converted into this member's OWN local frame via
-		## its basis inverse (direction/magnitude only, no translation
-		## -- a plain Basis.inverse(), not the full affine_inverse used
-		## for the two position points above) -- correct for ANY
-		## member rotation/scale, not just the identity-rotation case
-		## the previous (structure-local, not member-local) version
-		## had to assume and document as a limitation.
+		## its basis inverse (direction/magnitude only, no translation)
+		## -- correct for ANY member rotation/scale. Applied to every
+		## segment tested against this member (not just the first/last),
+		## same tunneling guard the single-via-point version used for
+		## its one straight-line test.
 		var delta_local: Vector3 = member_transform.basis.inverse() * delta_world
 		var sweep_expand: Vector3 = Vector3(absf(delta_local.x), absf(delta_local.y), absf(delta_local.z))
-		var expanded_half_extents: Vector3 = half_extents + sweep_expand
+		## CROSSING_DETECTION_MARGIN_METERS stacks with sweep_expand here
+		## -- see that const's own comment for why the scaled sample
+		## count in _find_via_points isn't sufficient on its own at the
+		## longer end of this project's real spans.
+		var expanded_half_extents: Vector3 = half_extents + sweep_expand + Vector3.ONE * CROSSING_DETECTION_MARGIN_METERS
 
 		var hit: Dictionary = _segment_intersects_box(seg_a, seg_b, -expanded_half_extents, expanded_half_extents)
 		if not hit["hit"]:
 			continue
 
-		var via_local: Vector3 = _compute_wrap_point_3d(seg_a, seg_b, half_extents, hit["t_min"], hit["t_max"], tether_tube_radius, member["is_plate_like"], member["thin_axis"])
-		var via_world: Vector3 = member_transform * via_local
-		_prev_end_world_for_sweep = end_world
-		_has_prev_end_for_sweep = true
-		return {"found": true, "via_point": global_transform.affine_inverse() * via_world}
+		## BUG FOUND AND FIXED (tether-hard-pivot-autofix, 2026-07-19):
+		## this margin MUST be at least CROSSING_DETECTION_MARGIN_METERS,
+		## not just tether_tube_radius -- otherwise a freshly-placed
+		## via-point sits OUTSIDE the small tether_tube_radius margin but
+		## still INSIDE the larger CROSSING_DETECTION_MARGIN_METERS
+		## expansion the very NEXT leg's own detection test (this same
+		## function, called again with remaining_start == this via-point)
+		## uses. Confirmed via a live headless run: leg 1 placed a via-
+		## point just past a plate's tether_tube_radius-margined surface,
+		## then leg 2's detection immediately re-hit the SAME plate
+		## (its start point still inside the more generous detection
+		## margin), with t_max clamping to the leg's own far endpoint --
+		## collapsing that via-point onto `end` itself and corrupting the
+		## rest of the walk. Using the larger margin here guarantees each
+		## via-point clears whatever box the NEXT leg will test it
+		## against, so the walk can't immediately re-discover the member
+		## it just exited.
+		var exit_result: Dictionary = _compute_exit_point_3d(seg_a, seg_b, half_extents, tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS)
+		var via_world: Vector3 = member_transform * exit_result["exit_point"]
+		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world}
+	return {"hit_found": false}
 
-	_prev_end_world_for_sweep = end_world
-	_has_prev_end_for_sweep = true
-	return {"found": false}
+
+## Exit-point computation (see _find_via_points' own header comment for
+## why exit, not nearest-surface-point) -- re-runs the same slab test
+## _find_via_points already used for detection, but against the
+## MARGINED box (half_extents + margin) specifically, so the returned
+## point sits margin-clear of the member's real surface rather than
+## exactly on it (same clearance role `margin` played in the old
+## _compute_wrap_point_3d). Falls back to the un-margined box's own
+## t_max, and failing that to seg_b outright, if the margined box
+## somehow isn't hit despite the caller's own (sweep-expanded) box
+## being hit -- possible right at the boundary when sweep_expand alone
+## produced the original detection hit on a fast-moving frame; either
+## fallback still returns a point ON the traveled segment rather than
+## an undefined one.
+static func _compute_exit_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, margin: float) -> Dictionary:
+	var margined_half_extents: Vector3 = half_extents + Vector3.ONE * margin
+	var hit: Dictionary = _segment_intersects_box(seg_a, seg_b, -margined_half_extents, margined_half_extents)
+	if not hit["hit"]:
+		hit = _segment_intersects_box(seg_a, seg_b, -half_extents, half_extents)
+		if not hit["hit"]:
+			return {"exit_point": seg_b, "hit": false}
+	var dir: Vector3 = seg_b - seg_a
+	var t_exit: float = clampf(hit["t_max"], 0.0, 1.0)
+	return {"exit_point": seg_a + dir * t_exit, "hit": true}
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
@@ -2478,15 +2725,20 @@ const WRAP_MIN_T_RANGE: float = 0.05
 ## centered at its own local origin), so the closest-point search and
 ## the boundary push below both work identically regardless of the
 ## member's real-world orientation. `margin` is passed explicitly
-## (tether_tube_radius at the one real call site in _find_via_point)
 ## rather than read as an instance var, purely so this function has NO
 ## dependency on `self` at all and can be marked `static` -- lets
-## _debug_catenary_test.gd-style isolated unit tests call it directly
-## with synthetic geometry, the same way that file already tests
-## CatenarySolver, without needing a live TMS node instance. Separate
-## from sweep_expand (the tunneling guard used only for detection, in
-## _find_via_point) -- same two-margins-for-two-purposes split the
-## original 2D version already used.
+## _debug_obb_test.gd's own isolated unit tests call it directly with
+## synthetic geometry, the same way that file already tests
+## CatenarySolver, without needing a live TMS node instance.
+## No longer called from the live routing path (tether-hard-pivot-autofix,
+## 2026-07-19: _find_via_points' own multi-point walk uses
+## _compute_exit_point_3d instead -- nearest-surface-point, which this
+## function computes, is exactly what made the earlier single-via-point
+## walk attempt bounce forever on a straight-through crossing; see that
+## function's own header comment) -- kept as-is for _debug_obb_test.gd's
+## own generic OBB-geometry regression coverage, which tests this
+## function's own nearest-boundary-point math in isolation, unrelated to
+## via-point routing/travel direction.
 static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, t_min: float, t_max: float, margin: float, is_plate_like: bool, thin_axis: int) -> Vector3:
 	if t_max - t_min < WRAP_MIN_T_RANGE:
 		var mid: float = (t_min + t_max) * 0.5
@@ -2596,63 +2848,89 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 	return clamped
 
 
-## Piecewise catenary through a via-point (see _find_via_point) -- two
-## independent, UNMODIFIED CatenarySolver.solve() calls, stitched into
-## one ROPE_POINT_COUNT-length array. Length and point-count split
-## proportionally to the straight-line anchor->via/via->end distances
-## (see this branch's design-proposal report, section 3), not a fixed
-## 50/50 -- gives each segment a physically reasonable share of the
-## real slack. Recomputed fresh every frame from anchor/via_point/end
-## alone, no persistent state -- same principle the single-segment
-## version already follows, which is also what makes "unwrapping"
-## free: the moment _find_via_point stops finding an obstacle, next
-## frame's caller just goes back to the plain CatenarySolver.solve()
-## call with no explicit transition code needed anywhere.
-## Point-count/length split for a via-point detour, used by the
-## reference curve (_solve_piecewise_catenary). Prior attempts on this
-## branch also shared this split with the live chain's own hard pin
-## (tether-hard-pivot branch, see _apply_segment_wrap_correction's own
-## comment for the segment-based mechanism that replaced it) -- now
-## only the reference curve reads this, since the live chain no longer
-## has a single designated via-point index of its own to keep in
-## agreement.
-## n_a + n_b == ROPE_POINT_COUNT + 1 (via_point shared as segment A's
-## last point AND segment B's first point, de-duplicated by callers) --
-## split proportional to length, same reasoning CatenarySolver.solve
-## already uses internally for its own by-arc-length sampling.
-## Floored/ceiled so neither segment ever drops below
-## CatenarySolver.solve's own 2-point minimum, even for a very
-## lopsided length split.
-static func _compute_piecewise_split(anchor: Vector3, via_point: Vector3, end: Vector3, visual_length: float) -> Dictionary:
-	var dist_a: float = anchor.distance_to(via_point)
-	var dist_b: float = via_point.distance_to(end)
-	var total_dist: float = maxf(dist_a + dist_b, 0.0001)
-	var length_a: float = visual_length * dist_a / total_dist
-	var length_b: float = visual_length - length_a
-	var n_a: int = clampi(roundi(float(ROPE_POINT_COUNT + 1) * length_a / visual_length), 2, ROPE_POINT_COUNT - 1)
-	var n_b: int = ROPE_POINT_COUNT + 1 - n_a
-	return {"n_a": n_a, "n_b": n_b, "length_a": length_a, "length_b": length_b}
+## Piecewise catenary through zero or more via-points (see
+## _find_via_points) -- generalized on tether-hard-pivot-autofix
+## (2026-07-19) from the original single-via-point version to however
+## many legs `polyline` (anchor, via-points in travel order, end) has,
+## since the multi-point walk can now find more than one. Each leg is
+## its own independent, UNMODIFIED CatenarySolver.solve() call, stitched
+## into one ROPE_POINT_COUNT-length array. Length and point-count split
+## proportionally to each leg's own straight-line distance (see this
+## branch's design-proposal report, section 3, for the original
+## 2-leg reasoning -- unchanged here, just applied per-leg instead of
+## to exactly 2), not a fixed even split -- gives each leg a physically
+## reasonable share of the real slack. Recomputed fresh every frame
+## from `polyline` alone, no persistent state -- same principle the
+## original version already followed, which is also what makes
+## "unwrapping" free: the moment _find_via_points stops finding any
+## obstacle, next frame's caller just goes back to the plain
+## CatenarySolver.solve() call with no explicit transition code needed
+## anywhere.
+## sum(leg_n) == ROPE_POINT_COUNT + (leg_count - 1) -- each of the
+## (leg_count - 1) interior via-points is shared as the previous leg's
+## last point AND the next leg's first point, de-duplicated by the
+## caller, same "+1" reasoning the original 2-leg version used (there,
+## leg_count - 1 == 1). The LAST leg absorbs whatever's left of the
+## point budget after every earlier leg's own independently-rounded
+## share, rather than being independently rounded itself -- guarantees
+## the sum comes out exactly right regardless of rounding on the
+## earlier legs, same trick the original version's n_b = ROPE_POINT_COUNT
+## + 1 - n_a used for its one other leg.
+static func _compute_piecewise_split_multi(polyline: Array[Vector3], visual_length: float) -> Dictionary:
+	var leg_count: int = polyline.size() - 1
+	var leg_dists: Array[float] = []
+	var total_dist: float = 0.0
+	for i in range(leg_count):
+		var d: float = polyline[i].distance_to(polyline[i + 1])
+		leg_dists.append(d)
+		total_dist += d
+	total_dist = maxf(total_dist, 0.0001)
+
+	var n_target_total: int = ROPE_POINT_COUNT + leg_count - 1
+	var leg_lengths: Array[float] = []
+	var leg_n: Array[int] = []
+	var n_allocated: int = 0
+	for i in range(leg_count):
+		var length_i: float = visual_length * leg_dists[i] / total_dist
+		leg_lengths.append(length_i)
+		var n_i: int
+		if i == leg_count - 1:
+			n_i = clampi(n_target_total - n_allocated, 2, ROPE_POINT_COUNT - 1)
+		else:
+			n_i = clampi(roundi(float(n_target_total) * length_i / visual_length), 2, ROPE_POINT_COUNT - 1)
+		leg_n.append(n_i)
+		n_allocated += n_i
+	return {"leg_n": leg_n, "leg_lengths": leg_lengths}
 
 
-func _solve_piecewise_catenary(anchor: Vector3, via_point: Vector3, end: Vector3, visual_length: float, reference_force: Vector3, split: Dictionary) -> PackedVector3Array:
-	var n_a: int = split["n_a"]
-	var n_b: int = split["n_b"]
-	var length_a: float = split["length_a"]
-	var length_b: float = split["length_b"]
-
-	var curve_a: PackedVector3Array = CatenarySolver.solve(anchor, via_point, length_a, reference_force, n_a)
-	var curve_b: PackedVector3Array = CatenarySolver.solve(via_point, end, length_b, reference_force, n_b)
+func _solve_piecewise_catenary_multi(polyline: Array[Vector3], visual_length: float, reference_force: Vector3, split: Dictionary) -> PackedVector3Array:
+	var leg_n: Array = split["leg_n"]
+	var leg_lengths: Array = split["leg_lengths"]
 
 	var combined: PackedVector3Array = PackedVector3Array()
 	combined.resize(ROPE_POINT_COUNT)
-	for i in range(n_a):
-		combined[i] = curve_a[i]
-	## curve_b[0] == via_point == curve_a[n_a - 1] already (both
-	## CatenarySolver.solve calls re-pin their own endpoints exactly),
-	## so start at curve_b[1] to avoid writing the shared via-point
-	## twice.
-	for i in range(1, n_b):
-		combined[n_a - 1 + i] = curve_b[i]
+	var write_index: int = 0
+	for leg_index in range(polyline.size() - 1):
+		var leg_curve: PackedVector3Array = CatenarySolver.solve(polyline[leg_index], polyline[leg_index + 1], leg_lengths[leg_index], reference_force, leg_n[leg_index])
+		## Every leg after the first skips its own point 0 -- it's the
+		## same shared via-point the previous leg's own last point
+		## already wrote (both CatenarySolver.solve calls re-pin their
+		## endpoints exactly), same de-duplication the original 2-leg
+		## version's curve_b[1]-start used.
+		var start_i: int = 0 if leg_index == 0 else 1
+		for i in range(start_i, leg_curve.size()):
+			if write_index >= ROPE_POINT_COUNT:
+				break
+			combined[write_index] = leg_curve[i]
+			write_index += 1
+	## Rounding across several legs can rarely leave the point budget
+	## 1 short of ROPE_POINT_COUNT (e.g. every leg's independently-
+	## rounded n_i landing 1 point light) -- repeats the final point
+	## into any leftover slots rather than leaving them at
+	## PackedVector3Array's zero-init default, which would read as a
+	## stray kink back to the origin.
+	for i in range(write_index, ROPE_POINT_COUNT):
+		combined[i] = polyline[polyline.size() - 1]
 	return combined
 
 
