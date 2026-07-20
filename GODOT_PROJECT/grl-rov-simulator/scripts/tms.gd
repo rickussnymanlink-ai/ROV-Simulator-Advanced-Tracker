@@ -2709,6 +2709,41 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 ## after the first pass finds nothing left to correct.
 const WRAP_SAFETY_PASS_MAX_ITERATIONS: int = 6
 
+## BUG FOUND AND FIXED (tether-hard-pivot-autofix, 2026-07-20, TMS
+## TopFrameCollision playtest-penetration investigation): this used to
+## test each SEGMENT (the closest point ALONG the line between rope
+## points i and i+1) and split the resulting correction 50/50 between
+## the two discrete points -- but every clearance measurement in this
+## codebase (this test harness's own _compute_obstacle_penetration,
+## and _update_live_clearance's own per-frame HUD/log readout) tests
+## the DISCRETE ROPE POINTS directly, never the interpolated segment
+## between them. A 50/50 split only gives each endpoint HALF the
+## correction the segment's own closest-point math computed as
+## necessary -- for a segment whose closest-point-on-segment sits deep
+## enough in a box that the FULL correction would just barely clear it,
+## each individual endpoint, receiving only half, can still read as
+## penetrating on the very check this pass exists to guarantee against.
+## Confirmed via a live headless regression sweep: --rope-test-obstacle
+## -target=topframe (TMS's own top plate) failed by -0.02m to -0.11m
+## across FIVE different approach offsets (not just the already-
+## disclosed dead-center-symmetric case), with safety_pass_engaged_count
+## climbing continuously the whole run without ever reaching zero
+## penetration -- the classic signature of a correction that
+## consistently undershoots by a fixed fraction rather than one that's
+## occasionally wrong. Fixed by testing and correcting each DISCRETE
+## rope point directly (via the same _point_to_box_clearance/
+## _closest_point_on_box_boundary_3d functions already used elsewhere
+## in this file for exactly this kind of point-vs-box math) instead of
+## a segment-then-split approximation -- the corrected point moves the
+## FULL distance to clear the box, not half. This changes ONLY this
+## last-resort safety pass, deliberately not
+## _apply_segment_wrap_correction (the eased pass that runs every
+## substep during ordinary, smooth motion) -- that pass's own segment-
+## based, gradually-eased behavior is untouched, so normal-approach
+## visual smoothness carries over exactly as before; only the rare
+## case where the eased pass hasn't fully resolved something by frame
+## end is affected, and only made MORE effective at the guarantee this
+## function's own name already promises.
 func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 	if candidates.is_empty():
 		return
@@ -2716,47 +2751,50 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 	var engaged_this_call: bool = false
 	for safety_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
 		var corrected_this_iteration: bool = false
-		for i in range(0, ROPE_POINT_COUNT - 1):
-			var seg_a_local_tms: Vector3 = _rope_points[i]
-			var seg_b_local_tms: Vector3 = _rope_points[i + 1]
-			var seg_a_world: Vector3 = global_transform * seg_a_local_tms
-			var seg_b_world: Vector3 = global_transform * seg_b_local_tms
+		## Anchor (0) and end (ROPE_POINT_COUNT-1) excluded -- pinned,
+		## never move, same range(1, size-1) convention every clearance
+		## check in this codebase already uses for exactly that reason.
+		for i in range(1, ROPE_POINT_COUNT - 1):
+			var point_world: Vector3 = global_transform * _rope_points[i]
 
 			for member in candidates:
 				var member_transform: Transform3D = member["transform"]
 				var member_transform_inverse: Transform3D = member["transform_inverse"]
 				var half_extents: Vector3 = member["half_extents"]
+				## Margined by tether_tube_radius -- the SAME clearance
+				## target _compute_segment_wrap_correction's own
+				## margined_half_extents already uses, so this pass's
+				## idea of "clear" matches the eased pass's idea of
+				## "clear" exactly, not a stricter or looser standard.
+				var margined_half_extents: Vector3 = half_extents + Vector3.ONE * tether_tube_radius
 
-				var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
-				var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
-
-				var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, half_extents, half_extents, tether_tube_radius, false, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"])
-				if not result["hit"]:
+				var point_local: Vector3 = member_transform_inverse * point_world
+				var clearance_result: Dictionary = _point_to_box_clearance(point_local, margined_half_extents)
+				if not clearance_result["penetrating"]:
 					continue
 
-				var correction_local: Vector3 = result["correction"]
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"])
+				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
-					break
+					continue
 
 				if _tether_debug_logging:
-					print("[SAFETY_PASS_DEBUG] safety_iter=%d seg=%d member_origin=%s correction_local=%s is_plate_like=%s" % [safety_iteration, i, member_transform.origin, correction_local, member["is_plate_like"]])
+					print("[SAFETY_PASS_DEBUG] safety_iter=%d point=%d member_origin=%s correction_local=%s is_plate_like=%s" % [safety_iteration, i, member_transform.origin, correction_local, member["is_plate_like"]])
 
 				var correction_world: Vector3 = member_transform.basis * correction_local
 				var correction_tms_local: Vector3 = global_transform.basis.inverse() * correction_world
 
-				var move_a: bool = i != 0
-				var move_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
-				if move_a and move_b:
-					_rope_points[i] += correction_tms_local * 0.5
-					_rope_points[i + 1] += correction_tms_local * 0.5
-				elif move_a:
-					_rope_points[i] += correction_tms_local
-				elif move_b:
-					_rope_points[i + 1] += correction_tms_local
+				## FULL correction to this one point -- no 50/50 split
+				## (see this function's own header comment for why the
+				## old split undermined the exact guarantee this pass
+				## exists to provide). Refresh point_world so a second
+				## candidate member (a real, if rare, possibility right
+				## at a post/top-frame junction) tests this point's
+				## NEW position, not its stale pre-correction one.
+				_rope_points[i] += correction_tms_local
+				point_world = global_transform * _rope_points[i]
 				engaged_this_call = true
 				corrected_this_iteration = true
-
-				break
 
 		if not corrected_this_iteration:
 			break

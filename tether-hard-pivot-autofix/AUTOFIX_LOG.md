@@ -287,3 +287,114 @@ here rather than escalating to Phase 7's full rebuild, which would be a
 disproportionate response to one sub-5cm residual out of 7 scenarios.
 
 ---
+
+## Playtest-diagnostics task (2026-07-20) — automatic penetration log +
+## TMS TopFrameCollision root-cause and fix
+
+### Phase 1 — Automatic penetration event log
+
+Added `PLAYTEST_PENETRATION_LOG_<timestamp>.txt` (one file per session,
+written to `GODOT_PROJECT/grl-rov-simulator/`, gitignored) and a
+`REPEAT OFFENDER: <member> (<N>x)` HUD line. Entirely in `hud_telemetry.gd`
+-- read-only, reuses `live_clearance_meters`, `RovState.wrap_detour_length_meters`,
+`_safety_pass_engaged_count`, `_last_direct_distance` exactly as the previous
+two HUD tasks already wired them up. Verified against a real headless
+obstacle scenario: START/throttled-PENETRATING/END lines all fired
+correctly with accurate durations. Full detail in the commit message
+(966f374).
+
+### Phase 2 — Root-cause: TMS TopFrameCollision penetration
+
+**Finding: this is a ROUTING/CORRECTION bug, not a genuine geometric
+transit-corridor constraint.**
+
+Investigated the actual TMS geometry first (`main.tscn`): TMS is a solid
+base plate + solid top plate (both use the identical `BoxShape3D_tms_plate`
+mesh/shape, no opening in either) + 4 corner posts at the sides. The ROV's
+own dock/anchor point sits essentially at the base plate's own surface.
+There IS a real, collision-free side exit (the ~2.1m gap between adjacent
+posts, well clear of both plates' footprints) -- so a pilot who exits
+sideways before ascending never touches the top plate at all. A straight
+"launch/return vertically through the center" trajectory, however, does
+cross the top plate's own footprint, since there is no opening there.
+
+The decisive evidence it's a bug, not an unavoidable constraint: tested 5
+different approach offsets through the TMS top plate (not just the
+already-documented dead-center-symmetric case) --
+`--rope-test-obstacle-target=topframe` with offsets `(0,0,0)`[default],
+`(0.3,8.34,0)`, `(0,6.3,-0.1)` [near-exact match to the live-reported
+position], `(0.5,6.3,-0.5)`, `(-0.2,7.0,0.3)` -- ALL FAILED, with
+`min_clearance_seen` ranging -0.018m to -0.109m. The offset closest to the
+live report's own position reproduced -0.094m, close to the reported
+-0.11m. A genuine "no possible rope path avoids this" constraint would
+show large, consistent penetration at every approach; small, offset-
+dependent, safety-pass-still-climbing penetration across a RANGE of
+angles is the signature of a correction that consistently undershoots,
+not a hard geometric wall.
+
+**Root cause, found by reading `_apply_wrap_safety_pass` and
+`_compute_segment_wrap_correction`:** the safety pass (the "hard
+guarantee, never let _rope_points end a frame penetrating" last-resort
+pass) computed its correction from the closest point ALONG THE SEGMENT
+between two rope points, then split that correction 50/50 between the
+two discrete points. But every clearance measurement in this codebase --
+the test harness's own `_compute_obstacle_penetration`, and the live HUD/
+log readout's own `_update_live_clearance` -- tests the DISCRETE rope
+points directly, never the interpolated segment. A 50/50 split gives each
+endpoint only HALF the correction the segment math computed as necessary,
+so an endpoint can still read as penetrating on exactly the check this
+pass exists to guarantee against. This explains every observed symptom:
+small (not large) residual penetration, present across a range of
+approach angles (not just symmetric ones), and `safety_pass_engaged_count`
+climbing continuously without `min_clearance_seen` ever reaching zero --
+the pass was firing constantly and always under-correcting by the same
+fixed fraction.
+
+Why this hit TMS's top frame specifically (and, previously, only showed up
+at Manifold's under EXTREME sustained sag): TMS's anchor sits directly
+below its own top plate at a very short range (~3-8m in the tests above),
+so almost any ascent naturally threads close to it; Manifold's anchor
+(still at TMS) is 40+ meters from Manifold's own plates, so an ordinary
+approach rarely grazes them closely enough to expose the same undershoot.
+
+### Phase 3 — Fix
+
+Rewrote `_apply_wrap_safety_pass` (`tms.gd`) to test and correct each
+DISCRETE rope point directly -- reusing `_point_to_box_clearance` (already
+added for the live HUD readout) and `_closest_point_on_box_boundary_3d`
+(already used by the eased pass) rather than inventing new geometry math --
+applying the FULL correction to a penetrating point instead of a
+segment-based 50/50 split. Deliberately scoped to ONLY this last-resort
+pass: `_apply_segment_wrap_correction` (the eased pass that runs every
+substep during ordinary, smooth motion, and owns the rope's normal visual
+behavior) is completely untouched, so this fix can only ever make the
+already-rare safety-net case more effective, never change how the rope
+looks or behaves during normal approaches.
+
+**Full verification, all clean:**
+- All 5 previously-failing TMS top-frame approach offsets (including the
+  original dead-center-symmetric case): PASS, `min_clearance_seen=0.0500`
+  (exactly the tether-tube-radius margin) on every one.
+- Two additional low-altitude/near-post-height "return to dock" approaches
+  (offsets `(1.8,2.5,1.8)` with continuous payout, `(0.9,3.0,0.9)`): PASS.
+- Full existing 7-scenario battery: all PASS, including **S1 (Manifold
+  table under extreme sustained sag)** -- the one residual left open at
+  the end of the previous task. Same root cause, same fix, resolved as a
+  side effect: `min_clearance_seen=0.0500`, `ever_penetrated=false`
+  (previously -0.0453, FAIL).
+- Docking/winch-recovery regression: PASS (`DOCKED t=21.37s`).
+- `--obb-test` generic OBB suite: PASS, 5/5, unaffected.
+- `--rope-test-jitter` (too-short block + safety net under real physics):
+  PASS, `block_engagements=1`, `ever_penetrated=false`.
+- Plain headless smoke test: zero parse/script errors.
+
+### Outcome
+
+**Fixed**, not just root-caused. This also retroactively closes the ONE
+open item from the previous task (the Manifold-under-extreme-sag
+residual) and the ORIGINAL "TMS top-frame dead-center-symmetric" residual
+disclosed at the very start of this branch's work -- both were the same
+underlying safety-pass bug, not two separate, unrelated limitations as
+previously assumed.
+
+---
