@@ -911,6 +911,24 @@ var _reseed_count: int = 0
 ## went negative, which doesn't distinguish those two cases.
 var _safety_pass_engaged_count: int = 0
 
+## Live tether-clearance HUD readout (tether-hard-pivot-autofix,
+## read-only diagnostic addition -- see _update_live_clearance's own
+## comment for the guarantee that this never feeds back into anything
+## the physics/routing/correction passes read). Updated once per frame
+## in _update_tether_visual, from the SAME `points` array that frame's
+## tube render already used, so this always matches exactly what's on
+## screen. INF until the first real reading exists (mirrors
+## _obstacle_min_clearance_seen's own "no reading yet" convention in
+## _debug_rope_test.gd) -- hud_telemetry.gd is expected to check
+## is_inf() before formatting this for display.
+var live_clearance_meters: float = INF
+## Human-readable "<parent structure> <collision node>" name of
+## whichever _wrap_members entry produced live_clearance_meters this
+## frame (see that dict entry's own "name" comment in _ready()). Empty
+## string alongside live_clearance_meters == INF before the first
+## reading.
+var live_clearance_member_name: String = ""
+
 ## Same --tether-debug flag rov_controller.gd/structure_selector.gd
 ## read, checked independently here per this project's established
 ## per-script debug-flag convention -- gates the once-a-second sag
@@ -1030,12 +1048,20 @@ func _ready() -> void:
 			var other_extent_a: float = extents_by_axis[(thin_axis + 1) % 3]
 			var other_extent_b: float = extents_by_axis[(thin_axis + 2) % 3]
 			var is_plate_like: bool = min_extent * PLATE_ASPECT_RATIO_THRESHOLD < other_extent_a and min_extent * PLATE_ASPECT_RATIO_THRESHOLD < other_extent_b
+			## "name" is display-only (live HUD clearance readout, see
+			## live_clearance_member_name's own comment) -- parent
+			## structure name + this collision node's own name, since
+			## several structures reuse the same collision-node naming
+			## ("TopFrameCollision" exists on both TMS and Manifold) and
+			## the parent alone would be ambiguous between e.g. a
+			## structure's base plate and top frame.
 			_wrap_members.append({
 				"transform": member_transform,
 				"transform_inverse": member_transform_inverse,
 				"half_extents": half_extents,
 				"is_plate_like": is_plate_like,
 				"thin_axis": thin_axis,
+				"name": "%s %s" % [node.get_parent().name, node.name],
 			})
 
 	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
@@ -1100,6 +1126,11 @@ func _update_tether_visual(delta: float) -> void:
 
 	if distance < MIN_VISIBLE_LENGTH:
 		_tether_line.visible = false
+		## No rope this frame (docked/near-dock) -- reset rather than
+		## leave the live clearance readout stuck showing a stale value
+		## from before docking.
+		live_clearance_meters = INF
+		live_clearance_member_name = ""
 		return
 	_tether_line.visible = true
 
@@ -1114,6 +1145,7 @@ func _update_tether_visual(delta: float) -> void:
 	_last_direct_distance = distance
 	_last_total_length = total_length
 	var points: PackedVector3Array = _simulate_rope(Vector3.ZERO, offset, total_length, distance, delta)
+	_update_live_clearance(points)
 
 	if _tether_debug_logging:
 		_log_sag_spread(points)
@@ -1136,6 +1168,70 @@ func _update_tether_visual(delta: float) -> void:
 	_tether_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	_add_tube_triangles(points)
 	_tether_mesh.surface_end()
+
+
+## READ-ONLY diagnostic (tether-hard-pivot-autofix, live tether-clearance
+## HUD readout task) -- computes the minimum distance from every FREE
+## rope point (anchor/end excluded, same range(1, size-1) convention
+## _debug_rope_test.gd's own _compute_obstacle_penetration and
+## _apply_structure_collision both already use) to the nearest
+## _wrap_members surface, and stores it in live_clearance_meters/
+## live_clearance_member_name for hud_telemetry.gd to poll. Deliberately
+## does NOT return anything the caller acts on, does NOT write to
+## _rope_points or any var the physics/routing/correction passes read,
+## and runs strictly AFTER _simulate_rope has already produced this
+## frame's final `points` -- reading, not participating in, this
+## frame's simulation. Scoped to _wrap_members (the 12 thin members the
+## whole via-point/correction system already tracks) rather than the
+## broader set of dense structure colliders _apply_structure_collision
+## also pushes out of -- the same scope _compute_obstacle_penetration
+## itself was always limited to (a single member at a time, in its
+## case), and the natural "obstacle" set for a tether-specific readout.
+func _update_live_clearance(points: PackedVector3Array) -> void:
+	var min_clearance: float = INF
+	var closest_member_name: String = ""
+	for i in range(1, points.size() - 1):
+		var point_world: Vector3 = global_transform * points[i]
+		for member in _wrap_members:
+			var local_point: Vector3 = (member["transform_inverse"] as Transform3D) * point_world
+			var result: Dictionary = _point_to_box_clearance(local_point, member["half_extents"])
+			var clearance: float = result["clearance"]
+			if clearance < min_clearance:
+				min_clearance = clearance
+				closest_member_name = member["name"]
+	live_clearance_meters = min_clearance
+	live_clearance_member_name = closest_member_name
+
+
+## Single-point-vs-single-AABB clearance, in the box's own local space
+## (box centered at local origin, same assumption every other box test
+## in this file already makes) -- the EXACT SAME formula
+## _debug_rope_test.gd's own _compute_obstacle_penetration already uses
+## per-point inside its own loop (negative = actually inside the box,
+## magnitude = penetration depth on the shallowest axis; positive =
+## true Euclidean distance to the nearest surface if outside), factored
+## out here as its own reusable static function rather than copied with
+## any variation, specifically so _update_live_clearance (which needs
+## to test one point against MULTIPLE differently-oriented member boxes
+## every frame, not the single fixed-frame box the debug harness tests)
+## can reuse the identical algorithm instead of a second, potentially-
+## drifting implementation of the same distance formula. Not wired into
+## _debug_rope_test.gd's own version -- that function is part of the
+## already-validated Phase 5 test battery and is left untouched; this
+## is a from-scratch static function with the same math, not a
+## refactor of the original.
+static func _point_to_box_clearance(local_point: Vector3, half_extents: Vector3) -> Dictionary:
+	var abs_point: Vector3 = Vector3(absf(local_point.x), absf(local_point.y), absf(local_point.z))
+	var per_axis_clearance: Vector3 = half_extents - abs_point
+	var penetrating: bool = per_axis_clearance.x > 0.0 and per_axis_clearance.y > 0.0 and per_axis_clearance.z > 0.0
+	if penetrating:
+		return {"clearance": -minf(per_axis_clearance.x, minf(per_axis_clearance.y, per_axis_clearance.z)), "penetrating": true}
+	var excess: Vector3 = Vector3(
+		maxf(abs_point.x - half_extents.x, 0.0),
+		maxf(abs_point.y - half_extents.y, 0.0),
+		maxf(abs_point.z - half_extents.z, 0.0),
+	)
+	return {"clearance": excess.length(), "penetrating": false}
 
 
 ## Once-a-second (while --tether-debug is active) readout of the rope
