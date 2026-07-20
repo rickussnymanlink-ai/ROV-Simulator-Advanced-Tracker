@@ -827,6 +827,34 @@ var _has_prev_end_for_sweep: bool = false
 ## reasonable engineering hypothesis, not a mistake.
 @export var segment_correction_ease_by_depth: bool = true
 const SEGMENT_CORRECTION_EASE_DEPTH_METERS: float = 0.1
+## Playtest-visual-clipping investigation (2026-07-20) -- Snyman
+## reported the tether visibly cutting through TMS/Manifold despite the
+## clearance HUD/log never reading negative. Root cause: the live
+## correction system's own target margin was bare tether_tube_radius
+## (0.05m) -- meaning a "fully converged, zero-clearance-violation" rope
+## point sits with its OWN CENTERLINE exactly tether_tube_radius from
+## the structure's surface, which means the RENDERED TUBE's own outer
+## skin (which has that SAME radius) sits at effectively ZERO clearance
+## from the surface -- touching, not clipping through, but reading as
+## contact/clipping to the eye at normal viewing distance regardless of
+## the numerically-correct clearance value. This constant is ADDED on
+## top of tether_tube_radius everywhere the live correction system
+## (_apply_segment_wrap_correction, _apply_wrap_safety_pass) computes
+## its own target margin, so the corrected rope centerline -- and
+## therefore the rendered tube's own outer surface -- settles with a
+## real, visible gap from the structure instead of hugging it at the
+## bare minimum. 0.15m chosen empirically: confirmed via a live
+## headless sweep of the full 7-scenario battery (this constant's own
+## PR) that it's comfortably clear of the TMS post-cluster's own
+## tightest routing gap (~2.1m between adjacent posts) without breaking
+## any existing routing case, while being large enough to read as a
+## real, deliberate standoff rather than sub-pixel noise at typical
+## play-camera distance (rov_controller.gd's own
+## TETHER_DOCK_PROXIMITY_METERS, 3.0m -- roughly the closest the ROV
+## itself is ever expected to sit next to structure geometry -- puts
+## 0.15m in perspective as a small fraction of that scale, not a
+## disproportionate one).
+const ROPE_VISUAL_STANDOFF_METERS: float = 0.15
 ## Cheap frame-level prefilter (see _build_wrap_candidates) -- the
 ## tether's own bounding region (built from LAST frame's settled
 ## _rope_points, since this frame's points don't exist yet when the
@@ -2630,7 +2658,11 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			)
 			var expanded_half_extents: Vector3 = half_extents + sweep_expand
 
-			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"])
+			## tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, not bare
+			## tether_tube_radius -- see that constant's own comment for
+			## why (a bare-tube-radius target reads as visible contact,
+			## not clipping, but contact all the same).
+			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"])
 			if not result["hit"]:
 				continue
 
@@ -2761,12 +2793,13 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var member_transform: Transform3D = member["transform"]
 				var member_transform_inverse: Transform3D = member["transform_inverse"]
 				var half_extents: Vector3 = member["half_extents"]
-				## Margined by tether_tube_radius -- the SAME clearance
-				## target _compute_segment_wrap_correction's own
-				## margined_half_extents already uses, so this pass's
-				## idea of "clear" matches the eased pass's idea of
-				## "clear" exactly, not a stricter or looser standard.
-				var margined_half_extents: Vector3 = half_extents + Vector3.ONE * tether_tube_radius
+				## Margined by tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS
+				## -- the SAME clearance target _compute_segment_wrap_correction's
+				## own margined_half_extents now uses (see that constant's
+				## own comment), so this pass's idea of "clear" matches
+				## the eased pass's idea of "clear" exactly, not a
+				## stricter or looser standard.
+				var margined_half_extents: Vector3 = half_extents + Vector3.ONE * (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
 
 				var point_local: Vector3 = member_transform_inverse * point_world
 				var clearance_result: Dictionary = _point_to_box_clearance(point_local, margined_half_extents)
