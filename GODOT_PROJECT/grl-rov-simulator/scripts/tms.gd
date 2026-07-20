@@ -2969,49 +2969,116 @@ static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 ## for the already-validated post/jitter test suite.
 const EDGE_BIAS_DEAD_ZONE_FRACTION: float = 0.15
 
+## Plate-edge routing fix (2026-07-20 visual-clipping investigation --
+## see this task's own root-cause report). The is_plate_like dead-zone
+## nudge above only helps a point already within
+## EDGE_BIAS_DEAD_ZONE_FRACTION of true center on BOTH wide axes --
+## everywhere else, the plain "smallest absolute margin wins" face
+## selection below picks the THIN axis almost unconditionally. That's
+## because a wide plate's thin-axis margin is hard-capped at its own
+## small half-extent (0.3125m for TMS's TopFrame, margined), while a
+## wide-axis margin can be many times larger even when the point sits
+## well off-center -- e.g. a point 69% of the way toward a 2.625m-wide
+## plate's own edge still has ~0.46m of wide-axis margin left, which
+## STILL beats the thin axis's 0.3125m ceiling. Net effect: a rope
+## point crossing a wide, thin plate almost always got pushed straight
+## through the plate's own thin axis (a vertical hop for TMS/Manifold's
+## horizontal tables) instead of routed sideways to the plate's nearest
+## edge -- correct by the numbers (clearance was still respected) but
+## reads as the rope passing straight through the table from any top-
+## down or near-top-down camera angle, since the point's lateral (X/Z)
+## position barely moved. Confirmed via a live headless reproduction of
+## an exact reported case (ROV directly above TMS, WRAP: ACTIVE on
+## TopFrameCollision): two adjacent, independently-corrected rope
+## points landed on the box's bottom and top margined faces
+## respectively (a single ~0.63m near-vertical segment jump) with under
+## 0.03m of combined lateral movement between them.
+##
+## Fix: for is_plate_like members, prefer the nearer WIDE-axis edge
+## over the thin-axis hop whenever that wide escape isn't drastically
+## more expensive than hopping through the thin axis -- bounded by
+## PLATE_EDGE_ROUTE_MAX_RATIO times the thin axis's own half-extent, so
+## a genuinely near-dead-center point (where the nearest wide edge really
+## is far away) still falls back to the cheap thin-axis hop -- plus the
+## existing dead-zone nudge on that fallback path, unchanged, so the
+## original symmetric-weak-current fix that nudge exists for still
+## applies.
+const PLATE_EDGE_ROUTE_MAX_RATIO: float = 3.0
+
 static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0) -> Vector3:
 	var clamped: Vector3 = Vector3(
 		clampf(point.x, -half_extents.x, half_extents.x),
 		clampf(point.y, -half_extents.y, half_extents.y),
 		clampf(point.z, -half_extents.z, half_extents.z),
 	)
-	if clamped.is_equal_approx(point):
-		var margin_x: float = half_extents.x - absf(point.x)
-		var margin_y: float = half_extents.y - absf(point.y)
-		var margin_z: float = half_extents.z - absf(point.z)
-		if margin_x <= margin_y and margin_x <= margin_z:
-			clamped.x = half_extents.x if point.x >= 0.0 else -half_extents.x
-		elif margin_y <= margin_z:
-			clamped.y = half_extents.y if point.y >= 0.0 else -half_extents.y
-		else:
-			clamped.z = half_extents.z if point.z >= 0.0 else -half_extents.z
+	if not clamped.is_equal_approx(point):
+		return clamped
 
-		if is_plate_like:
-			var wide_axis_a: int = (thin_axis + 1) % 3
-			var wide_axis_b: int = (thin_axis + 2) % 3
-			var point_by_axis: PackedFloat32Array = PackedFloat32Array([point.x, point.y, point.z])
-			var half_extent_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
+	var margin_x: float = half_extents.x - absf(point.x)
+	var margin_y: float = half_extents.y - absf(point.y)
+	var margin_z: float = half_extents.z - absf(point.z)
 
-			var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
-			var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
-			## Reinforces whichever wide axis the point is already
-			## (even marginally) closer to being off-center in, rather
-			## than an arbitrary tie-break -- see this function's own
-			## comment on why this is what makes a small, real
-			## asymmetry (a weak current, imperfect centering) actually
-			## matter instead of being silently ignored.
-			var chosen_axis: int = wide_axis_a if lateral_fraction_a >= lateral_fraction_b else wide_axis_b
-			var chosen_fraction: float = maxf(lateral_fraction_a, lateral_fraction_b)
+	if is_plate_like:
+		var wide_axis_a: int = (thin_axis + 1) % 3
+		var wide_axis_b: int = (thin_axis + 2) % 3
+		var point_by_axis: PackedFloat32Array = PackedFloat32Array([point.x, point.y, point.z])
+		var half_extent_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
+		var margin_by_axis: PackedFloat32Array = PackedFloat32Array([margin_x, margin_y, margin_z])
 
-			if chosen_fraction < EDGE_BIAS_DEAD_ZONE_FRACTION:
-				var chosen_half_extent: float = half_extent_by_axis[chosen_axis]
-				var chosen_point_value: float = point_by_axis[chosen_axis]
-				var dead_zone_boundary: float = chosen_half_extent * EDGE_BIAS_DEAD_ZONE_FRACTION
-				var target_value: float = dead_zone_boundary if chosen_point_value >= 0.0 else -dead_zone_boundary
-				match chosen_axis:
-					0: clamped.x = target_value
-					1: clamped.y = target_value
-					_: clamped.z = target_value
+		var chosen_wide_axis: int = wide_axis_a if margin_by_axis[wide_axis_a] <= margin_by_axis[wide_axis_b] else wide_axis_b
+		var chosen_wide_margin: float = minf(margin_by_axis[wide_axis_a], margin_by_axis[wide_axis_b])
+		var thin_half_extent: float = half_extent_by_axis[thin_axis]
+
+		if chosen_wide_margin <= thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO:
+			## Route to the nearer wide-axis edge -- a real, visible
+			## lateral detour around the plate, not a hop through it.
+			var edge_value: float = half_extent_by_axis[chosen_wide_axis] if point_by_axis[chosen_wide_axis] >= 0.0 else -half_extent_by_axis[chosen_wide_axis]
+			match chosen_wide_axis:
+				0: clamped.x = edge_value
+				1: clamped.y = edge_value
+				_: clamped.z = edge_value
+			return clamped
+
+		## Point is too centered for a lateral escape to make sense --
+		## fall back to the thin-axis hop (same as a post-like member),
+		## plus the existing small edge-bias nudge to break a perfectly
+		## symmetric approach.
+		var thin_value: float = thin_half_extent if point_by_axis[thin_axis] >= 0.0 else -thin_half_extent
+		match thin_axis:
+			0: clamped.x = thin_value
+			1: clamped.y = thin_value
+			_: clamped.z = thin_value
+
+		var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
+		var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
+		## Reinforces whichever wide axis the point is already
+		## (even marginally) closer to being off-center in, rather
+		## than an arbitrary tie-break -- see this function's own
+		## comment on why this is what makes a small, real
+		## asymmetry (a weak current, imperfect centering) actually
+		## matter instead of being silently ignored.
+		var chosen_axis: int = wide_axis_a if lateral_fraction_a >= lateral_fraction_b else wide_axis_b
+		var chosen_fraction: float = maxf(lateral_fraction_a, lateral_fraction_b)
+
+		if chosen_fraction < EDGE_BIAS_DEAD_ZONE_FRACTION:
+			var chosen_half_extent: float = half_extent_by_axis[chosen_axis]
+			var chosen_point_value: float = point_by_axis[chosen_axis]
+			var dead_zone_boundary: float = chosen_half_extent * EDGE_BIAS_DEAD_ZONE_FRACTION
+			var target_value: float = dead_zone_boundary if chosen_point_value >= 0.0 else -dead_zone_boundary
+			match chosen_axis:
+				0: clamped.x = target_value
+				1: clamped.y = target_value
+				_: clamped.z = target_value
+		return clamped
+
+	## Post-like (or non-plate) members: original 3-way smallest-
+	## absolute-margin face push, unchanged.
+	if margin_x <= margin_y and margin_x <= margin_z:
+		clamped.x = half_extents.x if point.x >= 0.0 else -half_extents.x
+	elif margin_y <= margin_z:
+		clamped.y = half_extents.y if point.y >= 0.0 else -half_extents.y
+	else:
+		clamped.z = half_extents.z if point.z >= 0.0 else -half_extents.z
 	return clamped
 
 

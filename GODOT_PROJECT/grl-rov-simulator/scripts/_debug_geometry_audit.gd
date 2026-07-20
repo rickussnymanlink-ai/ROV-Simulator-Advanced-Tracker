@@ -37,8 +37,12 @@ const MISMATCH_TOLERANCE_METERS: float = 0.01
 var _frame_count: int = 0
 
 
+var _tms_dump: bool = false
+
+
 func _ready() -> void:
-	if not ("--geometry-audit" in OS.get_cmdline_user_args()):
+	_tms_dump = "--tms-dump" in OS.get_cmdline_user_args()
+	if not (_tms_dump or "--geometry-audit" in OS.get_cmdline_user_args()):
 		set_process(false)
 		return
 	set_process(true)
@@ -57,9 +61,86 @@ func _process(_delta: float) -> void:
 		return
 	set_process(false)
 
-	_run_configuration_warning_audit()
-	_run_geometry_diff_audit()
+	if _tms_dump:
+		_run_tms_raw_dump()
+	else:
+		_run_configuration_warning_audit()
+		_run_geometry_diff_audit()
 	get_tree().quit()
+
+
+## Raw-numbers dump for TMS specifically -- Snyman's own instruction not
+## to trust a pass/fail summary this time. Prints TopFrameCollision's
+## exact shape size, global transform, and resulting world AABB, plus
+## EVERY MeshInstance3D directly under TMS by name with its own
+## world-space AABB, so the actual numbers can be inspected directly
+## rather than trusting this (or any prior) script's own verdict.
+## Total no-op unless --tms-dump is passed.
+func _run_tms_raw_dump() -> void:
+	print("[TMS_DUMP] === Raw geometry dump for TMS ===")
+	var tms: Node = get_tree().root.find_child("TMS", true, false)
+	if tms == null:
+		print("[TMS_DUMP] Could not find a node named \"TMS\" anywhere in the tree")
+		return
+
+	var top_frame_collision: Node = tms.get_node_or_null("TopFrameCollision")
+	if top_frame_collision == null or not (top_frame_collision is CollisionShape3D):
+		print("[TMS_DUMP] TMS/TopFrameCollision not found or not a CollisionShape3D")
+	else:
+		var cs: CollisionShape3D = top_frame_collision as CollisionShape3D
+		print("[TMS_DUMP] --- TopFrameCollision ---")
+		if cs.shape == null:
+			print("[TMS_DUMP] shape is NULL")
+		elif cs.shape is BoxShape3D:
+			var box: BoxShape3D = cs.shape as BoxShape3D
+			print("[TMS_DUMP] shape resource size (local, full not half): %s" % box.size)
+		else:
+			print("[TMS_DUMP] shape resource is %s, not BoxShape3D" % cs.shape.get_class())
+		var gt: Transform3D = cs.global_transform
+		print("[TMS_DUMP] global_transform.origin (world position): %s" % gt.origin)
+		print("[TMS_DUMP] global_transform.basis: x=%s y=%s z=%s" % [gt.basis.x, gt.basis.y, gt.basis.z])
+		print("[TMS_DUMP] global_transform.basis column lengths (effective world scale): x=%.6f y=%.6f z=%.6f" % [gt.basis.x.length(), gt.basis.y.length(), gt.basis.z.length()])
+		if cs.shape is BoxShape3D:
+			var box2: BoxShape3D = cs.shape as BoxShape3D
+			var local_half: Vector3 = box2.size * 0.5
+			var world_half: Vector3 = Vector3(
+				absf(gt.basis.x.x) * local_half.x + absf(gt.basis.y.x) * local_half.y + absf(gt.basis.z.x) * local_half.z,
+				absf(gt.basis.x.y) * local_half.x + absf(gt.basis.y.y) * local_half.y + absf(gt.basis.z.y) * local_half.z,
+				absf(gt.basis.x.z) * local_half.x + absf(gt.basis.y.z) * local_half.y + absf(gt.basis.z.z) * local_half.z,
+			)
+			var c: Vector3 = gt.origin
+			print("[TMS_DUMP] world-space half-extents: %s" % world_half)
+			print("[TMS_DUMP] world-space AABB: X[%.4f, %.4f] Y[%.4f, %.4f] Z[%.4f, %.4f]" % [
+				c.x - world_half.x, c.x + world_half.x,
+				c.y - world_half.y, c.y + world_half.y,
+				c.z - world_half.z, c.z + world_half.z,
+			])
+
+	print("[TMS_DUMP] --- Every MeshInstance3D directly under TMS ---")
+	for child in tms.get_children():
+		if not (child is MeshInstance3D):
+			continue
+		var mi: MeshInstance3D = child as MeshInstance3D
+		if mi.mesh == null:
+			print("[TMS_DUMP] %s: NULL mesh resource" % mi.name)
+			continue
+		var local_aabb: AABB = mi.mesh.get_aabb()
+		var mesh_local_half: Vector3 = local_aabb.size * 0.5
+		var mesh_local_center: Vector3 = local_aabb.position + mesh_local_half
+		var mgt: Transform3D = mi.global_transform
+		var mesh_world_half: Vector3 = Vector3(
+			absf(mgt.basis.x.x) * mesh_local_half.x + absf(mgt.basis.y.x) * mesh_local_half.y + absf(mgt.basis.z.x) * mesh_local_half.z,
+			absf(mgt.basis.x.y) * mesh_local_half.x + absf(mgt.basis.y.y) * mesh_local_half.y + absf(mgt.basis.z.y) * mesh_local_half.z,
+			absf(mgt.basis.x.z) * mesh_local_half.x + absf(mgt.basis.y.z) * mesh_local_half.y + absf(mgt.basis.z.z) * mesh_local_half.z,
+		)
+		var mesh_world_center: Vector3 = mgt * mesh_local_center
+		print("[TMS_DUMP] %s: mesh local AABB size=%s  world center=%s  world half-extents=%s" % [mi.name, local_aabb.size, mesh_world_center, mesh_world_half])
+		print("[TMS_DUMP] %s: world AABB: X[%.4f, %.4f] Y[%.4f, %.4f] Z[%.4f, %.4f]" % [
+			mi.name,
+			mesh_world_center.x - mesh_world_half.x, mesh_world_center.x + mesh_world_half.x,
+			mesh_world_center.y - mesh_world_half.y, mesh_world_center.y + mesh_world_half.y,
+			mesh_world_center.z - mesh_world_half.z, mesh_world_center.z + mesh_world_half.z,
+		])
 
 
 ## STEP 1 -- reproduces the SAME two warning conditions Godot's own
