@@ -2935,43 +2935,30 @@ static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 ## more axis to compare.
 ##
 ## is_plate_like/thin_axis (2026-07-15 wide-flat-plate edge-routing
-## fix -- see this task's own root-cause report): the face push above
-## is correct and sufficient for post-like members (both OTHER axes
-## are already small, so a face push alone clears a whole rope
-## segment) but not for plate-like ones -- a plate's face is enormous
-## relative to its thickness, so parking one point exactly on that
-## huge flat surface doesn't get the rope (the curve around that
-## point) clear of the plate's much wider footprint. Confirmed via a
-## live-reported bug: a dead-center approach to a wide flat plate
-## converged fine with perfectly symmetric input, but a WEAK current
-## was enough to break it into real, persistent penetration -- the
-## face-only logic above never looks at the point's lateral (wide-
+## fix -- history only, see PLATE_EDGE_ROUTE_MAX_RATIO's own comment
+## below for the CURRENT behavior of the fallback this originally
+## added): the face push above is correct and sufficient for post-like
+## members (both OTHER axes are already small, so a face push alone
+## clears a whole rope segment) but not for plate-like ones -- a
+## plate's face is enormous relative to its thickness, so parking one
+## point exactly on that huge flat surface doesn't get the rope (the
+## curve around that point) clear of the plate's much wider footprint.
+## Confirmed via a live-reported bug: a dead-center approach to a wide
+## flat plate converged fine with perfectly symmetric input, but a WEAK
+## current was enough to break it into real, persistent penetration --
+## the face-only logic above never looks at the point's lateral (wide-
 ## axis) position at all once the thin axis wins the margin comparison,
 ## so a small, real asymmetry was simply being ignored rather than
-## acted on. This pass adds a second, lateral nudge ONLY for plate-like
-## members, and ONLY when the point sits within
-## EDGE_BIAS_DEAD_ZONE_FRACTION of true lateral center on BOTH wide
-## axes -- away from that dead zone (point already naturally off-
-## center, the common/realistic case), nothing here changes. The nudge
-## reinforces whichever wide axis the point already leans toward (even
-## marginally), rather than picking an arbitrary direction, and moves
-## it toward that axis's own dead-zone boundary -- not the box's true
-## edge outright, which would risk an oversized single-call snap.
-## Deliberately NOT eased in here -- returns the full target every
-## call, and lets the EXISTING outer ease_factor scaling in
-## _compute_segment_wrap_correction (based on the TOTAL correction_local
-## length, which now includes this lateral component when it applies)
-## handle gradual convergence uniformly for the whole correction
-## vector, exactly the same way it already does for the thin-axis-only
-## case today -- avoids a second, independent easing mechanism
-## fighting or compounding with the first. Post-like members never
-## enter this branch at all, by construction -- zero behavior change
-## for the already-validated post/jitter test suite.
-const EDGE_BIAS_DEAD_ZONE_FRACTION: float = 0.15
+## acted on. The ORIGINAL version of this fix reinforced whichever wide
+## axis the point already leaned toward (even marginally) with a small
+## nudge, but ONLY within 15% of true lateral center (previously named
+## EDGE_BIAS_DEAD_ZONE_FRACTION, now removed as dead code -- see
+## PLATE_EDGE_ROUTE_MAX_RATIO's own comment for why that turned out to
+## be far too narrow and too weak a fix, and what replaced it).
 
 ## Plate-edge routing fix (2026-07-20 visual-clipping investigation --
-## see this task's own root-cause report). The is_plate_like dead-zone
-## nudge above only helps a point already within
+## see this task's own root-cause report). The ORIGINAL is_plate_like
+## dead-zone nudge above only helped a point already within
 ## EDGE_BIAS_DEAD_ZONE_FRACTION of true center on BOTH wide axes --
 ## everywhere else, the plain "smallest absolute margin wins" face
 ## selection below picks the THIN axis almost unconditionally. That's
@@ -2987,22 +2974,63 @@ const EDGE_BIAS_DEAD_ZONE_FRACTION: float = 0.15
 ## edge -- correct by the numbers (clearance was still respected) but
 ## reads as the rope passing straight through the table from any top-
 ## down or near-top-down camera angle, since the point's lateral (X/Z)
-## position barely moved. Confirmed via a live headless reproduction of
-## an exact reported case (ROV directly above TMS, WRAP: ACTIVE on
-## TopFrameCollision): two adjacent, independently-corrected rope
-## points landed on the box's bottom and top margined faces
-## respectively (a single ~0.63m near-vertical segment jump) with under
-## 0.03m of combined lateral movement between them.
+## position barely moved.
+##
+## FIRST fix (below): for is_plate_like members, prefer the nearer
+## WIDE-axis edge over the thin-axis hop whenever that wide escape
+## isn't drastically more expensive than hopping through the thin axis
+## -- bounded by PLATE_EDGE_ROUTE_MAX_RATIO times the thin axis's own
+## half-extent. This fixed genuinely off-center approaches (confirmed
+## via a live reproduction of a reported case) but NOT the dead-center
+## approach -- which for TMS specifically is the NORMAL case, not a
+## rare edge case, since the ROV launches/returns by moving straight
+## up/down from the dock.
+##
+## SECOND fix, this task: reproducing the exact dead-center case
+## (ROV directly above TMS, X~=0) showed the OLD small dead-zone nudge
+## (0.227m, EDGE_BIAS_DEAD_ZONE_FRACTION-sized) firing every single
+## substep/iteration, computing the SAME correction magnitude frame
+## after frame without ever decaying OR growing -- the signature of a
+## losing tug-of-war, not a converging one. Root cause: the reference-
+## curve BLEND (REFERENCE_BLEND_STRENGTH, applied every iteration, many
+## times per frame) pulls every point back toward the reference curve,
+## which stays perfectly straight here because the SEPARATE via-point
+## walk (_find_via_points/_compute_exit_point_3d) has no plate-edge
+## awareness of its own and returns a colinear via-point for a straight
+## vertical approach -- so the reference curve never bows sideways.
+## Against that continuous pull, the OLD small nudge (0.227m) was too
+## weak to make lasting progress; the FIRST fix's full-edge target
+## (which off-center approaches get, e.g. ~0.46m-1.5m for TMS) was
+## strong enough specifically because it's much bigger. So: within the
+## fallback branch below (chosen_wide_margin too large for a full-edge
+## route to be reasonable), the correction is no longer capped at
+## EDGE_BIAS_DEAD_ZONE_FRACTION (15%) -- it now pushes out to
+## PLATE_EDGE_ROUTE_MAX_RATIO times the thin axis's own half-extent
+## instead (0.9375m for TMS, ~4x bigger than the old value), applied
+## UNCONDITIONALLY whenever this branch is reached (not gated behind
+## chosen_fraction < 15% any more -- a moderately off-center point that
+## still lands in this branch, e.g. 20% toward an edge, used to get
+## ZERO lateral correction at all under the old gate; it now gets the
+## same deterministic push everything else in this branch gets).
+## Direction is still whichever wide axis the point already leans
+## toward (even marginally, via the SAME chosen_axis tie-break as
+## before -- unchanged, so a real weak-current asymmetry still gets
+## reinforced exactly as the original 2026-07-15 fix intended), just
+## with a decisively larger, consistent magnitude instead of a token
+## one -- deterministic every call, so it doesn't oscillate frame to
+## frame the way an arbitrary or noise-sensitive choice would. Verified
+## via the exact dead-center reproduction: rope points now hold a real
+## lateral position at the plate's own edge instead of resetting to
+## X=Z=0 every frame (see this task's own root-cause report for the
+## before/after point dump).
 ##
 ## Fix: for is_plate_like members, prefer the nearer WIDE-axis edge
 ## over the thin-axis hop whenever that wide escape isn't drastically
 ## more expensive than hopping through the thin axis -- bounded by
 ## PLATE_EDGE_ROUTE_MAX_RATIO times the thin axis's own half-extent, so
-## a genuinely near-dead-center point (where the nearest wide edge really
-## is far away) still falls back to the cheap thin-axis hop -- plus the
-## existing dead-zone nudge on that fallback path, unchanged, so the
-## original symmetric-weak-current fix that nudge exists for still
-## applies.
+## a genuinely near-dead-center point (where the true nearest wide edge
+## is far away) still falls back to a bounded partial escape (see
+## SECOND fix above) rather than the true, possibly much farther, edge.
 const PLATE_EDGE_ROUTE_MAX_RATIO: float = 3.0
 
 static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0) -> Vector3:
@@ -3039,10 +3067,14 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 				_: clamped.z = edge_value
 			return clamped
 
-		## Point is too centered for a lateral escape to make sense --
-		## fall back to the thin-axis hop (same as a post-like member),
-		## plus the existing small edge-bias nudge to break a perfectly
-		## symmetric approach.
+		## Point is too centered for a FULL edge escape to make sense --
+		## still apply the thin-axis hop (same as a post-like member)
+		## AND a real, decisive lateral push, unconditionally (see
+		## PLATE_EDGE_ROUTE_MAX_RATIO's own "SECOND fix" comment for why
+		## this is no longer gated behind the old, narrow
+		## EDGE_BIAS_DEAD_ZONE_FRACTION check, and why its magnitude is
+		## now PLATE_EDGE_ROUTE_MAX_RATIO-derived instead of
+		## EDGE_BIAS_DEAD_ZONE_FRACTION-derived).
 		var thin_value: float = thin_half_extent if point_by_axis[thin_axis] >= 0.0 else -thin_half_extent
 		match thin_axis:
 			0: clamped.x = thin_value
@@ -3053,22 +3085,21 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
 		## Reinforces whichever wide axis the point is already
 		## (even marginally) closer to being off-center in, rather
-		## than an arbitrary tie-break -- see this function's own
-		## comment on why this is what makes a small, real
-		## asymmetry (a weak current, imperfect centering) actually
-		## matter instead of being silently ignored.
+		## than an arbitrary tie-break -- deterministic every call
+		## (ties resolve to wide_axis_a), so a real weak-current
+		## asymmetry gets reinforced instead of ignored, and a
+		## perfectly symmetric (exactly zero on both wide axes)
+		## approach still gets a consistent, non-oscillating direction
+		## rather than an arbitrary one that could differ frame to
+		## frame.
 		var chosen_axis: int = wide_axis_a if lateral_fraction_a >= lateral_fraction_b else wide_axis_b
-		var chosen_fraction: float = maxf(lateral_fraction_a, lateral_fraction_b)
-
-		if chosen_fraction < EDGE_BIAS_DEAD_ZONE_FRACTION:
-			var chosen_half_extent: float = half_extent_by_axis[chosen_axis]
-			var chosen_point_value: float = point_by_axis[chosen_axis]
-			var dead_zone_boundary: float = chosen_half_extent * EDGE_BIAS_DEAD_ZONE_FRACTION
-			var target_value: float = dead_zone_boundary if chosen_point_value >= 0.0 else -dead_zone_boundary
-			match chosen_axis:
-				0: clamped.x = target_value
-				1: clamped.y = target_value
-				_: clamped.z = target_value
+		var chosen_point_value: float = point_by_axis[chosen_axis]
+		var escape_target: float = thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO
+		var target_value: float = escape_target if chosen_point_value >= 0.0 else -escape_target
+		match chosen_axis:
+			0: clamped.x = target_value
+			1: clamped.y = target_value
+			_: clamped.z = target_value
 		return clamped
 
 	## Post-like (or non-plate) members: original 3-way smallest-
