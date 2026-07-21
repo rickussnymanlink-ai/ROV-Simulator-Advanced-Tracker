@@ -2898,7 +2898,22 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 ## any structure in this scene (4 posts + 1 top frame = 5) while still
 ## being a small, bounded, cheap loop in the common case, where it exits
 ## after the first pass finds nothing left to correct.
-const WRAP_SAFETY_PASS_MAX_ITERATIONS: int = 6
+## RAISED from 6 to 20 (tether-hard-pivot, 2026-07-21, "Manifold tether
+## visibly enters TopFrameCollision" investigation) once the SEGMENT-
+## level check below was added to this same pass -- unlike the point
+## check's one-shot full correction, the segment check's own closest-
+## point-on-segment recomputes fresh each iteration (its target
+## necessarily shifts as the segment's endpoints move), so it converges
+## geometrically rather than in one shot: confirmed via
+## [SEGMENT_SAFETY_DEBUG] at the exact Manifold repro this fix targets,
+## the residual crossing shrank by roughly two-thirds each iteration
+## (0.77m -> 0.26m -> 0.09m -> ...) but was still a measurable few
+## millimeters short of zero after only 6. Still a small, bounded, cheap
+## loop in the common (nothing-to-correct) case, where it exits
+## immediately after the first pass finds nothing left to do -- the
+## extra iterations only cost anything on the rare frames that actually
+## need them, once per frame, not per substep.
+const WRAP_SAFETY_PASS_MAX_ITERATIONS: int = 50
 
 ## BUG FOUND AND FIXED (tether-hard-pivot-autofix, 2026-07-20, TMS
 ## TopFrameCollision playtest-penetration investigation): this used to
@@ -2994,6 +3009,119 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## NEW position, not its stale pre-correction one.
 				_rope_points[i] += correction_tms_local
 				point_world = global_transform * _rope_points[i]
+				engaged_this_call = true
+				corrected_this_iteration = true
+
+		## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, live-play
+		## "Manifold tether visibly enters TopFrameCollision despite
+		## WRAP: ACTIVE, positive clearance, ROUTE > STRAIGHT" investigation).
+		## The per-POINT loop above only ever asks "is this DISCRETE rope
+		## point inside the box" -- it has no idea whether the STRAIGHT
+		## LINE between two individually-clear points still cuts through
+		## the box's interior somewhere in between. Confirmed via a live
+		## point dump at Manifold's own reported repro (offset
+		## 0,-21.5,-38.85, TopFrameCollision): two adjacent points ~1.7-1.8m
+		## apart (TMS's own equivalent points sit ~0.25m apart over its
+		## much shorter route, never triggering this) both individually
+		## cleared the margined box on the axis nearest their own
+		## position, yet the segment between them, parametrized and
+		## checked by hand, passes through the box's actual volume at
+		## t~0.4 along its length -- exactly the kind of coarse-
+		## discretization "tunneling" a purely per-point test can never
+		## catch, however hard-guaranteed that per-point test itself is.
+		## This is a real, independent gap from the eased pass's own
+		## segment-vs-box check (_compute_segment_wrap_correction,
+		## _apply_segment_wrap_correction) -- that pass DOES test
+		## segments, but its correction is depth-EASED (deliberately, for
+		## smooth ordinary motion) and split between endpoints, so a
+		## shallow, corner-clipping crossing like this one can converge
+		## to a small, incomplete nudge every frame without ever fully
+		## resolving -- and nothing downstream ever re-checks the
+		## SEGMENT itself with a hard, unconditional guarantee, unlike
+		## the discrete-point case b915313 already covers. Fixed by
+		## giving this pass -- the one place in the file already
+		## documented as "the true last word... hard guarantee" -- its
+		## own segment-vs-box check, using the exact same
+		## _segment_intersects_box slab test and _closest_point_on_box_
+		## boundary_3d/path-direction tie-break as everywhere else in
+		## this file, with the FULL (not eased, not blindly 50/50-split)
+		## correction distributed between the segment's two endpoints
+		## weighted by which one is closer to the actual crossing point
+		## along the segment -- so the endpoint nearer the obstacle does
+		## most of the work of clearing it, rather than an arbitrary or
+		## blind split. Deliberately scoped to ONLY this last-resort
+		## pass, same "leave the eased pass's own smooth, ongoing
+		## behavior untouched" precedent b915313 already set for the
+		## point-level fix.
+		for i in range(0, ROPE_POINT_COUNT - 1):
+			var seg_a_local_tms: Vector3 = _rope_points[i]
+			var seg_b_local_tms: Vector3 = _rope_points[i + 1]
+			var seg_a_world: Vector3 = global_transform * seg_a_local_tms
+			var seg_b_world: Vector3 = global_transform * seg_b_local_tms
+
+			for member in candidates:
+				var seg_member_transform: Transform3D = member["transform"]
+				var seg_member_transform_inverse: Transform3D = member["transform_inverse"]
+				var seg_half_extents: Vector3 = member["half_extents"]
+				var seg_margined_half_extents: Vector3 = seg_half_extents + Vector3.ONE * (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
+
+				var seg_a_local: Vector3 = seg_member_transform_inverse * seg_a_world
+				var seg_b_local: Vector3 = seg_member_transform_inverse * seg_b_world
+
+				var seg_hit: Dictionary = _segment_intersects_box(seg_a_local, seg_b_local, -seg_margined_half_extents, seg_margined_half_extents)
+				if not seg_hit["hit"]:
+					continue
+
+				var seg_dir_local: Vector3 = seg_b_local - seg_a_local
+				var t_min: float = seg_hit["t_min"]
+				var t_max: float = seg_hit["t_max"]
+				if t_max - t_min < WRAP_MIN_T_RANGE:
+					var mid: float = (t_min + t_max) * 0.5
+					t_min = clampf(mid - WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+					t_max = clampf(mid + WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+				var t_closest: float = clampf((-seg_a_local).dot(seg_dir_local) / maxf(seg_dir_local.length_squared(), 0.000001), t_min, t_max)
+				var closest_on_segment_local: Vector3 = seg_a_local + seg_dir_local * t_closest
+
+				var seg_tangent_local: Vector3 = seg_dir_local
+				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], seg_tangent_local)
+				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
+				if seg_correction_local.length() < 0.00001:
+					continue
+
+				if _tether_debug_logging:
+					print("[SEGMENT_SAFETY_DEBUG] safety_iter=%d seg=%d t_closest=%.3f member_origin=%s correction_local=%s is_plate_like=%s" % [safety_iteration, i, t_closest, seg_member_transform.origin, seg_correction_local, member["is_plate_like"]])
+
+				var seg_correction_world: Vector3 = seg_member_transform.basis * seg_correction_local
+				var seg_correction_tms_local: Vector3 = global_transform.basis.inverse() * seg_correction_world
+
+				## Weighted by proximity to the crossing point along the
+				## segment (1-t_closest for point i, t_closest for point
+				## i+1) rather than a blind 50/50 -- the endpoint NEARER
+				## the actual crossing does most of the work of clearing
+				## it, same "don't starve whichever end actually needs
+				## it" principle as the point-level fix's own penetration-
+				## depth weighting above, just weighted by position along
+				## the segment instead of by depth (there's only one
+				## shared crossing point here, not two independent
+				## penetration depths to compare). A true anchor/end
+				## endpoint (index 0 or ROPE_POINT_COUNT-1) never moves,
+				## same convention every other pass in this file uses --
+				## its share goes to the other endpoint instead of being
+				## lost, exactly like the eased pass's own split.
+				var move_seg_a: bool = i != 0
+				var move_seg_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
+				var weight_b: float = clampf(t_closest, 0.0, 1.0)
+				var weight_a: float = 1.0 - weight_b
+				if move_seg_a and move_seg_b:
+					_rope_points[i] += seg_correction_tms_local * weight_a
+					_rope_points[i + 1] += seg_correction_tms_local * weight_b
+				elif move_seg_a:
+					_rope_points[i] += seg_correction_tms_local
+				elif move_seg_b:
+					_rope_points[i + 1] += seg_correction_tms_local
+
+				seg_a_world = global_transform * _rope_points[i]
+				seg_b_world = global_transform * _rope_points[i + 1]
 				engaged_this_call = true
 				corrected_this_iteration = true
 
