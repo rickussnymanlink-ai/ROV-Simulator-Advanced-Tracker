@@ -305,8 +305,76 @@ func _apply_position_hold(surge_input: float, sway_input: float, heave_input: fl
 ## entirely and the target is continuously dragged to the current
 ## altitude, so releasing the stick re-locks at whatever height the
 ## ROV ended up instead of snapping back to the original one.
+##
+## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, live-play "ROV
+## rapidly oscillates up/down near TMS with Position+Heading+Altitude
+## Hold all engaged" investigation): skips entirely whenever
+## position_hold_enabled is ALSO true -- _apply_position_hold's own
+## `error = position_hold_target - global_position` already applies a
+## force along ALL THREE axes, Y included, toward a single coherent
+## WORLD-SPACE point. This function's own target is fundamentally a
+## DIFFERENT kind of quantity -- height above WHATEVER'S DIRECTLY BELOW
+## via a raycast, which silently changes meaning the moment the ROV
+## drifts to a spot where a different surface is now underneath it.
+## Near a small, tall structure like the TMS (a ~3-4m-wide table
+## standing many meters above open seabed), a routine amount of lateral
+## drift is enough to swap "what's below" between the structure and the
+## seabed -- confirmed via a live headless repro (new
+## --tether-test-hold-repro mode in _debug_tether_test.gd, engaging all
+## three holds near TMS under current=4,200): with BOTH holds active,
+## an altitude target captured relative to the structure (0.15m) versus
+## the ROV's real starting altitude relative to open seabed (~28m, since
+## the raycast missed the structure's small footprint) put these two
+## holds' Y forces in direct, sustained opposition -- the ROV was
+## dragged through a real, uncommanded ~23m vertical excursion over
+## ~40 seconds before the two competing forces settled into an
+## unrelated compromise altitude (~5.1-5.3m) that matched NEITHER
+## hold's own target, with RovState.wrap_detour_length_meters at -1.0
+## (tether wrap INACTIVE) for nearly the entire run -- proving this is
+## a separate mechanism from the tether-detour hard-block deadlock
+## fixed earlier this branch, not the same bug wearing a different
+## face. The live-reported "WRAP flips between TopFrameCollision/
+## PostFrontLeftCollision" detail reproduced too, but as a SIDE EFFECT
+## of the ROV's real position sweeping across that large excursion
+## (confirmed: live_clearance_member_name flipped between
+## PostBackRight/PostBackLeftCollision as the ROV fell past them), not
+## a separate cause. Could not force a literal, sustained back-and-forth
+## (as opposed to this one-directional settle-to-a-new-equilibrium)
+## to reproduce with a hand-picked synthetic offset in the time
+## available -- if Snyman's own live test still shows genuine repeating
+## oscillation after this fix (rather than the single large drift this
+## fix targets), that residual is likely the SAME conflict compounding
+## with the tether-detour block's own abrupt position/velocity resets
+## (present in its general, non-reel-in form regardless of this
+## branch's earlier reel-in-floor fix) repeatedly interrupting this
+## same two-hold tug-of-war -- flagged here as a real, disclosed
+## possibility, not fixed blind without a confirmed repro of that
+## specific composite.
+##
+## Fix: Position Hold's own Y term is authoritative once it's active --
+## it already targets a single, well-defined world-space point, so
+## there is nothing left for a terrain-relative altitude target to
+## usefully add, only a competing, occasionally wildly-wrong opinion to
+## remove. The target is still kept CONTINUOUSLY re-baselined to the
+## current altitude while suppressed (same "keep the target dragged to
+## reality so re-locking doesn't snap" shape the manual-input branch
+## below already uses) rather than just skipped outright -- otherwise
+## it would go stale while Position Hold has sole control, and the
+## moment Position Hold is turned back off, this function would resume
+## correcting against a leftover target from before the excursion,
+## reintroducing the exact same fight it was just suppressed to avoid.
+## NOTE: the same double-authority conflict plausibly exists between
+## Depth Hold and Position Hold (both can independently apply a Y force
+## too, see the depth-hold branch in _apply_manual_and_auto_forces) --
+## NOT fixed here, since that specific combination was not part of what
+## was reported or reproduced this task; disclosed as an open follow-up
+## rather than guessed at.
 func _apply_altitude_hold(heave_input: float) -> void:
 	if not RovState.auto_altitude_enabled:
+		return
+
+	if RovState.position_hold_enabled:
+		RovState.auto_altitude_target = RovState.altitude_meters
 		return
 
 	if absf(heave_input) > AUTO_HOLD_INPUT_DEADZONE:

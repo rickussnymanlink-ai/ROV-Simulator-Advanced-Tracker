@@ -69,6 +69,31 @@ var _frame_log_has_prev_position: bool = false
 var _frame_log_prev_blocked: bool = false
 var _manual_fly_reel: bool = false
 
+## --tether-test-hold-repro: Position Hold + Heading Hold + Altitude
+## Hold all engaged near the TMS under current, zero manual input --
+## reproducing a live-play report of the ROV rapidly oscillating up/
+## down in place near the TMS (ALT swinging ~30m<->~4m, WRAP flipping
+## between TopFrameCollision/PostFrontLeftCollision) until manually
+## moved (tether-hard-pivot, 2026-07-21). Hypothesis under test: this
+## is the SAME root mechanism as the reel-in deadlock fixed earlier
+## this branch (rov_controller.gd's detour-blocked hard reset being a
+## binary revert-position-and-zero-velocity response rather than a
+## graduated one) -- but manifesting as an OSCILLATION instead of a
+## frozen deadlock because here it's a HOLD-MODE correction force
+## (not the reel-in floor) repeatedly re-driving the ROV back across
+## the block boundary every time it gets reverted, since holds re-apply
+## their restoring force every physics frame regardless of the block.
+## Unlike every mode above, tether_length_meters is left completely
+## alone here (neither pay-out nor reel-in ever pressed) -- exactly
+## matching a real pilot who has already stopped touching either
+## control once holds are engaged.
+var _hold_repro: bool = false
+var _hold_repro_started_holds: bool = false
+## --tether-test-hold-repro-delay=N: seconds of free drift under
+## current before holds engage (default 0, i.e. next frame) -- see the
+## engage-check's own comment.
+var _hold_repro_engage_delay: float = 0.0
+
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -100,6 +125,10 @@ func _ready() -> void:
 			_pay_out_cap_test = true
 		elif arg == "--tether-test-frame-log":
 			_frame_log = true
+		elif arg == "--tether-test-hold-repro":
+			_hold_repro = true
+		elif arg.begins_with("--tether-test-hold-repro-delay="):
+			_hold_repro_engage_delay = float(arg.substr(len("--tether-test-hold-repro-delay=")))
 		elif arg == "--tether-test-manual-fly-reel":
 			## Manual thrust toward the anchor AND reel-in held at the
 			## same time -- a pilot actively flying home fast while also
@@ -132,6 +161,10 @@ func _physics_process(delta: float) -> void:
 
 	if _pay_out_cap_test:
 		_run_pay_out_cap_test(delta)
+		return
+
+	if _hold_repro:
+		_run_hold_repro(delta)
 		return
 
 	if not _started:
@@ -216,6 +249,101 @@ func _log_frame() -> void:
 	_frame_log_prev_position = position
 	_frame_log_has_prev_position = true
 	_frame_log_prev_blocked = blocked
+
+
+## --tether-test-hold-repro body -- see that var's own comment.
+## Undocks, places the ROV at _start_offset with _start_tether_length
+## (or offset.length() if unset) worth of slack -- deliberately NEVER
+## touched again after this (neither tether_pay_out nor tether_reel_in
+## is ever pressed, matching a real pilot who has stopped touching
+## either control once holds are engaged) -- applies the given current,
+## then engages Position/Heading/Altitude Hold with their targets
+## captured from wherever the ROV actually is/faces/sits at that
+## moment (the same "target = current state at toggle time" convention
+## RovState.toggle_position_hold/toggle_auto_heading/toggle_auto_altitude
+## already use, reproduced directly here rather than routed through
+## simulated key events since those toggles are normally
+## _unhandled_input-driven). Logs every physics frame -- altitude,
+## detour-blocked state, wrap_detour_length_meters, tether_length_meters,
+## and live_clearance_member_name (the same member name the HUD's own
+## "WRAP: ACTIVE (member)" label reads, see hud_telemetry.gd's
+## _update_wrap_status_readout) -- and tracks ALT local min/max swings
+## plus block rising-edge count, to catch a live-play-reported
+## oscillation (ALT swinging ~30m<->~4m, WRAP flipping between
+## TopFrameCollision/PostFrontLeftCollision) directly rather than
+## inferring it.
+##   "...console.exe" --headless --path . -- --tether-test --tether-test-hold-repro --tether-test-offset=X,Y,Z --tether-test-current=4,200 --tether-test-max-sec=20
+var _hold_repro_prev_blocked: bool = false
+var _hold_repro_block_rising_edges: int = 0
+var _hold_repro_alt_min: float = INF
+var _hold_repro_alt_max: float = -INF
+var _hold_repro_prev_alt: float = 0.0
+var _hold_repro_alt_direction: int = 0
+var _hold_repro_alt_reversal_count: int = 0
+func _run_hold_repro(delta: float) -> void:
+	if not _started:
+		_started = true
+		RovState.undock()
+		_rov.freeze = false
+		_rov.global_position = _tms.global_position + _start_offset
+		_rov.linear_velocity = Vector3.ZERO
+		_rov.angular_velocity = Vector3.ZERO
+		_rov.set("current_strength", _current_strength)
+		_rov.set("current_direction_degrees", _current_direction_degrees)
+		RovState.tether_length_meters = _start_tether_length if _start_tether_length >= 0.0 else _start_offset.length()
+		print("[TETHER_TEST] HOLD_REPRO start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f" % [_start_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees])
+
+	## Holds are engaged after a few seconds of free drift under current
+	## (not on the very first frame) -- matching a real pilot who was
+	## already flying/drifting near the TMS before flipping the three
+	## hold toggles, rather than one who spawned frozen and immediately
+	## engaged them. This also gives _apply_tether_system a chance to
+	## already be reacting to the current (straight-line clamp and/or
+	## detour block) BEFORE hold targets are captured, so the captured
+	## targets reflect whatever real, possibly-already-perturbed state
+	## the ROV organically reached, not an artificial frozen start.
+	if not _hold_repro_started_holds and _elapsed > _hold_repro_engage_delay:
+		_hold_repro_started_holds = true
+		RovState.position_hold_enabled = true
+		RovState.position_hold_target = _rov.global_position
+		RovState.auto_heading_enabled = true
+		RovState.auto_heading_target = RovState.heading_degrees
+		RovState.auto_altitude_enabled = true
+		RovState.auto_altitude_target = RovState.altitude_meters
+		_hold_repro_alt_min = RovState.altitude_meters
+		_hold_repro_alt_max = RovState.altitude_meters
+		_hold_repro_prev_alt = RovState.altitude_meters
+		print("[TETHER_TEST] HOLD_REPRO holds engaged: position_target=%s heading_target=%.1f altitude_target=%.2f" % [RovState.position_hold_target, RovState.auto_heading_target, RovState.auto_altitude_target])
+
+	if _hold_repro_started_holds:
+		var alt: float = RovState.altitude_meters
+		var blocked: bool = RovState.tether_detour_blocked
+		var rising_edge: bool = blocked and not _hold_repro_prev_blocked
+		if rising_edge:
+			_hold_repro_block_rising_edges += 1
+		var alt_delta: float = alt - _hold_repro_prev_alt
+		if absf(alt_delta) > 0.001:
+			var direction: int = 1 if alt_delta > 0.0 else -1
+			if _hold_repro_alt_direction != 0 and direction != _hold_repro_alt_direction:
+				_hold_repro_alt_reversal_count += 1
+			_hold_repro_alt_direction = direction
+		_hold_repro_alt_min = minf(_hold_repro_alt_min, alt)
+		_hold_repro_alt_max = maxf(_hold_repro_alt_max, alt)
+		var member: String = _tms.get("live_clearance_member_name") if _tms != null else ""
+		var edge_marker: String = " <<< BLOCK_RISING_EDGE" if rising_edge else (" <<< BLOCK_FALLING_EDGE" if (not blocked and _hold_repro_prev_blocked) else "")
+		print("[HOLD_REPRO_FRAME] frame=%d t=%.4f alt=%.4f detour_blocked=%s wrap_detour=%.4f tether_length=%.4f member=%s pos=(%.4f,%.4f,%.4f)%s" % [
+			Engine.get_physics_frames(), _elapsed, alt, blocked, RovState.wrap_detour_length_meters, RovState.tether_length_meters, member,
+			_rov.global_position.x, _rov.global_position.y, _rov.global_position.z, edge_marker,
+		])
+		_hold_repro_prev_blocked = blocked
+		_hold_repro_prev_alt = alt
+
+	_elapsed += delta
+	if _elapsed >= _max_seconds:
+		print("[TETHER_TEST] HOLD_REPRO RESULT=DONE t=%.2fs alt_min=%.3f alt_max=%.3f alt_swing=%.3f block_rising_edges=%d alt_direction_reversals=%d" % [
+			_elapsed, _hold_repro_alt_min, _hold_repro_alt_max, _hold_repro_alt_max - _hold_repro_alt_min, _hold_repro_block_rising_edges, _hold_repro_alt_reversal_count,
+		])
+		get_tree().quit()
 
 
 ## Proves rov_controller.gd's TETHER_INPUT_DEBOUNCE_FRAMES does its job
