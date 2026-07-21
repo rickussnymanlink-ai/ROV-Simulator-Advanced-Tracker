@@ -692,6 +692,18 @@ func _run_incremental_payout_step(_delta: float) -> void:
 	])
 	_incremental_prev_member = member
 
+	## _log_rope_stats (the only other place _dump_points is honored) is
+	## never reached in this mode -- _process's own incremental_payout
+	## branch returns before falling through to it (see that branch's own
+	## early `return`). Duplicated here rather than restructuring that
+	## control flow, since this mode's whole point is sampling exactly at
+	## each SETTLED step, not at _log_rope_stats' own independent
+	## _log_interval cadence.
+	if _dump_points:
+		for i in range(points.size()):
+			var seg_len: float = points[i].distance_to(points[i - 1]) if i > 0 else 0.0
+			print("  p[%d] = %s  seg_len=%.3f" % [i, points[i], seg_len])
+
 	if _incremental_phase == 0:
 		RovState.tether_length_meters += _incremental_step
 		if RovState.tether_length_meters > _incremental_end + 0.0001:

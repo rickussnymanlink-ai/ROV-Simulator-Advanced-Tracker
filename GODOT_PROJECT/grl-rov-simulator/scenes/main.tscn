@@ -37,6 +37,9 @@ size = Vector3(3.5, 0.3, 3.5)
 [sub_resource type="BoxShape3D" id="BoxShape3D_structure_post"]
 size = Vector3(0.3, 4, 0.3)
 
+[sub_resource type="BoxShape3D" id="BoxShape3D_manifold_valve_guard"]
+size = Vector3(0.36, 0.56, 0.28)
+
 [sub_resource type="BoxMesh" id="BoxMesh_structure_plate"]
 size = Vector3(3.5, 0.3, 3.5)
 
@@ -207,6 +210,14 @@ shape = SubResource("BoxShape3D_structure_post")
 [node name="PostBackRightCollision" type="CollisionShape3D" parent="ManifoldStructure" groups=["structure_wrap_posts"]]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 2.3, 1.4)
 shape = SubResource("BoxShape3D_structure_post")
+
+[node name="Valve5GuardCollision" type="CollisionShape3D" parent="ManifoldStructure" groups=["structure_wrap_posts"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.65, 1.76, -1.4)
+shape = SubResource("BoxShape3D_manifold_valve_guard")
+
+[node name="Valve6GuardCollision" type="CollisionShape3D" parent="ManifoldStructure" groups=["structure_wrap_posts"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.65, 3.26, 1.4)
+shape = SubResource("BoxShape3D_manifold_valve_guard")
 
 [node name="BasePlatform" type="MeshInstance3D" parent="ManifoldStructure"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
