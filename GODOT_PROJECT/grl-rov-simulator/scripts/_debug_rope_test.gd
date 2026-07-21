@@ -197,6 +197,11 @@ var _obstacle_check_half_extents: Vector3 = OBSTACLE_POST_LOCAL_HALF_EXTENTS
 ## sentinel (not a real ROV offset at this project's scale) means "use
 ## the default."
 var _obstacle_offset_override: Vector3 = Vector3(-1e30, -1e30, -1e30)
+## --rope-test-obstacle-slack= override, see _slack's own assignment in
+## the obstacle_mode block for what this replaces. -1.0 sentinel means
+## "use obstacle_mode's own tiny default" -- a real slack value is never
+## negative at this project's scale.
+var _obstacle_slack_override: float = -1.0
 
 ## Scripted position sweep (tether-structure-collision branch): once
 ## started, the ROV's offset linearly interpolates from _offset (the
@@ -356,6 +361,8 @@ func _ready() -> void:
 		elif arg.begins_with("--rope-test-obstacle-offset="):
 			var parts: PackedStringArray = arg.substr(len("--rope-test-obstacle-offset=")).split(",")
 			_obstacle_offset_override = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
+		elif arg.begins_with("--rope-test-obstacle-slack="):
+			_obstacle_slack_override = float(arg.substr(len("--rope-test-obstacle-slack=")))
 		elif arg == "--rope-test-obstacle-target=topframe":
 			_obstacle_target_topframe = true
 		elif arg == "--rope-test-obstacle-target=manifold-topframe":
@@ -433,8 +440,16 @@ func _ready() -> void:
 		## UNCORRECTED path genuinely threads through solid geometry --
 		## confirmed this actually penetrates with
 		## tether_structure_collision_enabled=false before trusting a
-		## PASS with it enabled.
+		## PASS with it enabled. --rope-test-obstacle-slack= overrides
+		## this default, same escape-hatch convention as
+		## _obstacle_offset_override right above -- for deliberately
+		## testing the OPPOSITE case, real generous slack whose SAG (not
+		## the taut straight line) is what needs to cross the obstacle
+		## (Manifold "WRAP: INACTIVE despite visible clipping" 2026-07-21
+		## investigation).
 		_slack = 0.02
+		if _obstacle_slack_override >= 0.0:
+			_slack = _obstacle_slack_override
 
 	## Overrides the shared obstacle_mode block above outright -- jitter
 	## mode targets the MANIFOLD post (see _jitter_mode's own comment

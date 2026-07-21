@@ -2417,6 +2417,15 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 		var expanded_half_extents: Vector3 = half_extents + sweep_expand + Vector3.ONE * CROSSING_DETECTION_MARGIN_METERS
 
 		var hit: Dictionary = _segment_intersects_box(seg_a, seg_b, -expanded_half_extents, expanded_half_extents)
+		## Same gated-print convention as EASED_PASS_DEBUG/SAFETY_PASS_DEBUG
+		## below -- added during the Manifold "WRAP: INACTIVE despite
+		## visible clipping" investigation (tether-hard-pivot, 2026-07-21)
+		## to see the raw per-member slab-test inputs/outputs directly
+		## rather than inferring crossing detection's own behavior from
+		## its downstream effects; left in as a permanent, silent-unless-
+		## flagged diagnostic for the next time this needs re-checking.
+		if _tether_debug_logging:
+			print("[CROSSING_DEBUG] member=%s seg_a_local=%s seg_b_local=%s expanded_half=%s hit=%s" % [member["name"], seg_a, seg_b, expanded_half_extents, hit["hit"]])
 		if not hit["hit"]:
 			continue
 
@@ -2510,7 +2519,7 @@ static func _compute_exit_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 	var t_exit: float = clampf(hit["t_max"], 0.0, 1.0)
 	var exit_point: Vector3 = seg_a + dir * t_exit
 	if is_plate_like:
-		exit_point = _closest_point_on_box_boundary_3d(exit_point, margined_half_extents, is_plate_like, thin_axis)
+		exit_point = _closest_point_on_box_boundary_3d(exit_point, margined_half_extents, is_plate_like, thin_axis, dir)
 	return {"exit_point": exit_point, "hit": true}
 
 
@@ -2651,7 +2660,7 @@ static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: 
 	var t_closest: float = clampf((-seg_a_local).dot(dir_local) / maxf(dir_local.length_squared(), 0.000001), t_min, t_max)
 	var closest_on_segment_local: Vector3 = seg_a_local + dir_local * t_closest
 	var margined_half_extents: Vector3 = target_half_extents + Vector3.ONE * tube_radius
-	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis)
+	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, dir_local)
 	var correction_local: Vector3 = via_local - closest_on_segment_local
 
 	if ease and correction_local.length() > 0.00001:
@@ -2834,6 +2843,14 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 		## check in this codebase already uses for exactly that reason.
 		for i in range(1, ROPE_POINT_COUNT - 1):
 			var point_world: Vector3 = global_transform * _rope_points[i]
+			## Local tangent direction (path-direction-aware axis tie-break,
+			## see _closest_point_on_box_boundary_3d's own header comment)
+			## -- a central difference off this point's own two immediate
+			## neighbors, the cheapest available estimate of which way the
+			## rope is actually traveling through this point, converted to
+			## WORLD space here (once per point, not per-candidate-member)
+			## since each candidate below needs it in its OWN local space.
+			var tangent_world: Vector3 = global_transform.basis * (_rope_points[i + 1] - _rope_points[i - 1])
 
 			for member in candidates:
 				var member_transform: Transform3D = member["transform"]
@@ -2852,7 +2869,8 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if not clearance_result["penetrating"]:
 					continue
 
-				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"])
+				var tangent_local: Vector3 = member_transform.basis.inverse() * tangent_world
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
@@ -3079,7 +3097,53 @@ static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 ## SECOND fix above) rather than the true, possibly much farther, edge.
 const PLATE_EDGE_ROUTE_MAX_RATIO: float = 3.0
 
-static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0) -> Vector3:
+## path_direction_local (Manifold dead-center/off-center "clips/kinks
+## despite WRAP: ACTIVE" investigation, tether-hard-pivot, 2026-07-21):
+## the tether's own local direction of travel through this member's
+## local space at the point being corrected -- Vector3.ZERO (the
+## default) means "unknown/not supplied," which every existing call
+## site kept doing until this task, preserving the exact prior
+## behavior everywhere it wasn't explicitly threaded through.
+##
+## BUG FOUND AND FIXED: the "too centered for a full-edge escape"
+## fallback's own wide-axis tie-break (see chosen_axis below) picks
+## between the two WIDE axes purely by which one the point already
+## leans toward -- it has NO idea which of those two axes the tether
+## is actually TRAVELING along at this point. For TMS's own dead-center
+## approach (anchor sits almost directly below the table, so the
+## tether's path there is nearly pure vertical, i.e. nearly zero
+## component along EITHER wide axis) this blind spot never showed up --
+## either wide axis is equally perpendicular to the path, so pushing
+## along whichever one the tie-break picks is always a genuine sideways
+## step. Manifold breaks that coincidence: it sits far from the anchor
+## in a mostly-horizontal direction (TMS-space offset ~(0,-20.55,-38),
+## a steep diagonal dominated by its OWN wide-Z component), so the
+## tether's local path through Manifold's TopFrameCollision is itself
+## heavily Z-aligned. Confirmed via a live headless repro
+## (--rope-test-obstacle-target=manifold-topframe, dead-center offset,
+## current=0, --tether-debug): correction_local came back as (0, 0.2,
+## -0.32ish) every frame, engaged and steady (WRAP: ACTIVE, a real
+## detour_length > straight distance) -- pushing along Z, the SAME axis
+## the approach itself travels along, not a real lateral escape at all.
+## Net effect: max_kink_angle_deg 117.6, min_clearance sitting right at
+## the 0.2m visual-standoff floor (grazing, not clearing) -- visually
+## exactly "WRAP: ACTIVE but still clips/kinks," the second reported
+## Manifold symptom, reproduced with a real detour genuinely being
+## computed (ruling out the crossing-detection-never-fires theory for
+## THIS specific case -- detection fires correctly here; the escape
+## direction it computes just doesn't actually clear anything).
+##
+## Fix: when a real path direction is supplied, prefer whichever wide
+## axis the path has the SMALLER absolute component along (more nearly
+## perpendicular to actual travel, so pushing along it is a genuine
+## step to the side) as the tie-break, instead of the point's own lean.
+## Falls back to the original lean-toward-point rule whenever no
+## direction is supplied (Vector3.ZERO) -- every call site that hasn't
+## been updated to pass one keeps its exact prior behavior, and TMS's
+## own already-validated dead-center convergence is untouched either
+## way (there, both wide axes are comparably near-zero along the path,
+## so this new criterion and the old one pick the same axis).
+static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0, path_direction_local: Vector3 = Vector3.ZERO) -> Vector3:
 	var clamped: Vector3 = Vector3(
 		clampf(point.x, -half_extents.x, half_extents.x),
 		clampf(point.y, -half_extents.y, half_extents.y),
@@ -3129,16 +3193,29 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 
 		var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
 		var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
-		## Reinforces whichever wide axis the point is already
-		## (even marginally) closer to being off-center in, rather
-		## than an arbitrary tie-break -- deterministic every call
-		## (ties resolve to wide_axis_a), so a real weak-current
-		## asymmetry gets reinforced instead of ignored, and a
-		## perfectly symmetric (exactly zero on both wide axes)
-		## approach still gets a consistent, non-oscillating direction
-		## rather than an arbitrary one that could differ frame to
-		## frame.
-		var chosen_axis: int = wide_axis_a if lateral_fraction_a >= lateral_fraction_b else wide_axis_b
+		var chosen_axis: int
+		if path_direction_local != Vector3.ZERO:
+			## Path-direction-aware tie-break (see this function's own
+			## header comment for the Manifold repro this fixes) --
+			## whichever wide axis the tether travels LESS along is the
+			## one pushing along it actually separates the rope from the
+			## obstacle; the axis it travels heavily along just slides
+			## the point further down the same line it's already on.
+			var path_by_axis: PackedFloat32Array = PackedFloat32Array([path_direction_local.x, path_direction_local.y, path_direction_local.z])
+			var along_a: float = absf(path_by_axis[wide_axis_a])
+			var along_b: float = absf(path_by_axis[wide_axis_b])
+			chosen_axis = wide_axis_a if along_a <= along_b else wide_axis_b
+		else:
+			## Reinforces whichever wide axis the point is already
+			## (even marginally) closer to being off-center in, rather
+			## than an arbitrary tie-break -- deterministic every call
+			## (ties resolve to wide_axis_a), so a real weak-current
+			## asymmetry gets reinforced instead of ignored, and a
+			## perfectly symmetric (exactly zero on both wide axes)
+			## approach still gets a consistent, non-oscillating direction
+			## rather than an arbitrary one that could differ frame to
+			## frame. Only reached when no path direction was supplied.
+			chosen_axis = wide_axis_a if lateral_fraction_a >= lateral_fraction_b else wide_axis_b
 		var chosen_point_value: float = point_by_axis[chosen_axis]
 		var escape_target: float = thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO
 		var target_value: float = escape_target if chosen_point_value >= 0.0 else -escape_target
