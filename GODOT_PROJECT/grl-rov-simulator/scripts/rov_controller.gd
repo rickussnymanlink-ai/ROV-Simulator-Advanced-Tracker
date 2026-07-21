@@ -389,7 +389,44 @@ func _apply_tether_system(delta: float) -> void:
 		RovState.tether_length_meters = minf(TETHER_MAX_METERS, RovState.tether_length_meters + tether_pay_rate_meters_per_sec * delta)
 		_log_tether_change("PAY_OUT", previous_tether_length, raw_pay_out, raw_reel_in)
 	elif reeling_in:
-		RovState.tether_length_meters = maxf(distance, RovState.tether_length_meters - TETHER_REEL_RATE_METERS_PER_SEC * delta)
+		## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, live-play
+		## "ROV shoots away/freezes approaching TMS" investigation): the
+		## floor here used to be bare `distance` (straight-line anchor-
+		## to-ROV), which only ever tracks how much cable a TAUT STRAIGHT
+		## line needs -- it has no idea a wrap detour around an obstacle
+		## might need MORE cable than that straight line does. Whenever a
+		## detour was active during reel-in, this floor kept re-pinning
+		## tether_length_meters to the (too-small) straight-line distance
+		## every single frame, immediately undoing any margin the detour
+		## block below needs to NOT fire -- confirmed via a headless
+		## --tether-test-frame-log repro (dead-center TMS approach, reel-
+		## in held): the moment a detour was first detected, the block
+		## engaged and then re-engaged identically every subsequent
+		## frame for the rest of a 15s run, a permanent movement deadlock
+		## disguised as the ROV being unable to approach at all -- NOT a
+		## one-time "genuinely too short" catch, a self-inflicted one:
+		## this floor was feeding the block below a value that could
+		## never satisfy it while reeling in. Confirmed via the same
+		## repro run unmodified against the commit before the last two
+		## plate-edge-routing fixes (2130009) -- byte-identical output,
+		## so this predates and is unrelated to those fixes; RovState.
+		## wrap_detour_length_meters (the block's own gate, published by
+		## tms.gd's _find_via_points/_compute_exit_point_3d) was never
+		## touched by either of them.
+		##
+		## Fix: the floor now also respects wrap_detour_length_meters
+		## whenever a detour is actually active (>= 0.0) -- reeling in
+		## can never claim less cable is needed than the CURRENTLY
+		## ROUTED path actually requires, so it stops manufacturing its
+		## own "too short" condition. The detour block further down is
+		## untouched and still does its real job: a genuinely fast,
+		## large, single-frame jump in required detour (the actual
+		## "too short" case it exists to catch) still exceeds even this
+		## corrected floor and still blocks, exactly as designed.
+		var reel_in_floor: float = distance
+		if RovState.wrap_detour_length_meters >= 0.0:
+			reel_in_floor = maxf(reel_in_floor, RovState.wrap_detour_length_meters)
+		RovState.tether_length_meters = maxf(reel_in_floor, RovState.tether_length_meters - TETHER_REEL_RATE_METERS_PER_SEC * delta)
 		_log_tether_change("REEL_IN", previous_tether_length, raw_pay_out, raw_reel_in)
 
 	if reeling_in and distance > TETHER_ZERO_EPSILON:

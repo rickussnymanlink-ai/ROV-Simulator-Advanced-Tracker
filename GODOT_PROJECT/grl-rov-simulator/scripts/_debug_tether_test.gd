@@ -51,6 +51,24 @@ var _debounce_failed: bool = false
 var _pay_out_cap_test: bool = false
 var _pay_out_cap_frame: int = 0
 
+## --tether-test-frame-log: prints RovState.tether_detour_blocked,
+## RovState.wrap_detour_length_meters, RovState.tether_length_meters,
+## and the ROV's own global_position/linear_velocity EVERY physics
+## frame (not just the LOG_INTERVAL_SECONDS summary above), plus a
+## frame-to-frame position-delta magnitude with a JUMP marker past
+## _FRAME_LOG_JUMP_THRESHOLD_METERS -- for directly observing whether
+## rov_controller.gd's detour-blocked hard-reset actually repositions
+## the ROV discontinuously, live-play-symptom investigation (tether-
+## hard-pivot, 2026-07-21), rather than inferring it from the source
+## alone. A total no-op unless combined with the default (winch-
+## recovery) or --tether-test-manual-fly mode above.
+var _frame_log: bool = false
+const _FRAME_LOG_JUMP_THRESHOLD_METERS: float = 0.3
+var _frame_log_prev_position: Vector3 = Vector3.ZERO
+var _frame_log_has_prev_position: bool = false
+var _frame_log_prev_blocked: bool = false
+var _manual_fly_reel: bool = false
+
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -80,6 +98,20 @@ func _ready() -> void:
 			_debounce_test = true
 		elif arg == "--tether-test-pay-out-cap":
 			_pay_out_cap_test = true
+		elif arg == "--tether-test-frame-log":
+			_frame_log = true
+		elif arg == "--tether-test-manual-fly-reel":
+			## Manual thrust toward the anchor AND reel-in held at the
+			## same time -- a pilot actively flying home fast while also
+			## winching in, not just dead-stick winch recovery. Higher
+			## real speed at the moment a detour first becomes necessary
+			## than either mode alone produces, for characterizing how
+			## big rov_controller.gd's detour-blocked hard-reset jump
+			## gets under realistic "actively piloting toward dock"
+			## conditions (tether-hard-pivot live-play-symptom
+			## investigation, 2026-07-21).
+			_manual_fly = true
+			_manual_fly_reel = true
 	set_physics_process(_active)
 
 
@@ -113,12 +145,14 @@ func _physics_process(delta: float) -> void:
 		_rov.set("current_direction_degrees", _current_direction_degrees)
 		RovState.tether_length_meters = _start_tether_length if _start_tether_length >= 0.0 else _start_offset.length()
 		_start_tether_length_snapshot = RovState.tether_length_meters
-		if not _manual_fly:
+		if not _manual_fly or _manual_fly_reel:
 			## Simulates the key/button being held for the entire test --
 			## Input.action_press marks the action pressed for
 			## Input.is_action_pressed() until action_release() is called,
 			## same as a real held key would. Never pressing any movement
-			## action is what stands in for "zero manual thrust."
+			## action is what stands in for "zero manual thrust" (plain
+			## _manual_fly); _manual_fly_reel presses this ALONGSIDE the
+			## manual thrust below instead of skipping it.
 			Input.action_press("tether_reel_in")
 		print("[TETHER_TEST] start distance=%.2f tether_length=%.2f manual_fly=%s current_strength=%.2f current_dir=%.1f" % [_start_offset.length(), RovState.tether_length_meters, _manual_fly, _current_strength, _current_direction_degrees])
 
@@ -129,14 +163,23 @@ func _physics_process(delta: float) -> void:
 		## tether_reel_in is ever pressed in this mode.
 		var to_anchor: Vector3 = _tms.global_position - _rov.global_position
 		if to_anchor.length() > 0.5:
-			_rov.apply_central_force(to_anchor.normalized() * 6.0)
+			## _manual_fly_reel uses surge_force-scale thrust (30N, matching
+			## rov_controller.gd's own default) -- a pilot actively flying
+			## home fast, not the weaker 6N placeholder plain _manual_fly
+			## uses for its own narrower "does tether_length_meters drift"
+			## check.
+			var thrust: float = 30.0 if _manual_fly_reel else 6.0
+			_rov.apply_central_force(to_anchor.normalized() * thrust)
+
+	if _frame_log:
+		_log_frame()
 
 	_elapsed += delta
 	if _elapsed >= _next_log:
 		_next_log += LOG_INTERVAL_SECONDS
 		var distance: float = _rov.global_position.distance_to(_tms.global_position)
 		print("[TETHER_TEST] t=%.1fs distance=%.3f tether_length=%.3f vel=%.3f docked=%s" % [_elapsed, distance, RovState.tether_length_meters, _rov.linear_velocity.length(), RovState.docked])
-		if _manual_fly and not is_equal_approx(RovState.tether_length_meters, _start_tether_length_snapshot):
+		if _manual_fly and not _manual_fly_reel and not is_equal_approx(RovState.tether_length_meters, _start_tether_length_snapshot):
 			print("[TETHER_TEST] FAIL: tether_length_meters changed from %.4f to %.4f with no reel-in/pay-out input" % [_start_tether_length_snapshot, RovState.tether_length_meters])
 
 	if RovState.docked:
@@ -148,6 +191,31 @@ func _physics_process(delta: float) -> void:
 		var distance: float = _rov.global_position.distance_to(_tms.global_position)
 		print("[TETHER_TEST] RESULT=TIMEOUT distance=%.3f tether_length=%.3f" % [distance, RovState.tether_length_meters])
 		get_tree().quit()
+
+
+## --tether-test-frame-log body -- see that var's own comment. Runs
+## AFTER _apply_tether_system for this physics frame has already
+## executed (autoloads process before "Main"'s own children in the
+## scene tree's _physics_process order, but this file's own
+## _physics_process is what CALLS this, itself already after
+## rov_controller.gd's own _physics_process this same frame in normal
+## node-tree order -- confirmed by RovState.tether_detour_blocked
+## reading the value _apply_tether_system just set, not last frame's).
+func _log_frame() -> void:
+	var position: Vector3 = _rov.global_position
+	var velocity: Vector3 = _rov.linear_velocity
+	var distance: float = position.distance_to(_tms.global_position)
+	var blocked: bool = RovState.tether_detour_blocked
+	var delta_mag: float = position.distance_to(_frame_log_prev_position) if _frame_log_has_prev_position else 0.0
+	var jump_marker: String = " <<< JUMP" if delta_mag > _FRAME_LOG_JUMP_THRESHOLD_METERS else ""
+	var edge_marker: String = " <<< BLOCK_RISING_EDGE" if (blocked and not _frame_log_prev_blocked) else (" <<< BLOCK_FALLING_EDGE" if (not blocked and _frame_log_prev_blocked) else "")
+	print("[TETHER_FRAME] frame=%d t=%.4f distance=%.4f tether_length=%.4f wrap_detour=%.4f blocked=%s pos=(%.4f,%.4f,%.4f) vel=%.4f pos_delta=%.4f%s%s" % [
+		Engine.get_physics_frames(), _elapsed, distance, RovState.tether_length_meters, RovState.wrap_detour_length_meters, blocked,
+		position.x, position.y, position.z, velocity.length(), delta_mag, jump_marker, edge_marker,
+	])
+	_frame_log_prev_position = position
+	_frame_log_has_prev_position = true
+	_frame_log_prev_blocked = blocked
 
 
 ## Proves rov_controller.gd's TETHER_INPUT_DEBOUNCE_FRAMES does its job

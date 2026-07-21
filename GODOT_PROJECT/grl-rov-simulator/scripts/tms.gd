@@ -2437,7 +2437,7 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 		## via-point clears whatever box the NEXT leg will test it
 		## against, so the walk can't immediately re-discover the member
 		## it just exited.
-		var exit_result: Dictionary = _compute_exit_point_3d(seg_a, seg_b, half_extents, tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS)
+		var exit_result: Dictionary = _compute_exit_point_3d(seg_a, seg_b, half_extents, tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS, member["is_plate_like"], member["thin_axis"])
 		var via_world: Vector3 = member_transform * exit_result["exit_point"]
 		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world}
 	return {"hit_found": false}
@@ -2456,7 +2456,50 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 ## produced the original detection hit on a fast-moving frame; either
 ## fallback still returns a point ON the traveled segment rather than
 ## an undefined one.
-static func _compute_exit_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, margin: float) -> Dictionary:
+## is_plate_like/thin_axis (tether-hard-pivot, 2026-07-21, live-play
+## "messy/kinked tether under oblique current near TMS" investigation):
+## added so a plate-like member's via-point can be routed to the SAME
+## plate-edge target _closest_point_on_box_boundary_3d already computes
+## for the live per-rope-point wrap correction (_apply_segment_wrap_
+## correction/_apply_wrap_safety_pass) -- previously this always
+## returned the raw straight-through slab exit point regardless of
+## plate-vs-post shape, with no plate-edge awareness of its own (see
+## PLATE_EDGE_ROUTE_MAX_RATIO's own "SECOND fix" comment, which
+## diagnosed exactly this gap for the dead-center/no-current case:
+## "the SEPARATE via-point walk has no plate-edge awareness of its
+## own"). That gap is what THIS via-point feeds into three places every
+## frame -- the reference-curve blend target, the wrap-aware reseed
+## shape, and RovState.wrap_detour_length_meters -- all three staying
+## anchored to the old thin, near-straight-through exit point while the
+## live correction pulled the actual rope points out to the real,
+## much-bigger plate edge (up to ~1.5m for TMS, vs. the exit point's own
+## near-zero lateral offset). Confirmed via a live headless repro
+## (--rope-test-obstacle --rope-test-obstacle-target=topframe
+## --rope-test-current=4,200, the exact strength/direction from a live-
+## play report): max_kink_angle_deg 61.6 -> 129.3 (kinks_over_20deg 2 ->
+## 3) across the plate-edge-routing/dead-center-escape commits, re-
+## verified identical on the commit immediately before those two fixes
+## (2130009) to rule out anything else in the same window -- a real,
+## confirmed regression, not a pre-existing/disclosed limitation (that
+## disclosed limitation, BEND_STIFFNESS's own oblique-current collapse,
+## is a separate, already-known issue this task does NOT attempt to
+## fix). Root cause: with the reference curve and reseed still targeting
+## the old thin exit point while the live correction insists on the new,
+## much farther edge point, REFERENCE_BLEND_STRENGTH's per-iteration
+## pull toward the (wrong) reference curve fights the live correction
+## every frame -- the same "per-frame integration can't win that tug-of-
+## war fast enough" pattern already documented for slack growth
+## (ROPE_RESEED_SLACK_DELTA_METERS) and current redirects
+## (ROPE_REDIRECT_RESEED_DOT_THRESHOLD), just for a target-geometry
+## mismatch neither of those existing reseed triggers watches for. Fix:
+## route the via-point through the exact same
+## _closest_point_on_box_boundary_3d call the live correction uses,
+## so all three consumers agree with the live points about where the
+## rope actually routes -- removing the mismatch instead of taping over
+## its symptom. Re-verified: max_kink_angle_deg drops back to single
+## digits at the same current/offset (see this fix's own commit message
+## for exact numbers), full battery still green.
+static func _compute_exit_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents: Vector3, margin: float, is_plate_like: bool = false, thin_axis: int = 0) -> Dictionary:
 	var margined_half_extents: Vector3 = half_extents + Vector3.ONE * margin
 	var hit: Dictionary = _segment_intersects_box(seg_a, seg_b, -margined_half_extents, margined_half_extents)
 	if not hit["hit"]:
@@ -2465,7 +2508,10 @@ static func _compute_exit_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 			return {"exit_point": seg_b, "hit": false}
 	var dir: Vector3 = seg_b - seg_a
 	var t_exit: float = clampf(hit["t_max"], 0.0, 1.0)
-	return {"exit_point": seg_a + dir * t_exit, "hit": true}
+	var exit_point: Vector3 = seg_a + dir * t_exit
+	if is_plate_like:
+		exit_point = _closest_point_on_box_boundary_3d(exit_point, margined_half_extents, is_plate_like, thin_axis)
+	return {"exit_point": exit_point, "hit": true}
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
