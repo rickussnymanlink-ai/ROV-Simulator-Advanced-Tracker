@@ -2955,6 +2955,35 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 		return
 
 	var engaged_this_call: bool = false
+	## Tug-of-war fix (tether-hard-pivot, 2026-07-21, "PostBackLeft/
+	## PostBackRight breach stuck at 0.1277m clearance indefinitely"
+	## investigation) -- see this same function's segment-loop comment
+	## below for the full root-cause story. Deliberately persists across
+	## ALL safety_iterations of this one call (reset once here, NOT
+	## per-iteration) -- index i holds a Dictionary mapping
+	## member["name"] -> the MOST RECENT correction_local Vector3 the
+	## POINT loop has applied to _rope_points[i] against that member,
+	## from whichever iteration last touched it. An earlier version of
+	## this fix reset this map every iteration, which only suppressed a
+	## conflicting segment correction in the EXACT SAME iteration a point
+	## correction fired -- confirmed via live debug output that this
+	## left a destructive 2-iteration oscillation completely intact: the
+	## point correction resolves point i's OWN penetration in iteration N
+	## (so the point loop has nothing left to fix there in iteration
+	## N+1), but the segment loop's own independent, still-contradictory
+	## pull -- now unopposed since there's no "this iteration" point
+	## correction to compare against -- reapplies in iteration N+1 anyway
+	## and undoes the fix, reintroducing the exact same penetration for
+	## the point loop to "fix" again in N+2, forever. Persisting the
+	## record for the whole safety pass (not just one iteration) is what
+	## actually breaks that cycle: the segment loop keeps deferring to
+	## whichever direction the point loop most recently established for
+	## that same point/member pair, for the rest of THIS frame's safety
+	## pass, however many iterations that takes.
+	var point_corrections_this_iteration: Array[Dictionary] = []
+	point_corrections_this_iteration.resize(ROPE_POINT_COUNT)
+	for i in range(ROPE_POINT_COUNT):
+		point_corrections_this_iteration[i] = {}
 	for safety_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
 		var corrected_this_iteration: bool = false
 		## Anchor (0) and end (ROPE_POINT_COUNT-1) excluded -- pinned,
@@ -3011,6 +3040,12 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				point_world = global_transform * _rope_points[i]
 				engaged_this_call = true
 				corrected_this_iteration = true
+				## Recorded in MEMBER-local space (the same frame the
+				## segment loop below computes its own seg_correction_local
+				## in, for the same member) -- see this function's own
+				## point_corrections_this_iteration comment and the segment
+				## loop's conflict check right below for why.
+				point_corrections_this_iteration[i][member["name"]] = correction_local
 
 		## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, live-play
 		## "Manifold tether visibly enters TopFrameCollision despite
@@ -3088,8 +3123,87 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if seg_correction_local.length() < 0.00001:
 					continue
 
+				## Same-member direction-conflict guard (tether-hard-pivot,
+				## 2026-07-21, "PostBackLeft/PostBackRight breach stuck at
+				## 0.1277m clearance indefinitely, 51.7deg kink frozen for
+				## 12+ real seconds" investigation). Root cause, confirmed
+				## via [SAFETY_PASS_DEBUG]/[SEGMENT_SAFETY_DEBUG]: in a
+				## tight multi-post corridor (Manifold's front/back post
+				## pairs, only 2.8m apart), a segment can span from sitting
+				## near ONE post to near its NEIGHBOR, crossing that post's
+				## own center-plane along the way -- so this segment's own
+				## t_closest-selected "closest point on the segment" can
+				## land on the OPPOSITE side of the post's center from
+				## where one of its own ENDPOINTS actually sits, making
+				## this segment's correction and the POINT-level correction
+				## already established for that endpoint against the SAME
+				## member (see point_corrections_this_iteration above --
+				## a running record for the whole safety pass, not just one
+				## iteration; an earlier same-iteration-only version left a
+				## destructive 2-iteration oscillation fully intact) point
+				## in flatly opposite directions. Applying both anyway
+				## produces a genuine, confirmed DIVERGING tug-of-war (both
+				## corrections' magnitudes were observed GROWING iteration
+				## over iteration), which the 50-iteration budget can never
+				## resolve -- confirmed stuck at max_kink_angle_deg=51.6/
+				## clearance=0.1277 for 12+ real seconds, safety_pass_
+				## engaged_count still climbing the whole time (it WAS
+				## doing work every frame, just never net-converging).
+				## Fixed by deferring to the POINT-level correction (it's
+				## anchored to the endpoint's own real, unambiguous
+				## position, not an interpolated segment point that can
+				## drift across a center-plane crossing): an endpoint with
+				## an on-record point-level hit against this same member
+				## whose correction disagrees in direction (negative dot
+				## product) with THIS segment correction does not get moved
+				## by it -- its share redirects to the OTHER endpoint
+				## instead (see the weight logic below), same as a true
+				## anchor/end endpoint's own share redirecting rather than
+				## being lost. conflict_a/conflict_b are tracked SEPARATELY
+				## per endpoint, not collapsed into one bool -- an earlier
+				## version skipped the WHOLE segment correction on any
+				## single-endpoint conflict, which stopped the oscillation
+				## but silently reopened 7dc379a's own tunneling-catch
+				## guarantee (confirmed via a from-scratch Python segment-
+				## vs-RAW-box check: the segment could still thread through
+				## a post's real, unmargined volume at an interior point
+				## even after both endpoints individually cleared it,
+				## because the non-conflicting endpoint never got its own
+				## share of the correction that would have reshaped the
+				## segment's interior). Only when BOTH endpoints conflict
+				## does this segment's correction get skipped entirely this
+				## iteration (nothing safe left to redirect to) -- an
+				## ordinary segment hit with no point-level correction on
+				## record for either endpoint against this member (the
+				## normal tunneling-catch case 7dc379a added this whole
+				## segment loop for) is completely unaffected. See the
+				## raw-surface hard-safety-net pass right after this whole
+				## candidates loop for the remaining gap
+				## this conflict-redirect fix alone doesn't close -- two
+				## posts only 2.8m apart, one rope point between them, can
+				## still leave that ONE point's two segments individually
+				## satisfying their own margined-box targets while jointly
+				## threading through a few centimeters of one post's real
+				## (unmargined) volume, since a single point has only one
+				## position to satisfy two competing nearby-obstacle
+				## constraints from.
+				var conflict_a: bool = false
+				if point_corrections_this_iteration[i].has(member["name"]):
+					var prior_a: Vector3 = point_corrections_this_iteration[i][member["name"]]
+					if prior_a.dot(seg_correction_local) < 0.0:
+						conflict_a = true
+				var conflict_b: bool = false
+				if point_corrections_this_iteration[i + 1].has(member["name"]):
+					var prior_b: Vector3 = point_corrections_this_iteration[i + 1][member["name"]]
+					if prior_b.dot(seg_correction_local) < 0.0:
+						conflict_b = true
+				if conflict_a and conflict_b:
+					if _tether_debug_logging:
+						print("[SEGMENT_SAFETY_CONFLICT_DEBUG] safety_iter=%d seg=%d member_origin=%s seg_correction_local=%s skipped (disagrees with same-member point-level correction on BOTH endpoints)" % [safety_iteration, i, seg_member_transform.origin, seg_correction_local])
+					continue
+
 				if _tether_debug_logging:
-					print("[SEGMENT_SAFETY_DEBUG] safety_iter=%d seg=%d t_closest=%.3f member_origin=%s correction_local=%s is_plate_like=%s" % [safety_iteration, i, t_closest, seg_member_transform.origin, seg_correction_local, member["is_plate_like"]])
+					print("[SEGMENT_SAFETY_DEBUG] safety_iter=%d seg=%d t_closest=%.3f member_origin=%s correction_local=%s is_plate_like=%s conflict_a=%s conflict_b=%s" % [safety_iteration, i, t_closest, seg_member_transform.origin, seg_correction_local, member["is_plate_like"], conflict_a, conflict_b])
 
 				var seg_correction_world: Vector3 = seg_member_transform.basis * seg_correction_local
 				var seg_correction_tms_local: Vector3 = global_transform.basis.inverse() * seg_correction_world
@@ -3107,9 +3221,12 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## endpoint (index 0 or ROPE_POINT_COUNT-1) never moves,
 				## same convention every other pass in this file uses --
 				## its share goes to the other endpoint instead of being
-				## lost, exactly like the eased pass's own split.
-				var move_seg_a: bool = i != 0
-				var move_seg_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
+				## lost, exactly like the eased pass's own split. A
+				## conflicting endpoint (conflict_a/conflict_b above) is
+				## treated the same way -- not movable THIS correction, its
+				## share redirected to the other endpoint instead of lost.
+				var move_seg_a: bool = i != 0 and not conflict_a
+				var move_seg_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1) and not conflict_b
 				var weight_b: float = clampf(t_closest, 0.0, 1.0)
 				var weight_a: float = 1.0 - weight_b
 				if move_seg_a and move_seg_b:
@@ -3119,6 +3236,112 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 					_rope_points[i] += seg_correction_tms_local
 				elif move_seg_b:
 					_rope_points[i + 1] += seg_correction_tms_local
+
+				seg_a_world = global_transform * _rope_points[i]
+				seg_b_world = global_transform * _rope_points[i + 1]
+				engaged_this_call = true
+				corrected_this_iteration = true
+
+			## Raw-surface hard safety net (tether-hard-pivot, 2026-07-21,
+			## same investigation as the conflict-redirect fix right above
+			## -- see that fix's own comment for the RAW_SURFACE_SAFETY_
+			## MARGIN_METERS forward-reference). Two posts only 2.8m apart
+			## with a single rope point between them can leave that ONE
+			## point genuinely unable to satisfy BOTH neighbors' full
+			## margined (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
+			## standoff at once -- confirmed via a from-scratch Python
+			## worst-penetration scan of the settled shape that even after
+			## the conflict-redirect fix above, one segment still dipped
+			## up to 0.1176m INTO a post's real, unmargined volume (the
+			## solid geometry a player actually sees), while the other
+			## stayed a comfortably small 0.0109m in. The margined-box
+			## correction above is doing real, necessary work reshaping
+			## the wider standoff zone, but the CONFLICT-REDIRECT weight
+			## split it depends on isn't guaranteed to fully clear the
+			## much smaller real surface every time two obstacles compete
+			## for the same one or two points between them.
+			## Standing mandate for this whole investigation is "actually
+			## solved, not reduced" -- reducing the aesthetic 0.20m
+			## standoff to whatever an ultra-tight corridor can spare is
+			## an acceptable trade; the tether visibly passing THROUGH
+			## real structure geometry is not, under any circumstance.
+			## So this second, independent pass re-tests the (now
+			## possibly already-corrected) segment against a MUCH
+			## smaller box -- real half_extents plus bare tether_tube_
+			## radius only, no ROPE_VISUAL_STANDOFF_METERS -- and if it
+			## still hits, pushes to clear THAT surface unconditionally,
+			## no conflict-tracking needed: the real gap between two
+			## raw post volumes (2.8m apart, 0.3m wide each -- 2.5m clear)
+			## is wider than the gap between their MARGINED volumes
+			## (2.1m clear), so a correction aimed at the smaller,
+			## nearer boundary has strictly more room to avoid the same
+			## kind of cross-obstacle contradiction the margined pass
+			## can run into. Deliberately scoped to a hard floor
+			## (tube_radius alone, not the full standoff) -- this is a
+			## last-resort "never actually clip through geometry"
+			## guarantee, not a replacement for the margined pass's own
+			## "keep a comfortable, visible gap" target above it.
+			for member in candidates:
+				var raw_member_transform: Transform3D = member["transform"]
+				var raw_member_transform_inverse: Transform3D = member["transform_inverse"]
+				var raw_half_extents: Vector3 = member["half_extents"] + Vector3.ONE * tether_tube_radius
+
+				var raw_seg_a_local: Vector3 = raw_member_transform_inverse * seg_a_world
+				var raw_seg_b_local: Vector3 = raw_member_transform_inverse * seg_b_world
+
+				var raw_hit: Dictionary = _segment_intersects_box(raw_seg_a_local, raw_seg_b_local, -raw_half_extents, raw_half_extents)
+				if not raw_hit["hit"]:
+					continue
+
+				var raw_dir_local: Vector3 = raw_seg_b_local - raw_seg_a_local
+				var raw_t_min: float = raw_hit["t_min"]
+				var raw_t_max: float = raw_hit["t_max"]
+				if raw_t_max - raw_t_min < WRAP_MIN_T_RANGE:
+					var raw_mid: float = (raw_t_min + raw_t_max) * 0.5
+					raw_t_min = clampf(raw_mid - WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+					raw_t_max = clampf(raw_mid + WRAP_MIN_T_RANGE * 0.5, 0.0, 1.0)
+				## Midpoint of the confirmed [t_min, t_max] hit interval --
+				## deliberately NOT the margined pass's own "closest point
+				## to box origin, clamped to [t_min,t_max]" formula (see
+				## this whole pass's own comment above for why it exists).
+				## Confirmed via a temporary debug trace that the origin-
+				## closest formula frequently clamps to EXACTLY t_min or
+				## t_max for this much smaller box -- t_min/t_max are BY
+				## DEFINITION where the slab test found the segment
+				## crossing the box's own boundary plane, so landing
+				## exactly there computes a correction of exactly zero
+				## (already "at" the surface), even though the segment's
+				## true deepest interior point (anywhere strictly between
+				## t_min and t_max) is still genuinely penetrating. The
+				## midpoint is guaranteed strictly inside the confirmed-hit
+				## interval (never at either edge), so it always
+				## corresponds to a genuinely interior, non-zero-correction
+				## point whenever a hit exists.
+				var raw_t_closest: float = (raw_t_min + raw_t_max) * 0.5
+				var raw_closest_on_segment_local: Vector3 = raw_seg_a_local + raw_dir_local * raw_t_closest
+
+				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_dir_local)
+				var raw_correction_local: Vector3 = raw_via_local - raw_closest_on_segment_local
+				if raw_correction_local.length() < 0.00001:
+					continue
+
+				if _tether_debug_logging:
+					print("[SEGMENT_RAW_SAFETY_DEBUG] safety_iter=%d seg=%d t_closest=%.3f member_origin=%s correction_local=%s" % [safety_iteration, i, raw_t_closest, raw_member_transform.origin, raw_correction_local])
+
+				var raw_correction_world: Vector3 = raw_member_transform.basis * raw_correction_local
+				var raw_correction_tms_local: Vector3 = global_transform.basis.inverse() * raw_correction_world
+
+				var raw_move_a: bool = i != 0
+				var raw_move_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
+				var raw_weight_b: float = clampf(raw_t_closest, 0.0, 1.0)
+				var raw_weight_a: float = 1.0 - raw_weight_b
+				if raw_move_a and raw_move_b:
+					_rope_points[i] += raw_correction_tms_local * raw_weight_a
+					_rope_points[i + 1] += raw_correction_tms_local * raw_weight_b
+				elif raw_move_a:
+					_rope_points[i] += raw_correction_tms_local
+				elif raw_move_b:
+					_rope_points[i + 1] += raw_correction_tms_local
 
 				seg_a_world = global_transform * _rope_points[i]
 				seg_b_world = global_transform * _rope_points[i + 1]
