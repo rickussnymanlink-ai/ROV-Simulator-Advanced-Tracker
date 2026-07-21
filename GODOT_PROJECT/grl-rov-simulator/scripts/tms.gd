@@ -1762,8 +1762,56 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	if obstacle["found"]:
 		var wrap_split: Dictionary = _compute_piecewise_split_multi(detour_polyline, visual_length)
 		reference_curve = _solve_piecewise_catenary_multi(detour_polyline, visual_length, reference_force, wrap_split)
+		if _tether_debug_logging:
+			print("[LEG_SPLIT_DEBUG] visual_length=%.4f leg_n=%s leg_lengths=%s via_points=%s" % [visual_length, wrap_split["leg_n"], wrap_split["leg_lengths"], obstacle["via_points"]])
 	else:
 		reference_curve = CatenarySolver.solve(anchor, end, visual_length, reference_force, ROPE_POINT_COUNT)
+
+	## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, "kink swings
+	## between adjacent tether lengths, same member, live incremental
+	## pay-in/pay-out" investigation -- see this task's own report for
+	## the full ablation evidence). Root cause: reference_curve above is
+	## built ONLY from the via-point WALK's own polyline (anchor, each
+	## via-point, end) run through a free-hanging piecewise catenary
+	## solve -- the via-points themselves sit on an obstacle's real
+	## boundary, but the catenary curve BETWEEN them is never itself
+	## checked against that (or any other) obstacle. Confirmed via
+	## ablation (temporarily forcing REFERENCE_BLEND_STRENGTH to 0,
+	## reverted after confirming): with the blend off, two tether
+	## lengths only 0.1m apart converged to nearly identical, smooth
+	## kink angles (~78deg both); with the blend at its normal strength,
+	## the SAME two lengths diverged to 49.2deg vs 31.2deg -- proving
+	## the blend was pulling the live, already-correctly-routed rope
+	## point back toward a reference shape that itself cuts back through
+	## the obstacle for one of those two lengths (the piecewise
+	## catenary's own sag shape is not obstacle-aware, so a barely-
+	## different total_length can genuinely produce a qualitatively
+	## different, sometimes box-violating, free-hang shape even though
+	## the via-points bounding it are both on the real boundary). Every
+	## live rope point downstream fights this blend, every iteration,
+	## every frame, for as long as the disagreement exists -- exactly
+	## the "safety_pass_engaged_count climbing continuously, never
+	## resting" signature already used elsewhere in this file to name
+	## a correction that structurally can't converge, not one that's
+	## occasionally wrong.
+	##
+	## Fix: run reference_curve itself through the SAME obstacle-
+	## clearance correction the live points get (_closest_point_on_box_
+	## boundary_3d/_point_to_box_clearance, the same path-direction-aware
+	## tie-break from this branch's own prior Manifold fix) before it's
+	## used as the blend target for the rest of this frame -- so the
+	## reference the live points get pulled TOWARD can never itself
+	## violate clearance, and the blend can only ever help converge
+	## faster, never fight the wrap correction it used to periodically
+	## undo. Applied to BOTH branches above (not just the obstacle
+	## ["found"] one) for defense-in-depth -- the AABB-based
+	## wrap_candidates prefilter below can still legitimately flag a
+	## nearby member the via-point walk's own single-first-crossing
+	## logic didn't route around, and correcting the reference curve
+	## against it costs nothing extra when there's truly nothing to
+	## correct (the per-point test is a no-op unless already
+	## penetrating).
+	reference_curve = _apply_wrap_correction_to_curve(reference_curve, wrap_candidates)
 
 	## Substepping (Macklin et al., "Small Steps in Physics Simulation"):
 	## splits the frame's own delta into ROPE_SUBSTEP_COUNT smaller
@@ -2956,6 +3004,72 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 		_safety_pass_engaged_count += 1
 
 
+## Obstacle-clearance correction applied to the REFERENCE CURVE itself
+## (tether-hard-pivot, 2026-07-21) -- see reference_curve's own call-site
+## comment in _simulate_rope for the full root-cause investigation this
+## fixes. Deliberately near-identical in shape to _apply_wrap_safety_
+## pass right above (same per-point test, same margin, same path-
+## direction-aware tie-break) -- this is the SAME "is this point
+## actually clear of every candidate member" question, just asked of a
+## freshly-solved catenary curve instead of the live, physically-
+## simulated rope points. Takes and returns a plain PackedVector3Array
+## (GDScript's Packed*Array has value semantics, so mutating a
+## parameter in place would not be visible to the caller) rather than
+## mutating _rope_points directly, since reference_curve is a local,
+## not the instance's own live chain.
+##
+## A handful of iterations (WRAP_SAFETY_PASS_MAX_ITERATIONS, the same
+## cap the live safety pass already uses) so a point straddling two
+## candidate members' margins (a real, if rare, possibility right at a
+## post/top-frame junction) can settle against both rather than only
+## whichever is tested first -- this runs ONCE per frame (see
+## reference_curve's own "computed once, not per substep/iteration"
+## cost reasoning), so paying for a few extra iterations here is cheap
+## relative to the 16-iteration live correction budget it protects.
+func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Array[Dictionary]) -> PackedVector3Array:
+	if candidates.is_empty():
+		return curve
+
+	for correction_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
+		var corrected_this_iteration: bool = false
+		## Anchor (0) and end (curve.size()-1) excluded -- pinned, same
+		## convention every clearance check in this file already uses.
+		for i in range(1, curve.size() - 1):
+			var point_world: Vector3 = global_transform * curve[i]
+			var tangent_world: Vector3 = global_transform.basis * (curve[i + 1] - curve[i - 1])
+
+			for member in candidates:
+				var member_transform: Transform3D = member["transform"]
+				var member_transform_inverse: Transform3D = member["transform_inverse"]
+				var half_extents: Vector3 = member["half_extents"]
+				var margined_half_extents: Vector3 = half_extents + Vector3.ONE * (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
+
+				var point_local: Vector3 = member_transform_inverse * point_world
+				var clearance_result: Dictionary = _point_to_box_clearance(point_local, margined_half_extents)
+				if not clearance_result["penetrating"]:
+					continue
+
+				var tangent_local: Vector3 = member_transform.basis.inverse() * tangent_world
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
+				var correction_local: Vector3 = via_local - point_local
+				if correction_local.length() < 0.00001:
+					continue
+
+				var correction_world: Vector3 = member_transform.basis * correction_local
+				var correction_tms_local: Vector3 = global_transform.basis.inverse() * correction_world
+
+				curve[i] += correction_tms_local
+				point_world = global_transform * curve[i]
+				corrected_this_iteration = true
+				if _tether_debug_logging:
+					print("[REFCURVE_DEBUG] iter=%d point=%d member_origin=%s correction_local=%s new_curve_point=%s" % [correction_iteration, i, member_transform.origin, correction_local, curve[i]])
+
+		if not corrected_this_iteration:
+			break
+
+	return curve
+
+
 ## Standard slab-method segment-vs-AABB test (seg_a/seg_b in the box's
 ## OWN local space, where a BoxShape3D is always centered at its local
 ## origin by definition -- box_min/box_max are simply -half_extents/
@@ -3347,15 +3461,69 @@ static func _compute_piecewise_split_multi(polyline: Array[Vector3], visual_leng
 	return {"leg_n": leg_n, "leg_lengths": leg_lengths}
 
 
+## DENSE_SAMPLES_PER_LEG -- internal resolution each leg's own catenary
+## gets solved at BEFORE the whole multi-leg curve is resampled down to
+## ROPE_POINT_COUNT by GLOBAL arc length (see _solve_piecewise_catenary_
+## multi's own header comment for the bug this fixes). Deliberately
+## generous and NOT tied to ROPE_POINT_COUNT or leg count -- this is a
+## cheap, once-per-frame intermediate representation, thrown away right
+## after resampling, so its own resolution only needs to be fine enough
+## that the resample step's linear interpolation between dense samples
+## doesn't itself introduce visible faceting on the tightest realistic
+## leg curvature (a via-point-to-via-point leg a few tens of cm long).
+const DENSE_SAMPLES_PER_LEG: int = 24
+
 func _solve_piecewise_catenary_multi(polyline: Array[Vector3], visual_length: float, reference_force: Vector3, split: Dictionary) -> PackedVector3Array:
-	var leg_n: Array = split["leg_n"]
 	var leg_lengths: Array = split["leg_lengths"]
 
-	var combined: PackedVector3Array = PackedVector3Array()
-	combined.resize(ROPE_POINT_COUNT)
-	var write_index: int = 0
+	## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, "kink swings
+	## between adjacent tether lengths, same member" investigation --
+	## see this task's own report for the full evidence trail). Root
+	## cause: CatenarySolver.solve already distributes its own points at
+	## UNIFORM ARC LENGTH within whatever span it's given -- confirmed by
+	## reading its own point-placement loop (target_arc_length scales
+	## linearly with point index). But split["leg_n"] (from
+	## _compute_piecewise_split_multi, still used for leg_lengths above,
+	## no longer for point counts) allocates each leg a POINT COUNT
+	## proportional to that leg's own share of total length, clamped to a
+	## 2-point MINIMUM regardless of how short the leg actually is. For a
+	## detour with one long leg (e.g. 52m, anchor to the first via-point)
+	## and several very short legs (e.g. 0.15-0.3m, between closely-
+	## spaced via-points near a plate's own edge -- confirmed via a live
+	## [LEG_SPLIT_DEBUG] dump: leg_n=[26,2,2,2,2], leg_lengths=[52.40,
+	## 0.18,0.29,0.16,2.38] at one reported tether length), the resulting
+	## curve is uniform WITHIN each leg but wildly non-uniform ACROSS legs
+	## -- roughly 2m/point on the long leg vs ~0.09-0.15m/point on the
+	## short ones. The LIVE rope's own points (_rope_points), by contrast,
+	## are held at a single GLOBAL uniform segment length by the distance
+	## constraint every substep. Blending _rope_points[j] toward
+	## reference_curve[j] index-for-index therefore compared two curves
+	## with fundamentally different parametrizations along the SAME path
+	## -- index j could sit at a very different fraction of the total
+	## route depending purely on how the via-point walk happened to slice
+	## up that specific frame's detour, which is exactly why a 0.1m
+	## change in total tether length (enough to shift which of several
+	## near-tied via-point candidates the walk locks onto, or just to
+	## nudge the piecewise catenary's own per-leg force balance) could
+	## swing the blended result so differently between two barely-
+	## different lengths: the MEANING of "index 25" itself was shifting,
+	## not just its position along a shared parametrization.
+	##
+	## Fix: solve every leg at a generous, FIXED internal resolution
+	## (DENSE_SAMPLES_PER_LEG, decoupled from ROPE_POINT_COUNT and leg
+	## count entirely) to get an accurate dense polyline for the whole
+	## multi-leg route, then resample THAT down to exactly
+	## ROPE_POINT_COUNT points at GLOBAL uniform arc length (see
+	## _resample_polyline_uniform_arc_length below) -- the same
+	## parametrization convention the live rope's own distance constraint
+	## already enforces, so reference_curve[j] and _rope_points[j] now
+	## refer to the same relative position along the route regardless of
+	## how many via-points or how unevenly-sized the legs between them
+	## happen to be this frame.
+	var dense: PackedVector3Array = PackedVector3Array()
 	for leg_index in range(polyline.size() - 1):
-		var leg_curve: PackedVector3Array = CatenarySolver.solve(polyline[leg_index], polyline[leg_index + 1], leg_lengths[leg_index], reference_force, leg_n[leg_index])
+		var leg_samples: int = maxi(DENSE_SAMPLES_PER_LEG, 2)
+		var leg_curve: PackedVector3Array = CatenarySolver.solve(polyline[leg_index], polyline[leg_index + 1], leg_lengths[leg_index], reference_force, leg_samples)
 		## Every leg after the first skips its own point 0 -- it's the
 		## same shared via-point the previous leg's own last point
 		## already wrote (both CatenarySolver.solve calls re-pin their
@@ -3363,19 +3531,55 @@ func _solve_piecewise_catenary_multi(polyline: Array[Vector3], visual_length: fl
 		## version's curve_b[1]-start used.
 		var start_i: int = 0 if leg_index == 0 else 1
 		for i in range(start_i, leg_curve.size()):
-			if write_index >= ROPE_POINT_COUNT:
-				break
-			combined[write_index] = leg_curve[i]
-			write_index += 1
-	## Rounding across several legs can rarely leave the point budget
-	## 1 short of ROPE_POINT_COUNT (e.g. every leg's independently-
-	## rounded n_i landing 1 point light) -- repeats the final point
-	## into any leftover slots rather than leaving them at
-	## PackedVector3Array's zero-init default, which would read as a
-	## stray kink back to the origin.
-	for i in range(write_index, ROPE_POINT_COUNT):
-		combined[i] = polyline[polyline.size() - 1]
-	return combined
+			dense.append(leg_curve[i])
+
+	return _resample_polyline_uniform_arc_length(dense, ROPE_POINT_COUNT)
+
+
+## Resamples an arbitrary dense polyline down to exactly target_count
+## points at GLOBAL uniform arc length -- see _solve_piecewise_catenary_
+## multi's own header comment for why this specific parametrization
+## (matching the live rope's own distance-constraint convention) is what
+## fixes the reference-curve/live-rope index mismatch. First and last
+## points are preserved exactly (t=0 and t=1 land precisely on them by
+## construction, not just approximately via interpolation). Falls back
+## to repeating dense[0] (or Vector3.ZERO if dense is itself empty, which
+## should never happen given every real caller passes a non-empty
+## polyline) for a degenerate zero-length or single-point input, rather
+## than dividing by a near-zero total length.
+static func _resample_polyline_uniform_arc_length(dense: PackedVector3Array, target_count: int) -> PackedVector3Array:
+	var result: PackedVector3Array = PackedVector3Array()
+	result.resize(target_count)
+	if dense.size() < 2 or target_count < 1:
+		var fallback: Vector3 = dense[0] if dense.size() > 0 else Vector3.ZERO
+		for i in range(target_count):
+			result[i] = fallback
+		return result
+
+	var cumulative: PackedFloat32Array = PackedFloat32Array()
+	cumulative.resize(dense.size())
+	cumulative[0] = 0.0
+	for i in range(1, dense.size()):
+		cumulative[i] = cumulative[i - 1] + dense[i - 1].distance_to(dense[i])
+	var total_length: float = cumulative[dense.size() - 1]
+
+	if total_length < 0.0001 or target_count < 2:
+		for i in range(target_count):
+			result[i] = dense[0]
+		return result
+
+	var seg_index: int = 0
+	for out_i in range(target_count):
+		var target_dist: float = total_length * float(out_i) / float(target_count - 1)
+		while seg_index < dense.size() - 2 and cumulative[seg_index + 1] < target_dist:
+			seg_index += 1
+		var seg_start_dist: float = cumulative[seg_index]
+		var seg_end_dist: float = cumulative[seg_index + 1]
+		var seg_len: float = seg_end_dist - seg_start_dist
+		var t: float = (target_dist - seg_start_dist) / seg_len if seg_len > 0.0001 else 0.0
+		result[out_i] = dense[seg_index].lerp(dense[seg_index + 1], clampf(t, 0.0, 1.0))
+	result[target_count - 1] = dense[dense.size() - 1]
+	return result
 
 
 ## One Gauss-Seidel sweep of the distance constraint across all 17
