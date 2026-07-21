@@ -325,6 +325,32 @@ var _prev_points: PackedVector3Array = PackedVector3Array()
 ## default needed exactly this escape hatch.
 var _offset_explicitly_set: bool = false
 
+## --rope-test-incremental-payout: freezes the ROV at a fixed offset
+## (Position-Hold-stationary, same freeze mechanism every other mode
+## here uses) and steps RovState.tether_length_meters by
+## _incremental_step every _incremental_settle_seconds, sweeping UP
+## from _incremental_start to _incremental_end and then back DOWN over
+## the same range -- for a live-play report (tether-hard-pivot,
+## 2026-07-21) that small incremental pay-in/pay-out at a stationary
+## ROV showed clearance/kink severity swinging wildly at nearly
+## identical tether lengths, and the wrapped member itself (TopFrame
+## <-> BasePlatform) flipping, suggesting either a near-tied escape-
+## candidate flicker or a discontinuous member handoff rather than a
+## static geometric routing error. Logging both directions over the
+## SAME length range is the direct test for genuine hysteresis/
+## bistability: if the settled state at a given length differs
+## depending on whether it was reached by paying out or reeling in,
+## that's real path-dependence, not just ordinary length-to-length
+## geometric variation.
+var _incremental_payout: bool = false
+var _incremental_start: float = 0.0
+var _incremental_end: float = 0.0
+var _incremental_step: float = 0.2
+var _incremental_settle_seconds: float = 0.5
+var _incremental_phase: int = 0  ## 0 = sweeping up, 1 = sweeping down, 2 = done
+var _incremental_settle_timer: float = 0.0
+var _incremental_prev_member: String = ""
+
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -389,6 +415,16 @@ func _ready() -> void:
 			_jitter_slack = float(arg.substr(len("--rope-test-jitter-slack=")))
 		elif arg.begins_with("--rope-test-jitter-approach="):
 			_jitter_approach = float(arg.substr(len("--rope-test-jitter-approach=")))
+		elif arg == "--rope-test-incremental-payout":
+			_incremental_payout = true
+		elif arg.begins_with("--rope-test-incremental-start="):
+			_incremental_start = float(arg.substr(len("--rope-test-incremental-start=")))
+		elif arg.begins_with("--rope-test-incremental-end="):
+			_incremental_end = float(arg.substr(len("--rope-test-incremental-end=")))
+		elif arg.begins_with("--rope-test-incremental-step="):
+			_incremental_step = float(arg.substr(len("--rope-test-incremental-step=")))
+		elif arg.begins_with("--rope-test-incremental-settle-seconds="):
+			_incremental_settle_seconds = float(arg.substr(len("--rope-test-incremental-settle-seconds=")))
 	## Captured BEFORE the shared obstacle_mode block below runs (it
 	## unconditionally overwrites _offset to OBSTACLE_POST_LOCAL_CENTER
 	## * 2.5, checking only its own _obstacle_offset_override sentinel,
@@ -547,16 +583,27 @@ func _process(delta: float) -> void:
 		## from there every frame below, rather than jumping straight
 		## to _slack -- that's the whole point of this mode, reproducing
 		## a pilot holding pay-out from a standstill rather than a
-		## step change to an already-fixed target.
-		RovState.tether_length_meters = _offset.length() if _continuous_payout else _offset.length() + _slack
+		## step change to an already-fixed target. Incremental-payout
+		## mode starts at its own explicit _incremental_start instead
+		## (see that flag's own comment).
+		if _incremental_payout:
+			RovState.tether_length_meters = _incremental_start
+			print("[ROPE_TEST] INCREMENTAL_PAYOUT start distance=%.2f start_length=%.2f end_length=%.2f step=%.2f settle=%.2fs" % [_offset.length(), _incremental_start, _incremental_end, _incremental_step, _incremental_settle_seconds])
+		else:
+			RovState.tether_length_meters = _offset.length() if _continuous_payout else _offset.length() + _slack
 		_next_flip = _current_flip_interval
 		if _sweep_active and _sweep_seconds <= 0.0:
 			_sweep_seconds = 3.0  ## sane default if the flag was passed with no explicit duration
 		_jitter_prev_reseed_count = _tms.get("_reseed_count") if _jitter_mode else 0
-		print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s jitter_mode=%s jitter_amplitude=%.2f jitter_freq=%.2f" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active, _jitter_mode, _jitter_amplitude, _jitter_freq_hz])
+		if not _incremental_payout:
+			print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s jitter_mode=%s jitter_amplitude=%.2f jitter_freq=%.2f" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active, _jitter_mode, _jitter_amplitude, _jitter_freq_hz])
 		return  ## let tms.gd's own _process build the first frame of rope points before sampling
 
 	_elapsed += delta
+
+	if _incremental_payout:
+		_run_incremental_payout_step(delta)
+		return
 
 	## Scripted position sweep (see _sweep_active's own comment) --
 	## re-derives tether_length_meters from the LIVE swept distance
@@ -608,6 +655,55 @@ func _process(delta: float) -> void:
 				_jitter_total_ticks, _jitter_block_engage_count, _jitter_penetration_event_count, int(_tms.get("_reseed_count")), _jitter_reseed_near_block_count, int(_tms.get("_safety_pass_engaged_count")), _obstacle_ever_penetrated, _obstacle_min_clearance_seen,
 			])
 		get_tree().quit()
+
+
+## --rope-test-incremental-payout body -- see that var's own comment.
+## Holds RovState.tether_length_meters fixed for _incremental_settle_
+## seconds (letting the rope's own Verlet relaxation fully settle, not
+## sampling a mid-transient state), logs the settled result, then steps
+## by _incremental_step -- up from _incremental_start to _incremental_end,
+## then back down over the same range, so the SAME length gets visited
+## twice from opposite directions, directly testing for hysteresis
+## (see this mode's own header comment for why that's the real test).
+func _run_incremental_payout_step(_delta: float) -> void:
+	if _incremental_phase == 2:
+		return
+
+	_incremental_settle_timer += _delta
+	if _incremental_settle_timer < _incremental_settle_seconds:
+		return
+	_incremental_settle_timer = 0.0
+
+	var points: PackedVector3Array = _tms.get("_rope_points")
+	var max_kink_angle_deg: float = 0.0
+	for i in range(1, points.size() - 1):
+		var seg_in: Vector3 = points[i] - points[i - 1]
+		var seg_out: Vector3 = points[i + 1] - points[i]
+		if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
+			continue
+		max_kink_angle_deg = maxf(max_kink_angle_deg, rad_to_deg(seg_in.angle_to(seg_out)))
+
+	var member: String = _tms.get("live_clearance_member_name")
+	var clearance: float = _tms.get("live_clearance_meters")
+	var direction_label: String = "UP" if _incremental_phase == 0 else "DOWN"
+	var handoff_marker: String = " <<< MEMBER_HANDOFF (%s -> %s)" % [_incremental_prev_member, member] if (_incremental_prev_member != "" and member != _incremental_prev_member) else ""
+	print("[INCREMENTAL_PAYOUT] dir=%s tether_length=%.3f member=%s clearance=%.4f max_kink_angle_deg=%.1f detour_length=%.4f%s" % [
+		direction_label, RovState.tether_length_meters, member, clearance, max_kink_angle_deg, RovState.wrap_detour_length_meters, handoff_marker,
+	])
+	_incremental_prev_member = member
+
+	if _incremental_phase == 0:
+		RovState.tether_length_meters += _incremental_step
+		if RovState.tether_length_meters > _incremental_end + 0.0001:
+			RovState.tether_length_meters = _incremental_end
+			_incremental_phase = 1
+			print("[INCREMENTAL_PAYOUT] === reached end (%.2f), reversing to sweep DOWN ===" % _incremental_end)
+	elif _incremental_phase == 1:
+		RovState.tether_length_meters -= _incremental_step
+		if RovState.tether_length_meters < _incremental_start - 0.0001:
+			_incremental_phase = 2
+			print("[INCREMENTAL_PAYOUT] RESULT=DONE")
+			get_tree().quit()
 
 
 ## Jitter mode only (see _jitter_mode's own comment) -- runs on the

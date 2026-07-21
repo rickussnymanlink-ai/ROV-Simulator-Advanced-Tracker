@@ -2731,16 +2731,72 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			var correction_world: Vector3 = member_transform.basis * correction_local
 			var correction_tms_local: Vector3 = global_transform.basis.inverse() * correction_world
 
-			## Split 50/50 between the segment's two points, same
-			## convention _apply_distance_constraint_sweep already uses
-			## -- except a true anchor/end endpoint (index 0 or
-			## ROPE_POINT_COUNT-1) never moves, so its share goes to
-			## the other point instead of being lost.
+			## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-21, live-play
+			## Manifold "same member, nearly identical tether length, kink
+			## severity swings wildly frame to frame" investigation): a
+			## blind 50/50 split is the EXACT same undershoot b915313
+			## already found and fixed for the safety pass below -- "each
+			## endpoint, receiving only half, can still read as penetrating
+			## on the very check this pass exists to guarantee against" --
+			## except b915313 deliberately left THIS pass (the eased one)
+			## untouched ("that pass's own segment-based, gradually-eased
+			## behavior is untouched"), a conscious scope limit at the
+			## time, not an oversight. Confirmed via a live headless repro
+			## (--rope-test-incremental-payout, new mode this task,
+			## stepping RovState.tether_length_meters by 0.1m at a
+			## stationary Manifold-adjacent ROV): at tether_length=55.4m
+			## point 25 sits genuinely INSIDE ManifoldStructure's
+			## TopFrameCollision while its neighbor point 24 is comfortably
+			## clear -- the 50/50 split handed point 25 only HALF of what
+			## the segment's own closest-point math computed as necessary,
+			## so it stayed penetrating every single frame indefinitely
+			## (safety_pass_engaged_count climbing continuously, the same
+			## "consistently undershoots by a fixed fraction" signature
+			## b915313's own report already named), leaving the SAFETY
+			## PASS's full, unconditional, un-eased correction as the ONLY
+			## thing actually resolving point 25 -- a hard snap applied to
+			## one isolated point while its neighbor sits untouched, the
+			## visible kink. At tether_length=55.5m (0.1m more slack),
+			## point 25's natural position happens to sit just OUTSIDE the
+			## box instead, needing no correction at all -- confirmed via
+			## point dumps this is a real, ROBUST threshold crossing (same
+			## result whether reached by 60s of settling, a cold reseed, or
+			## incremental refinement -- not history-dependent hysteresis,
+			## a genuine non-monotonic response to a continuous slack
+			## change), not solver noise. Not fixed by more resolution
+			## either -- doubling ROPE_POINT_COUNT (tested, reverted)
+			## still showed the same-shaped spike, worse if anything, since
+			## the same absolute correction distance subtends a SHARPER
+			## angle across shorter segments.
+			##
+			## Fix: weight the split by each endpoint's OWN penetration
+			## depth (via the same _point_to_box_clearance already used
+			## elsewhere in this file for exactly this point-vs-box
+			## question) instead of a blind 50/50 -- a point that's
+			## genuinely deep in the box gets most of the correction, a
+			## point that isn't penetrating at all gets none, so a
+			## genuinely isolated single-point penetration (like point 25
+			## here) gets the FULL correction it needs from THIS pass
+			## alone, matching what a next-frame safety-pass catch would
+			## have forced anyway but arriving smoothly (eased, ramped by
+			## depth) instead of as a sudden hard jump. Falls back to
+			## 50/50 whenever neither endpoint's own point-test reads as
+			## penetrating (both weights would be zero) -- same as before
+			## for the ordinary "segment grazes the box but neither
+			## discrete endpoint is inside it" case this split already
+			## handled fine.
 			var move_a: bool = i != 0
 			var move_b: bool = (i + 1) != (ROPE_POINT_COUNT - 1)
+			var clearance_a: Dictionary = _point_to_box_clearance(seg_a_local, expanded_half_extents)
+			var clearance_b: Dictionary = _point_to_box_clearance(seg_b_local, expanded_half_extents)
+			var depth_a: float = -clearance_a["clearance"] if clearance_a["penetrating"] else 0.0
+			var depth_b: float = -clearance_b["clearance"] if clearance_b["penetrating"] else 0.0
+			var total_depth: float = depth_a + depth_b
+			var weight_a: float = depth_a / total_depth if total_depth > 0.00001 else 0.5
+			var weight_b: float = 1.0 - weight_a
 			if move_a and move_b:
-				_rope_points[i] += correction_tms_local * 0.5
-				_rope_points[i + 1] += correction_tms_local * 0.5
+				_rope_points[i] += correction_tms_local * weight_a
+				_rope_points[i + 1] += correction_tms_local * weight_b
 			elif move_a:
 				_rope_points[i] += correction_tms_local
 			elif move_b:
