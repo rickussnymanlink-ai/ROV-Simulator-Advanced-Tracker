@@ -220,6 +220,17 @@ var _sweep_to: Vector3 = Vector3.ZERO
 var _sweep_seconds: float = 0.0
 var _sweep_oscillate: bool = false
 var _sweep_active: bool = false
+## --rope-test-sweep-fixed-length (tether-hard-pivot, 2026-07-22, second
+## route-transition-smoothing attempt): the sweep's own default behavior
+## re-derives tether_length_meters from the LIVE distance each frame to
+## keep SLACK roughly constant -- the opposite of Snyman's own live
+## report (TMS, position hold horizontally, ALT swinging ~3m-31m, WRAP
+## switching members purely from vertical movement with tether_length_
+## meters held completely FIXED at 21.8m). This flag keeps tether_length_
+## meters exactly as it was set at test start (via --rope-test-slack=,
+## same as every other mode here) for the whole sweep instead of
+## re-deriving it, modeling that exact scenario directly.
+var _sweep_fixed_length: bool = false
 
 ## Orbit/arc-motion repro mode (tether-hard-pivot, 2026-07-22, route-
 ## continuity investigation) -- see tms.gd's own
@@ -436,6 +447,8 @@ func _ready() -> void:
 			_sweep_seconds = float(arg.substr(len("--rope-test-sweep-seconds=")))
 		elif arg == "--rope-test-sweep-oscillate":
 			_sweep_oscillate = true
+		elif arg == "--rope-test-sweep-fixed-length":
+			_sweep_fixed_length = true
 		elif arg == "--rope-test-no-ease-by-depth":
 			_no_ease_by_depth = true
 		elif arg == "--rope-test-jitter":
@@ -707,7 +720,7 @@ func _process(delta: float) -> void:
 			sweep_t = clampf(sweep_t_raw, 0.0, 1.0)
 		var current_offset: Vector3 = _offset.lerp(_sweep_to, sweep_t)
 		_rov.global_position = _tms.global_position + current_offset
-		if not _continuous_payout:
+		if not _continuous_payout and not _sweep_fixed_length:
 			RovState.tether_length_meters = current_offset.length() + _slack
 
 	## Orbit/arc motion (see _orbit_active's own comment) -- advances
