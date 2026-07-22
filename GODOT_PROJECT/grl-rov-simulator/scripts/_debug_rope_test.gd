@@ -221,6 +221,39 @@ var _sweep_seconds: float = 0.0
 var _sweep_oscillate: bool = false
 var _sweep_active: bool = false
 
+## Orbit/arc-motion repro mode (tether-hard-pivot, 2026-07-22, route-
+## continuity investigation) -- see tms.gd's own
+## VIA_POINT_HYSTERESIS_MARGIN_METERS comment for the fix this mode
+## exists to exercise. Models Snyman's own actual reported use case
+## directly, which no existing mode here could: position hold + altitude
+## hold engaged, flying laterally around a structure at a roughly
+## constant radius, tether paying out/in as needed. _sweep_active (above)
+## only ever moves in a STRAIGHT LINE between two fixed points, and
+## --rope-test-incremental-payout deliberately holds the ROV FIXED at
+## one offset per sample -- neither can produce the continuous, curving
+## motion around a structure this task's own acceptance criterion asks
+## for. Circles _orbit_center (TMS-local; defaults to Manifold's own
+## TopFrame center, MANIFOLD_TOPFRAME_LOCAL_CENTER_IN_TMS_SPACE, since
+## that's the structure Snyman's own report was against) at a fixed
+## _orbit_radius (horizontal distance from center) and _orbit_height
+## (added to the center's own Y, not a second radius -- a flat circular
+## orbit at constant altitude, matching "altitude hold engaged"),
+## sweeping heading at _orbit_degrees_per_sec starting from
+## _orbit_start_heading_deg. tether_length_meters is re-derived every
+## frame from the LIVE orbit distance plus _orbit_slack, the same
+## "stay taut, not slack-drifting as position changes" reasoning
+## _sweep_active already uses for its own swept distance -- matching how
+## a real player holding a roughly-constant stand-off would naturally
+## keep paying in/out to match, not leaving tether_length fixed while
+## position sweeps a full circle.
+var _orbit_active: bool = false
+var _orbit_center: Vector3 = Vector3.ZERO
+var _orbit_radius: float = 8.0
+var _orbit_height: float = 3.0
+var _orbit_degrees_per_sec: float = 15.0
+var _orbit_start_heading_deg: float = 0.0
+var _orbit_slack: float = 2.0
+
 ## --rope-test-no-ease-by-depth: A/B toggle for the tether-hard-pivot
 ## branch's own segment-based-contact open question (does dropping the
 ## old pin's time ramp reintroduce a snap the moment a segment first
@@ -425,6 +458,27 @@ func _ready() -> void:
 			_incremental_step = float(arg.substr(len("--rope-test-incremental-step=")))
 		elif arg.begins_with("--rope-test-incremental-settle-seconds="):
 			_incremental_settle_seconds = float(arg.substr(len("--rope-test-incremental-settle-seconds=")))
+		elif arg == "--rope-test-orbit":
+			_orbit_active = true
+		elif arg.begins_with("--rope-test-orbit-center="):
+			var parts: PackedStringArray = arg.substr(len("--rope-test-orbit-center=")).split(",")
+			_orbit_center = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
+		elif arg.begins_with("--rope-test-orbit-radius="):
+			_orbit_radius = float(arg.substr(len("--rope-test-orbit-radius=")))
+		elif arg.begins_with("--rope-test-orbit-height="):
+			_orbit_height = float(arg.substr(len("--rope-test-orbit-height=")))
+		elif arg.begins_with("--rope-test-orbit-degrees-per-sec="):
+			_orbit_degrees_per_sec = float(arg.substr(len("--rope-test-orbit-degrees-per-sec=")))
+		elif arg.begins_with("--rope-test-orbit-start-heading="):
+			_orbit_start_heading_deg = float(arg.substr(len("--rope-test-orbit-start-heading=")))
+		elif arg.begins_with("--rope-test-orbit-slack="):
+			_orbit_slack = float(arg.substr(len("--rope-test-orbit-slack=")))
+	## Orbit mode's own default center (Manifold's TopFrame, the
+	## structure Snyman's own report was against) -- only applied if no
+	## explicit --rope-test-orbit-center= was given (still Vector3.ZERO,
+	## this var's own declared default, at this point in the parse).
+	if _orbit_active and _orbit_center == Vector3.ZERO:
+		_orbit_center = MANIFOLD_TOPFRAME_LOCAL_CENTER_IN_TMS_SPACE
 	## Captured BEFORE the shared obstacle_mode block below runs (it
 	## unconditionally overwrites _offset to OBSTACLE_POST_LOCAL_CENTER
 	## * 2.5, checking only its own _obstacle_offset_override sentinel,
@@ -538,8 +592,39 @@ func _ready() -> void:
 		_obstacle_check_center = MANIFOLD_POST_LOCAL_CENTER_IN_TMS_SPACE
 		_obstacle_check_half_extents = MANIFOLD_POST_HALF_EXTENTS
 
+	## Overrides both the shared obstacle_mode block above AND jitter
+	## mode's own override outright (see _orbit_active's own comment) --
+	## sets the INITIAL offset from the orbit's own t=0 heading, same
+	## role _offset already plays for every other mode's own starting
+	## position in the _started block below. Per-frame heading advance
+	## happens in _process itself (see that function's own orbit block),
+	## not here (this only runs once, at parse time).
+	if _orbit_active:
+		_offset = _orbit_offset_for_heading(_orbit_center, _orbit_radius, _orbit_height, _orbit_start_heading_deg)
+		_slack = _orbit_slack
+
 	set_process(_active)
 	set_physics_process(_active and _jitter_mode)
+
+
+## Flat circular orbit around `center` (TMS-local) at fixed `radius`
+## (horizontal distance) and `height` (added to center.y) -- shared by
+## _orbit_active's own initial-offset setup (parse time, heading =
+## _orbit_start_heading_deg) and its per-frame update in _process
+## (heading advancing continuously with _elapsed), so both can never
+## disagree about the orbit's own shape. Same sin/cos heading convention
+## rov_controller.gd's _apply_water_current() and this file's own
+## current_push_dir already use (0deg = -Z, increasing heading sweeps
+## toward +X) -- not load-bearing here (an orbit has no "0deg = forward"
+## meaning), just consistent with the rest of this codebase rather than
+## an arbitrary different convention.
+static func _orbit_offset_for_heading(center: Vector3, radius: float, height: float, heading_deg: float) -> Vector3:
+	var heading_rad: float = deg_to_rad(heading_deg)
+	return Vector3(
+		center.x + radius * sin(heading_rad),
+		center.y + height,
+		center.z - radius * cos(heading_rad),
+	)
 
 
 func _process(delta: float) -> void:
@@ -624,6 +709,19 @@ func _process(delta: float) -> void:
 		_rov.global_position = _tms.global_position + current_offset
 		if not _continuous_payout:
 			RovState.tether_length_meters = current_offset.length() + _slack
+
+	## Orbit/arc motion (see _orbit_active's own comment) -- advances
+	## heading continuously by real elapsed time (not a discrete step),
+	## the actual mechanism this whole mode exists to exercise: the via-
+	## point walk sees a smoothly, continuously changing anchor/end
+	## relationship every single frame, exactly like a real player
+	## orbiting under position+altitude hold, rather than the long
+	## fixed-position holds every other mode here uses.
+	if _orbit_active:
+		var heading_deg: float = _orbit_start_heading_deg + _orbit_degrees_per_sec * _elapsed
+		var orbit_offset: Vector3 = _orbit_offset_for_heading(_orbit_center, _orbit_radius, _orbit_height, heading_deg)
+		_rov.global_position = _tms.global_position + orbit_offset
+		RovState.tether_length_meters = orbit_offset.length() + _orbit_slack
 
 	if _sag_ramp_to >= 0.0:
 		var ramp_start: float = _sag_fraction_override if _sag_fraction_override >= 0.0 else 0.1

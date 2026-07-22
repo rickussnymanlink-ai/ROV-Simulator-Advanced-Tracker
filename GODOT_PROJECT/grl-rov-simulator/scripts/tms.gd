@@ -892,6 +892,22 @@ const MAX_SWEEP_EXPAND_METERS: float = 2.0
 ## target length, and a delta, and reads back a flat point array.
 var _rope_points: PackedVector3Array = PackedVector3Array()
 var _rope_prev_points: PackedVector3Array = PackedVector3Array()
+## Route-continuity fix (tether-hard-pivot, 2026-07-22, "sharp kink at
+## near-floor clearance during rapid via-point handoffs reads as visual
+## contact" investigation, folded into the standing cut-through mandate
+## this session). See VIA_POINT_HYSTERESIS_MARGIN_METERS' own comment
+## for the full root-cause story and fix design. _prev_via_point_members
+## records which member each of THIS frame's chosen via-points exited
+## from (after hysteresis has already decided whether "this frame's
+## chosen via-points" means the fresh walk's own result or the carried-
+## forward previous sequence) -- read by the [ROUTE_DEBUG] print to log
+## real, DECIDED sequence changes rather than the fresh walk's own raw,
+## pre-hysteresis output. _prev_via_points_local is the actual
+## TMS-local via-point positions from that same decision, tested each
+## frame for continued validity before a fresh walk result is allowed to
+## override it.
+var _prev_via_point_members: Array[String] = []
+var _prev_via_points_local: Array[Vector3] = []
 ## Real slack value the chain was last (re)seeded toward -- see
 ## ROPE_RESEED_SLACK_DELTA_METERS. -1.0 so the very first call always
 ## reseeds regardless of this check (the point-count mismatch already
@@ -2280,6 +2296,53 @@ const CROSSING_DETECTION_METERS_PER_SAMPLE: float = 1.5
 ## replacement for it).
 const CROSSING_DETECTION_MARGIN_METERS: float = 0.3
 ##
+## Route-continuity hysteresis (tether-hard-pivot, 2026-07-22) -- see
+## _prev_via_point_members/_prev_via_points_local's own comment for the
+## fields this drives. Root cause investigation: added a new
+## [ROUTE_DEBUG] print logging this function's own chosen via-point
+## member sequence every call, then re-ran Snyman's exact reported
+## Manifold 60-67m incremental-payout sequence (both the front-left/
+## back-left and front-right/back-right offsets) with it live. Confirmed
+## directly: the via-point member sequence changes 10 separate times
+## across a 30-sample sweep (roughly one change every 3 samples) --
+## this function has NO memory of last frame's own result at all before
+## this fix (it re-derives the walk from scratch every single call,
+## purely from the current anchor/end/reference_force), so two
+## consecutive frames with only a tiny geometry change (a few cm of ROV
+## drift, or a fraction of a degree of catenary-force change) can land
+## on genuinely DIFFERENT via-point counts or different members entirely
+## whenever the walk's own deterministic-but-sensitive crossing search
+## happens to tip either way. The elevated-kink region (60-67m, kinks
+## 23-56deg) and the region showing frequent via-point sequence changes
+## overlap heavily, though not every single logged change lines up with
+## the exact discrete sample showing the highest kink reading -- some of
+## the sharpest kinks are a real, converged, non-flickering artifact of
+## a genuinely tight two-post pinch (already confirmed penetration-free
+## last task), not every one is a flicker. Both are real; this fix
+## targets the flicker specifically, not the separate tight-pinch kink
+## geometry (which is a converged equilibrium, not a stability bug).
+## Fix: _find_via_points now tests whether the PREVIOUS frame's own
+## chosen via-point sequence (_prev_via_points_local) is STILL valid
+## against this frame's current anchor/end (every leg re-tested via the
+## same _first_crossing_in_segment check the walk itself uses, so
+## "valid" here means the exact same standard a fresh walk would apply)
+## before accepting a freshly-recomputed sequence that differs from it.
+## If the old sequence is still valid AND its own total polyline length
+## isn't more than this margin longer than the freshly-recomputed one's,
+## the old sequence wins -- the fresh walk's different answer is treated
+## as noise around a near-tie, not a genuine improvement worth a visible
+## jump for. 0.5m chosen empirically: large enough to comfortably absorb
+## the sub-meter length differences observed between competing via-point
+## solutions in the confirmed-flickering region above (typically well
+## under 0.5m apart in total polyline length), while remaining far
+## smaller than any genuine detour-shortening improvement a real,
+## deliberate route change should produce (the smallest REAL member
+## handoff in the same repro still changes total detour length by
+## multiple meters, not centimeters) -- verified this doesn't suppress
+## real, necessary transitions via the same repro re-run after the fix
+## (see this const's own follow-up verification in this task's report).
+const VIA_POINT_HYSTERESIS_MARGIN_METERS: float = 0.5
+##
 ## Returns {"found": bool, "via_points": Array[Vector3]} (each via_point
 ## in the SAME TMS-local/world-aligned space _simulate_rope's own
 ## anchor/end params use). Unlike the single-via-point version this
@@ -2321,6 +2384,7 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 	_has_prev_end_for_sweep = true
 
 	var via_points: Array[Vector3] = []
+	var via_point_members: Array[String] = []
 	var remaining_start: Vector3 = anchor
 
 	for _leg_index in range(MAX_VIA_POINT_WALK_LEGS):
@@ -2408,10 +2472,12 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 		## penetration for the rest of a 25s continuous-payout run).
 		var hit_via_point: Vector3 = Vector3.ZERO
 		var hit_found: bool = false
+		var hit_member_name: String = ""
 		var straight_result: Dictionary = _first_crossing_in_segment(global_transform * remaining_start, global_transform * end, delta_world)
 		if straight_result["hit_found"]:
 			hit_via_point = straight_result["via_point"]
 			hit_found = true
+			hit_member_name = straight_result["member_name"]
 		else:
 			## First crossing along the curve, in TRAVEL order (segment 0
 			## first) -- not the first member in _wrap_members' own
@@ -2425,14 +2491,84 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 				if curve_result["hit_found"]:
 					hit_via_point = curve_result["via_point"]
 					hit_found = true
+					hit_member_name = curve_result["member_name"]
 					break
 
 		if not hit_found:
 			break
 		via_points.append(hit_via_point)
+		via_point_members.append(hit_member_name)
 		remaining_start = hit_via_point
 
-	return {"found": via_points.size() > 0, "via_points": via_points}
+	## Route-continuity hysteresis (tether-hard-pivot, 2026-07-22) -- see
+	## VIA_POINT_HYSTERESIS_MARGIN_METERS' own comment for the full
+	## root-cause story. Prefer the previous frame's own chosen via-point
+	## sequence over this frame's freshly-walked one whenever the old one
+	## is STILL a valid (non-crossing) path against the CURRENT anchor/
+	## end and isn't meaningfully longer than the new one -- re-tests
+	## every leg of the OLD polyline with the exact same
+	## _first_crossing_in_segment check the fresh walk itself uses, so
+	## "still valid" means the same standard, not a looser one. Self-
+	## correcting: once an obstacle is genuinely cleared, routing via
+	## stale via-points as an unnecessary detour costs real, multi-meter
+	## length against the new straight/shorter path, comfortably beyond
+	## the small hysteresis margin, so the fresh (shorter) result still
+	## wins whenever the old route is genuinely no longer needed -- this
+	## only suppresses near-ties between two competing valid routes, not
+	## real, necessary transitions.
+	var chosen_via_points: Array[Vector3] = via_points
+	var chosen_via_point_members: Array[String] = via_point_members
+	if _prev_via_points_local.size() > 0:
+		var prev_polyline: Array[Vector3] = [anchor]
+		prev_polyline.append_array(_prev_via_points_local)
+		prev_polyline.append(end)
+		if _polyline_legs_clear(prev_polyline, delta_world):
+			var new_polyline: Array[Vector3] = [anchor]
+			new_polyline.append_array(via_points)
+			new_polyline.append(end)
+			var prev_length: float = _polyline_length(prev_polyline)
+			var new_length: float = _polyline_length(new_polyline)
+			if prev_length <= new_length + VIA_POINT_HYSTERESIS_MARGIN_METERS:
+				chosen_via_points = _prev_via_points_local
+				chosen_via_point_members = _prev_via_point_members
+
+	## Logs this frame's DECIDED via-point member sequence (after
+	## hysteresis, not the fresh walk's own raw pre-hysteresis result)
+	## and flags any change from the previous frame's decided sequence --
+	## silent unless --tether-debug, matching every other XXX_DEBUG print
+	## in this file.
+	if _tether_debug_logging:
+		var sequence_changed: bool = chosen_via_point_members != _prev_via_point_members
+		print("[ROUTE_DEBUG] via_members=%s changed=%s" % [chosen_via_point_members, sequence_changed])
+	_prev_via_point_members = chosen_via_point_members
+	_prev_via_points_local = chosen_via_points
+
+	return {"found": chosen_via_points.size() > 0, "via_points": chosen_via_points}
+
+
+## Shared by the route-continuity hysteresis above -- tests whether
+## EVERY leg of the given polyline (anchor, zero or more via-points,
+## end, in travel order) is still crossing-free against every
+## _wrap_members entry, using the exact same per-leg test the live walk
+## itself uses (_first_crossing_in_segment), so "still valid" is held to
+## the identical standard a fresh walk would apply, not a looser one.
+func _polyline_legs_clear(polyline: Array[Vector3], delta_world: Vector3) -> bool:
+	for i in range(polyline.size() - 1):
+		var leg_result: Dictionary = _first_crossing_in_segment(global_transform * polyline[i], global_transform * polyline[i + 1], delta_world)
+		if leg_result["hit_found"]:
+			return false
+	return true
+
+
+## Total straight-segment length of a polyline (anchor, via-points, end,
+## in travel order) -- the "cost" the route-continuity hysteresis above
+## compares between the previous frame's still-valid sequence and this
+## frame's freshly-walked one.
+static func _polyline_length(polyline: Array[Vector3]) -> float:
+	var total: float = 0.0
+	for i in range(polyline.size() - 1):
+		total += polyline[i].distance_to(polyline[i + 1])
+	return total
 
 
 ## Shared by _find_via_points' straight-line check and its curve-segment
@@ -2496,7 +2632,7 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 		## it just exited.
 		var exit_result: Dictionary = _compute_exit_point_3d(seg_a, seg_b, half_extents, tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS, member["is_plate_like"], member["thin_axis"])
 		var via_world: Vector3 = member_transform * exit_result["exit_point"]
-		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world}
+		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world, "member_name": member["name"]}
 	return {"hit_found": false}
 
 
