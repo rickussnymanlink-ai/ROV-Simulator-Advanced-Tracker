@@ -446,6 +446,72 @@ const BEND_COMPLIANCE: float = 0.0
 ## best. Validated across the full 8-scenario regression matrix with no
 ## regressions against documented baselines for any case.
 const REFERENCE_BLEND_STRENGTH: float = 0.3
+## Eased route transitions (tether-hard-pivot, 2026-07-22) -- see
+## _prev_reference_curve's own comment for the full root-cause story and
+## _simulate_rope's own call site for the reseed-frame exclusion this
+## works alongside. Applied ONCE per frame (not per-iteration like
+## REFERENCE_BLEND_STRENGTH above, which this is a companion to, not a
+## duplicate of -- that one gradually pulls the LIVE rope points toward
+## whatever reference_curve already is; this one gradually moves
+## reference_curve's OWN target when the via-point walk hands it a
+## genuinely different shape, so the live points are never chasing a
+## target that itself just teleported). Reuses REFERENCE_BLEND_STRENGTH's
+## own validated 0.3 value rather than introducing an independently-tuned
+## number -- both are "how fast should X approach a fresh target"
+## questions of the same rough visual character, and 0.3 already has an
+## empirical sweep (0.1/0.3/0.5) behind it for this file's own catenary-
+## tracking use case. At 0.3/frame, a fresh target is ~95% reached within
+## 8-9 frames (0.7^9 =~ 0.04) -- fast enough to still read as a prompt,
+## deliberate hand-off rather than a sluggish drift, slow enough to
+## visibly smooth out the snap a same-frame jump previously produced.
+const REFERENCE_CURVE_EASE_RATE: float = 0.3
+## TRIED AND REVERTED (tether-hard-pivot, 2026-07-22, stationary-payout
+## live-play investigation, continued) -- REFERENCE_CURVE_EASE_RATE above
+## is explicitly skipped on any needs_reset frame (see that const's own
+## comment), and needs_reset's own "slack grew" trigger fires roughly
+## 9-10 times/second under continuous payout (ROPE_RESEED_SLACK_DELTA_
+## METERS), so that skip applies almost every frame in exactly the
+## window that matters -- confirmed via instrumentation that
+## REFERENCE_CURVE_EASE_RATE alone has no effect on the stationary-payout
+## snap. Tried fixing this directly at the reseed itself: a new
+## RESEED_EASE_RATE constant blended the reseed's own fresh seed shape in
+## from the existing _rope_points (instead of overwriting outright)
+## whenever needs_reset fired ONLY because of slack growth (not first-
+## ever/teleport/current-redirect/divergence, which kept an instant snap).
+## Ran a PROPER controlled A/B to check it (5 repro runs at the real 0.3
+## rate vs. 3 runs with the rate forced to 1.0, i.e. a no-op instant
+## snap, since this repro's real-time-driven continuous payout has
+## genuine run-to-run timing jitter -- an earlier single-run comparison
+## had been misread as a real improvement before this controlled check
+## caught that it wasn't): peak kink angle spanned 45.0-52.8deg across
+## the eased runs and 38.4-52.2deg across the un-eased runs -- heavily
+## overlapping, no reliable difference. Root cause of why it couldn't
+## have worked: the per-ITERATION REFERENCE_BLEND_STRENGTH pull further
+## down in this same function runs every substep of every frame,
+## reset or not, always pulling _rope_points toward the FRESH, un-eased
+## reference_curve -- with several iterations per frame, that pull alone
+## converges most of the way back to the fresh (un-eased) target within
+## the SAME frame the reseed just eased away from, silently erasing
+## the reseed's own easing before the frame even finishes. Also tried
+## easing reference_curve itself on slack-only reset frames too (so the
+## per-iteration pull would chase an eased target instead of erasing the
+## reseed's own easing) -- this made a specific transition MEASURABLY
+## WORSE (max_kink_angle_deg spiked to 80.8deg, worse than either
+## no-easing baseline), because both reference_curve and the reseed
+## target were then independently chasing the SAME continuously-moving
+## slack-growth target at the same lag, and that stacked lag between
+## chain_length and its true target (2.6m undershoot vs the usual
+## <1m) resolved in one large catch-up jump. Reverted both attempts --
+## a real fix for the topology-change kink jump (genuinely different
+## via-point counts producing genuinely different curve shapes, not a
+## flicker or a penetration bug -- see this task's own report) likely
+## needs to act on the per-ITERATION blend itself during a detected
+## route-topology-change window (a bigger, more delicate change, since
+## that same blend is also what keeps reference_curve's own obstacle-
+## clearance correction from being fought -- see this curve's "kink
+## swings between adjacent tether lengths" fix comment above) or a
+## per-via-point weighted fade rather than a whole-curve/whole-seed
+## lerp -- neither attempted here, left as the concrete next step.
 ## Gentle -- this is a placeholder-scale cosmetic drape, not a heavy
 ## real cable, so a small acceleration keeps the sag looking like slack
 ## cable rather than something falling.
@@ -908,6 +974,19 @@ var _rope_prev_points: PackedVector3Array = PackedVector3Array()
 ## override it.
 var _prev_via_point_members: Array[String] = []
 var _prev_via_points_local: Array[Vector3] = []
+## Eased route transitions (tether-hard-pivot, 2026-07-22, stationary-
+## payout live-play investigation -- see REFERENCE_CURVE_EASE_RATE's own
+## comment for the full story). Last frame's own FINAL (already-eased)
+## reference_curve, blended toward each new frame's freshly-built target
+## a little at a time rather than jumping straight to it -- smooths a
+## GENUINE, necessary via-point sequence change (one the route-
+## continuity hysteresis correctly did NOT suppress, since the fresh
+## result really is a meaningfully better/different route) into a
+## gradual pass-off over a handful of frames instead of an instant snap.
+## Cleared (see needs_reset's own block) on any genuine reseed, since a
+## reseed is a deliberate "start fresh" event this easing shouldn't drag
+## down with stale pre-reseed shape.
+var _prev_reference_curve: PackedVector3Array = PackedVector3Array()
 ## Real slack value the chain was last (re)seeded toward -- see
 ## ROPE_RESEED_SLACK_DELTA_METERS. -1.0 so the very first call always
 ## reseeds regardless of this check (the point-count mismatch already
@@ -1829,6 +1908,90 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## penetrating).
 	reference_curve = _apply_wrap_correction_to_curve(reference_curve, wrap_candidates)
 
+	## Eased route transitions (tether-hard-pivot, 2026-07-22, stationary-
+	## payout live-play investigation: "position+heading+altitude hold,
+	## just paying tether out/in, tether still jumps around and cuts
+	## through the top AND bottom plates"). Root cause, confirmed via a
+	## dedicated --rope-test-continuous-payout repro with the ROV frozen
+	## and only tether_length_meters growing (Snyman's own exact real
+	## setup -- the previous route-continuity fix was only verified
+	## against ORBIT motion, never pure stationary payout): even after
+	## fixing the straight-line-vs-curve validity-check bug in the
+	## hysteresis added earlier this same investigation (see
+	## VIA_POINT_HYSTERESIS_MARGIN_METERS' own comment), the via-point
+	## walk still legitimately finds a genuinely DIFFERENT via-point count
+	##/member sequence several times over just a couple of seconds of
+	## pure slack growth (2 points -> 1 -> 2 -> 3 -> 2 -> 1 -> 0,
+	## cycling through TopFrame/PostBackRight/PostFrontRight/BasePlatform/
+	## Valve5Guard) -- these are each individually REAL, confirmed via
+	## the hysteresis's own curve-clear check (the fresh result actually
+	## is a meaningfully different, valid route, not a near-tie the
+	## hysteresis should suppress), but reference_curve previously jumped
+	## to each new shape INSTANTLY the moment the walk found it, which
+	## REFERENCE_BLEND_STRENGTH's per-iteration pull then drags the live
+	## rope points toward within a frame or two -- a real, necessary
+	## transition rendered as a visible snap rather than a smooth pass-
+	## off. Fixed by blending reference_curve itself toward its own fresh
+	## target a little at a time (REFERENCE_CURVE_EASE_RATE) instead of
+	## using it outright -- _prev_reference_curve holds last frame's own
+	## already-eased result, both arrays are always exactly ROPE_POINT_
+	## COUNT long (via _solve_piecewise_catenary_multi's own uniform-
+	## arc-length resampling, or CatenarySolver.solve's own point_count
+	## argument for the no-obstacle branch), so a per-point lerp is always
+	## well-defined with no resampling of my own needed. Originally
+	## skipped entirely on any needs_reset frame -- a reseed rebuilds
+	## _rope_points itself fresh from the CURRENT via-points, so easing
+	## the reference curve at the same moment would make REFERENCE_BLEND_
+	## STRENGTH drag those freshly-reseeded, already-correct points back
+	## toward a deliberately-lagging target, fighting the reseed's own
+	## fresh-start guarantee -- same "one system dragging another back
+	## toward a stale target" failure pattern this file has already
+	## documented and fixed for a different mismatch once before (see
+	## this same reference_curve's own "kink swings between adjacent
+	## tether lengths" fix comment above).
+	##
+	## TRIED AND REVERTED, twice (tether-hard-pivot, 2026-07-22, same
+	## stationary-payout investigation -- see REFERENCE_CURVE_EASE_RATE's
+	## own comment for the full story of both attempts and the controlled
+	## A/B methodology that caught the first one being a misread of this
+	## repro's own real-time-driven run-to-run jitter, not a real effect).
+	## Attempt 1: a since-removed RESEED_EASE_RATE constant blended the
+	## reseed's own fresh seed shape in from the existing _rope_points,
+	## for the slack-growth-only reset trigger specifically, instead of
+	## overwriting outright. A proper multi-run controlled A/B (not a
+	## single before/after pair) showed peak kink angle overlapping
+	## heavily whether that easing was on or off -- no reliable effect --
+	## because the per-ITERATION REFERENCE_BLEND_STRENGTH pull further
+	## down runs every substep of every frame regardless of needs_reset,
+	## always toward the fresh, un-eased reference_curve, and converges
+	## most of the way back to it within the SAME frame the reseed had
+	## just eased away from. Attempt 2 (this block, tried and reverted):
+	## also eased reference_curve itself on slack-only reset frames, so
+	## the per-iteration pull would chase an eased target instead of
+	## erasing attempt 1's easing. This measurably made a specific
+	## transition WORSE: max_kink_angle_deg spiked to 80.8deg (worse than
+	## either the no-easing baseline or attempt 1 alone), because
+	## reference_curve and the reseed target were then both independently
+	## chasing the SAME continuously-moving slack-growth target at the
+	## same lag, and that stacked lag between chain_length and its true
+	## target (2.6m undershoot vs. the usual <1m) resolved in one large
+	## catch-up jump. Both attempts reverted -- this block is back to its
+	## original "not needs_reset, full stop" skip condition. A real fix
+	## for the topology-change kink jump (genuinely different via-point
+	## counts producing genuinely different curve shapes -- confirmed
+	## real and necessary, not flicker or penetration, see this task's
+	## own report) likely needs to act on the per-iteration blend itself
+	## during a detected route-topology-change window (delicate, since
+	## that same blend is also what keeps reference_curve's own obstacle-
+	## clearance correction from being fought -- see this curve's "kink
+	## swings between adjacent tether lengths" fix comment above), or a
+	## per-via-point weighted fade rather than a whole-curve/whole-seed
+	## lerp -- neither attempted here, left as the concrete next step.
+	if not needs_reset and _prev_reference_curve.size() == reference_curve.size():
+		for i in range(reference_curve.size()):
+			reference_curve[i] = _prev_reference_curve[i].lerp(reference_curve[i], REFERENCE_CURVE_EASE_RATE)
+	_prev_reference_curve = reference_curve
+
 	## Substepping (Macklin et al., "Small Steps in Physics Simulation"):
 	## splits the frame's own delta into ROPE_SUBSTEP_COUNT smaller
 	## steps, each with its OWN fresh Verlet prediction (using
@@ -2502,27 +2665,46 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 
 	## Route-continuity hysteresis (tether-hard-pivot, 2026-07-22) -- see
 	## VIA_POINT_HYSTERESIS_MARGIN_METERS' own comment for the full
-	## root-cause story. Prefer the previous frame's own chosen via-point
-	## sequence over this frame's freshly-walked one whenever the old one
-	## is STILL a valid (non-crossing) path against the CURRENT anchor/
-	## end and isn't meaningfully longer than the new one -- re-tests
-	## every leg of the OLD polyline with the exact same
-	## _first_crossing_in_segment check the fresh walk itself uses, so
-	## "still valid" means the same standard, not a looser one. Self-
-	## correcting: once an obstacle is genuinely cleared, routing via
-	## stale via-points as an unnecessary detour costs real, multi-meter
-	## length against the new straight/shorter path, comfortably beyond
-	## the small hysteresis margin, so the fresh (shorter) result still
-	## wins whenever the old route is genuinely no longer needed -- this
-	## only suppresses near-ties between two competing valid routes, not
-	## real, necessary transitions.
+	## root-cause story, INCLUDING the straight-line-vs-curve bug found
+	## and fixed in a second pass at this same investigation (stationary-
+	## payout live-play report, same day): prefer the previous frame's
+	## own chosen via-point sequence over this frame's freshly-walked one
+	## whenever the old one is STILL a valid (non-crossing) path against
+	## the CURRENT anchor/end/total_length and isn't meaningfully longer
+	## than the new one. "Still valid" is checked against the SAME
+	## SAGGING CATENARY CURVE _compute_piecewise_split_multi/
+	## _solve_piecewise_catenary_multi would actually build for these via-
+	## points right now (see _polyline_curve_clear below) -- an earlier
+	## version of this check tested plain STRAIGHT LINES between via-
+	## points instead, which is a real, confirmed mismatch: a via-point
+	## is normally discovered via a SAGGING curve segment's own crossing
+	## (see this whole function's own "SAG-AWARE crossing detection"
+	## comment above), so the straight chord from the anchor (or a prior
+	## via-point) to it can clip back through the very box it was placed
+	## to clear, even though the real sagging curve through it never
+	## does. Confirmed via a live stationary-payout repro (ROV frozen,
+	## only tether_length_meters growing continuously, Snyman's own real
+	## reported setup): the straight-line check reported the previous
+	## frame's own via-points as "no longer valid" on EVERY SINGLE call
+	## once real sag existed, so hysteresis could never actually engage
+	## for this scenario at all -- confirmed via a temporary [POLYLINE_
+	## LEG_DEBUG_TEMP] print showing the straight anchor-to-via-point
+	## chord itself re-crossing the SAME member the via-point was placed
+	## to exit. Self-correcting, same as before: once an obstacle is
+	## genuinely cleared, routing via stale via-points as an unnecessary
+	## detour costs real, multi-meter length against the new straight/
+	## shorter path, comfortably beyond the small hysteresis margin, so
+	## the fresh (shorter) result still wins whenever the old route is
+	## genuinely no longer needed -- this only suppresses near-ties
+	## between two competing valid routes, not real, necessary
+	## transitions.
 	var chosen_via_points: Array[Vector3] = via_points
 	var chosen_via_point_members: Array[String] = via_point_members
 	if _prev_via_points_local.size() > 0:
 		var prev_polyline: Array[Vector3] = [anchor]
 		prev_polyline.append_array(_prev_via_points_local)
 		prev_polyline.append(end)
-		if _polyline_legs_clear(prev_polyline, delta_world):
+		if _polyline_curve_clear(prev_polyline, total_length, reference_force, delta_world):
 			var new_polyline: Array[Vector3] = [anchor]
 			new_polyline.append_array(via_points)
 			new_polyline.append(end)
@@ -2546,15 +2728,30 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 	return {"found": chosen_via_points.size() > 0, "via_points": chosen_via_points}
 
 
-## Shared by the route-continuity hysteresis above -- tests whether
-## EVERY leg of the given polyline (anchor, zero or more via-points,
-## end, in travel order) is still crossing-free against every
-## _wrap_members entry, using the exact same per-leg test the live walk
-## itself uses (_first_crossing_in_segment), so "still valid" is held to
-## the identical standard a fresh walk would apply, not a looser one.
-func _polyline_legs_clear(polyline: Array[Vector3], delta_world: Vector3) -> bool:
-	for i in range(polyline.size() - 1):
-		var leg_result: Dictionary = _first_crossing_in_segment(global_transform * polyline[i], global_transform * polyline[i + 1], delta_world)
+## Shared by the route-continuity hysteresis above -- tests whether the
+## REAL, SAGGING piecewise-catenary curve _compute_piecewise_split_multi/
+## _solve_piecewise_catenary_multi would actually build for the given
+## polyline (anchor, zero or more via-points, end, in travel order) RIGHT
+## NOW, at the current total_length, is still crossing-free against
+## every _wrap_members entry. Deliberately builds and tests the real
+## CURVE, not the straight chords between via-points -- see this
+## function's own call site (the route-continuity hysteresis above) for
+## the confirmed bug a straight-line-only version of this check had:
+## a via-point is normally discovered via a SAGGING curve segment's own
+## crossing, so the straight chord from the anchor (or a prior via-
+## point) to it can clip back through the very box it was placed to
+## clear even when the real sagging curve through it never does. Uses
+## the SAME two functions that build the live reference curve/wrap-aware
+## reseed shape elsewhere in this file, so "still valid" is measured
+## against the identical real shape those consumers would use, not a
+## cheaper approximation of it.
+func _polyline_curve_clear(polyline: Array[Vector3], total_length: float, reference_force: Vector3, delta_world: Vector3) -> bool:
+	if polyline.size() < 2:
+		return true
+	var split: Dictionary = _compute_piecewise_split_multi(polyline, total_length)
+	var curve: PackedVector3Array = _solve_piecewise_catenary_multi(polyline, total_length, reference_force, split)
+	for i in range(curve.size() - 1):
+		var leg_result: Dictionary = _first_crossing_in_segment(global_transform * curve[i], global_transform * curve[i + 1], delta_world)
 		if leg_result["hit_found"]:
 			return false
 	return true
