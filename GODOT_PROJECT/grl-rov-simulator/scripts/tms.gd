@@ -2013,6 +2013,60 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## correct (the per-point test is a no-op unless already
 	## penetrating).
 	reference_curve = _apply_wrap_correction_to_curve(reference_curve, wrap_candidates)
+	## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-22, "point-level
+	## flicker"/"safety pass engaged climbing at rest" investigation).
+	## _apply_wrap_correction_to_curve moves EACH point independently to
+	## clear an obstacle -- it has no notion of preserving the UNIFORM
+	## segment spacing (visual_length / (ROPE_POINT_COUNT-1)) the live
+	## rope's own distance constraint enforces every iteration, so a
+	## corrected curve routinely comes out with non-uniform segment
+	## lengths near the correction (confirmed via a temporary debug print
+	## at TMS's own static TopFrameCollision repro -- position hold,
+	## tether fixed at 9.5m: reference_curve's own segments near the
+	## correction measured 0.437531/0.362870/0.372699m against a required
+	## uniform 0.365529m, a real, persistent ~20% stretch on one side).
+	## This created a genuine, unresolvable tug-of-war: the reference
+	## blend pulls live points toward these non-uniformly-spaced
+	## positions every iteration, while the distance constraint (which
+	## MUST run every iteration to keep chain_length tracking
+	## visual_length) pulls the SAME points back toward uniform spacing,
+	## undoing part of the blend's own progress -- confirmed this is the
+	## actual dominant mechanism (not bending, not easing, not a hit-test
+	## margin gap) via direct ablation: forcing BEND_STIFFNESS to 0.1,
+	## disabling segment_correction_ease_by_depth outright, and fixing an
+	## unrelated, genuinely-real margin gap in _apply_segment_wrap_
+	## correction's own hit-test box (see that function's own call site
+	## comment) each individually left the resulting safety_pass_engaged_
+	## count's growth rate completely unchanged (~19-21 engagements/
+	## second in every single variant) -- only re-uniformizing THIS
+	## curve's own spacing actually addresses the conflicting invariant.
+	## Fixed by resampling the corrected curve back to uniform arc length
+	## via _resample_polyline_uniform_arc_length (the SAME helper the
+	## wrap-aware seed/reference machinery already uses for exactly this
+	## "same point count, evenly spaced along the path" need elsewhere in
+	## this file) -- reparametrizes points ALONG the identical, already-
+	## corrected (non-penetrating) path, so the curve's own shape and
+	## clearance are unchanged; only which exact points along it get used
+	## as blend targets changes, now evenly spaced to match what the
+	## distance constraint itself wants. Even in the rare case a locally
+	## sharp correction means a straight sub-segment between two
+	## resampled points grazes back toward the obstacle, _apply_wrap_
+	## safety_pass remains the same unconditional, independent hard
+	## guarantee on the LIVE points regardless -- this fix only removes a
+	## wasteful, invisible (see this investigation's own report:
+	## max_point_jitter measured 0.0000 throughout) tug-of-war, it does
+	## not touch or weaken that separate guarantee.
+	reference_curve = _resample_polyline_uniform_arc_length(reference_curve, ROPE_POINT_COUNT)
+	## TRIED AND REVERTED: also re-running _apply_wrap_correction_to_curve
+	## a second time here, in case resampling itself reintroduced a tiny
+	## graze on a straight sub-segment (see the comment above for that
+	## disclosed risk) -- confirmed via direct re-test that this made no
+	## measurable difference (safety_pass_engaged_count's own growth rate
+	## was identical with or without it), so the small residual disclosed
+	## in this task's own report is NOT coming from a resampling
+	## artifact; it's a separate, smaller-scale remainder this fix didn't
+	## fully close. Not kept, to avoid unnecessary complexity for zero
+	## measured benefit.
 
 	## Eased route transitions (tether-hard-pivot, 2026-07-22, stationary-
 	## payout live-play investigation: "position+heading+altitude hold,
@@ -3198,7 +3252,7 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 				clampf(maxf(absf(delta_a_local.y), absf(delta_b_local.y)), 0.0, MAX_SWEEP_EXPAND_METERS),
 				clampf(maxf(absf(delta_a_local.z), absf(delta_b_local.z)), 0.0, MAX_SWEEP_EXPAND_METERS),
 			)
-			var expanded_half_extents: Vector3 = half_extents + sweep_expand
+			var expanded_half_extents: Vector3 = half_extents + sweep_expand + Vector3.ONE * (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
 
 			## tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, not bare
 			## tether_tube_radius -- see that constant's own comment for
