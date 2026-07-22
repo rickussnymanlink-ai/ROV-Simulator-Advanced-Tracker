@@ -133,6 +133,19 @@ const MIN_VISIBLE_LENGTH: float = 0.05
 ## turn in that scenario's own catenary shape, not a discretization
 ## artifact -- see that sweep's own report for the full breakdown).
 const ROPE_POINT_COUNT: int = 27
+## Bisection iteration count for _solve_seed_sag_for_length (tether-hard-
+## pivot, 2026-07-22, free-hang seed arc-length accuracy fix -- see that
+## function's own comment and the seed block's "BUG FOUND AND FIXED"
+## comment for the full story). Each iteration halves the search
+## interval, which starts at the isoceles-triangle sag (up to hundreds of
+## meters for the longest realistic tethers, e.g. near TETHER_MAX_METERS)
+## -- 30 halvings shrinks even a 1000m starting interval to under 1e-6m,
+## comfortably past any meaningful float precision, confirmed via a
+## from-scratch Python model converging to sub-micrometer error at every
+## span/slack combination tried. Cheap regardless (each iteration is one
+## ROPE_POINT_COUNT-point polyline-length sample, and this only runs once
+## per free-hang reseed event, not per frame or per constraint iteration).
+const SEED_SAG_BISECTION_ITERATIONS: int = 30
 ## Timestep subdivision (Macklin et al., "Small Steps in Physics
 ## Simulation"): the per-frame update now runs ROPE_SUBSTEP_COUNT
 ## independent Verlet-predict-then-constrain passes, each using
@@ -1596,6 +1609,53 @@ func _tube_ring(center: Vector3, tangent: Vector3, side_a: Vector3) -> PackedVec
 ## constraint passes so the chain's total length tracks total_length
 ## instead of the direct anchor->end distance, which is what actually
 ## produces the drape.
+## Shared by the free-hang seed block below -- see that block's own "BUG
+## FOUND AND FIXED" comment for the full root-cause story. Samples the
+## SAME quadratic bow formula the seed loop itself uses (point = lerp(
+## anchor, end, t) + bow_dir * sag * 4*t*(1-t)) at ROPE_POINT_COUNT
+## points and sums consecutive point-to-point distances -- i.e. exactly
+## what the seed's own resulting _rope_points polyline's true length
+## would be for the given sag, computed here WITHOUT mutating any real
+## state, purely to let the bisection search below evaluate candidate
+## sag values.
+static func _sampled_bow_length(anchor: Vector3, end: Vector3, bow_dir: Vector3, sag: float) -> float:
+	var prev: Vector3 = anchor
+	var total: float = 0.0
+	for i in range(1, ROPE_POINT_COUNT):
+		var t: float = float(i) / float(ROPE_POINT_COUNT - 1)
+		var point: Vector3 = anchor.lerp(end, t) + bow_dir * sag * 4.0 * t * (1.0 - t)
+		total += prev.distance_to(point)
+		prev = point
+	return total
+
+
+## Bisection search for the sag value whose own _sampled_bow_length
+## equals visual_length -- see the free-hang seed block's own "BUG FOUND
+## AND FIXED" comment for the full story and the from-scratch Python
+## verification this was checked against before shipping. upper_bound is
+## the caller's own isoceles-triangle-derived sag (always a safe upper
+## bound -- that shape is the shortest straight-legged path reaching
+## that peak depth, so ANY smooth curve reaching at least as deep,
+## including this same bow shape at that same sag, is at least as long);
+## 0 is always a safe lower bound (a flat, unbowed line's own length is
+## just direct_distance, which is <= visual_length whenever there's any
+## real slack -- the only case this function is ever called for).
+## Sampled length is monotonically increasing in sag for this bow family
+## (more bow depth strictly means more curve to travel between the same
+## two fixed endpoints), so bisection between these two bounds always
+## converges regardless of the specific span/slack combination.
+static func _solve_seed_sag_for_length(anchor: Vector3, end: Vector3, bow_dir: Vector3, visual_length: float, upper_bound: float) -> float:
+	var lo: float = 0.0
+	var hi: float = upper_bound
+	for _iteration in range(SEED_SAG_BISECTION_ITERATIONS):
+		var mid: float = (lo + hi) * 0.5
+		if _sampled_bow_length(anchor, end, bow_dir, mid) > visual_length:
+			hi = mid
+		else:
+			lo = mid
+	return (lo + hi) * 0.5
+
+
 func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_distance: float, delta: float) -> PackedVector3Array:
 	## Real slack (uncapped) drives perturbation_scale -- a taut tether
 	## should read as taut regardless of the visual cap below, and a
@@ -1781,18 +1841,64 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 			## as roughly sqrt(direct_distance * slack) there) while also
 			## staying well-defined and physically sane for excess length many
 			## times the span, unlike the shallow-arc formula it replaces
-			## (only valid for sag << span). Only an initial GUESS either way
-			## -- the constraint solve below refines the actual shape every
-			## frame after this against the real total_length target (though
-			## see BEND_STIFFNESS's own comment: at extreme slack-to-span
-			## ratios the converged length can settle measurably short of
-			## that target, a disclosed quality-of-convergence limitation,
-			## not a seeding problem).
+			## (only valid for sag << span).
+			##
+			## BUG FOUND AND FIXED (tether-hard-pivot, 2026-07-22, "route-
+			## transition smoothing" follow-up -- see this task's own report
+			## for the full story): triangle_sag above is the height of the
+			## SHORTEST path reaching that depth (two straight V-legs); the
+			## actual seed shape sampled below is a smooth QUADRATIC bow
+			## reaching that SAME peak depth, which necessarily travels
+			## FURTHER than the straight-legged V for the same depth --
+			## confirmed via a from-scratch Python model sweeping span 1-
+			## 250m and slack ratio 0.01%-1000% of span: the sampled
+			## polyline's own true length OVERSHOOTS visual_length by up to
+			## 4.64% (peaking around slack==0.5x span, scaling with absolute
+			## span -- e.g. ~7m overshoot at a 150m span), confirmed NOT
+			## negligible anywhere a real tether operates. This was tolerated
+			## as "only an initial guess, the constraint solve refines it
+			## every frame after" -- true for a single, one-off reseed event,
+			## but the route-transition smoothing investigation found this
+			## same approximate, uncorrected shape gets directly RE-APPLIED
+			## every frame of a multi-frame window, never letting the
+			## constraint solve's own correction actually take effect before
+			## being overwritten again, compounding the overshoot into a
+			## visible jitter/length-overshoot artifact.
+			##
+			## Fixed via _solve_seed_sag_for_length: a bisection search for
+			## the ACTUAL sag value whose own sampled quadratic-bow polyline
+			## length equals visual_length exactly, using triangle_sag itself
+			## as a guaranteed-safe upper bound (always overshoots, per the
+			## above) and 0 as a guaranteed-safe lower bound (a flat line's
+			## own length is direct_distance, always <= visual_length
+			## whenever real slack exists) -- sampled length is monotonically
+			## increasing in sag for this bow family (more bow depth always
+			## means strictly more curve to travel between the same fixed
+			## endpoints), so bisection between these two bounds always
+			## converges. Confirmed via the same from-scratch Python model:
+			## worst-case remaining error after 30 iterations, across the
+			## same 1-250m span / 0.01%-1000% slack-ratio sweep, was
+			## 0.0000026m (2.6 micrometers) -- see SEED_SAG_BISECTION_
+			## ITERATIONS' own comment for the iteration-count reasoning.
+			## Only an initial GUESS in the sense that the constraint solve
+			## below still refines the LIVE shape every frame after this
+			## (current/bending/azimuthal forces still apply exactly as
+			## before) -- but the SEED's own arc length is now genuinely
+			## exact, not just "close enough to let the solver paper over,"
+			## closing the specific gap the route-transition investigation's
+			## sixth and final failure mode traced back to (see BEND_
+			## STIFFNESS's own comment for the separate, still-disclosed
+			## "converged length can settle measurably short of target at
+			## extreme slack-to-span ratios" limitation -- that's about the
+			## LIVE solve's own convergence quality over many frames under
+			## bending/current forces, an unrelated, unaffected concern from
+			## this seed-accuracy fix).
 			var half_chain: float = visual_length * 0.5
 			var half_span: float = direct_distance * 0.5
-			var seed_sag: float = sqrt(maxf(half_chain * half_chain - half_span * half_span, 0.0))
-			_last_seed_sag = seed_sag
+			var seed_sag_upper_bound: float = sqrt(maxf(half_chain * half_chain - half_span * half_span, 0.0))
 			var seed_bow_dir: Vector3 = current_force_dir if current_force_dir != Vector3.ZERO else Vector3.DOWN
+			var seed_sag: float = _solve_seed_sag_for_length(anchor, end, seed_bow_dir, visual_length, seed_sag_upper_bound)
+			_last_seed_sag = seed_sag
 			for i in range(ROPE_POINT_COUNT):
 				var t: float = float(i) / float(ROPE_POINT_COUNT - 1)
 				var point: Vector3 = anchor.lerp(end, t)
