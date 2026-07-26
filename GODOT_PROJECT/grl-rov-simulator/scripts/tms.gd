@@ -433,6 +433,28 @@ const BEND_STIFFNESS: float = 1.0
 ## without redoing this plumbing, but simply weakening this SAME
 ## correction is the wrong lever for the ratio~1x/current-parallel kinks.
 const BEND_COMPLIANCE: float = 0.0
+
+## Rollback toggle (tether-hard-pivot, 2026-07-26) for the "reference-
+## curve-driven bend target" fix -- see _simulate_rope's bending pass
+## for the actual change. Redefines the bending constraint's target from
+## flat-0 (perfectly straight) to the reference curve's OWN local bend at
+## each point, aimed at the oblique-current ratio~4.8 collapse this
+## file's own BEND_STIFFNESS comment (above) leaves as a confirmed,
+## disclosed, NOT-yet-fixed bug -- and, separately, at whether it helps
+## or hurts the short-span (6.4m)/high-slack (~3m) corner case the same
+## comment also names. Defaulted to FALSE (old flat-0 behavior,
+## unchanged) because this landed with catenary_solver.gd's own
+## non-degeneracy verified independently (Python re-implementation, no
+## live Godot run -- see this task's own report) but WITHOUT the 8-run
+## A/B this file's established practice requires before trusting a
+## change to this constraint (the headless test harness was hung/broken
+## the entire session this was written, see that same report) -- do not
+## flip this to true in a real build without running that A/B (or
+## Snyman's own live test) first, per the standing "don't guess at a fix
+## of this scope blind" practice already established for this exact
+## constant pairing above.
+const BEND_TARGET_FROM_REFERENCE_CURVE: bool = false
+
 ## Added 2026-07-18 (see _simulate_rope's reference_curve local):
 ## fraction each interior point is lerped toward its corresponding
 ## CatenarySolver reference-curve point, once per iteration, AFTER the
@@ -2287,6 +2309,31 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 				var angle: float = e1.angle_to(e2)
 				var mid: Vector3 = (p_prev + p_next) * 0.5
 				var d: Vector3 = mid - p_curr
+				## BEND_TARGET_FROM_REFERENCE_CURVE (rollback toggle, see
+				## its own comment -- default false, this block is a
+				## no-op until deliberately enabled). d above is the
+				## LIVE segment's own deviation-from-straight (mid minus
+				## the actual point); reference_curve is index-aligned
+				## with _rope_points (both resampled to ROPE_POINT_COUNT
+				## by uniform arc length off the same total rope length,
+				## see reference_curve's own resample call above this
+				## function), so the identical mid-minus-point formula
+				## applied to reference_curve[j-1..j+1] gives d_ref, the
+				## IDEAL curve's own deviation-from-straight at this same
+				## index -- an apples-to-apples quantity. Subtracting it
+				## from d changes what this constraint drives to zero:
+				## instead of "any bend at all" (d == 0), it becomes "any
+				## bend that doesn't already match the reference curve's
+				## own natural shape here" (d == d_ref) -- collapsing
+				## back to the existing flat-0 target exactly whenever
+				## the reference curve is itself locally straight
+				## (d_ref == 0, e.g. a taut span), and only diverging
+				## from the old behavior where the reference curve is
+				## genuinely, natively curved (ordinary catenary sag).
+				if BEND_TARGET_FROM_REFERENCE_CURVE and reference_curve.size() == ROPE_POINT_COUNT:
+					var mid_ref: Vector3 = (reference_curve[j - 1] + reference_curve[j + 1]) * 0.5
+					var d_ref: Vector3 = mid_ref - reference_curve[j]
+					d -= d_ref
 				var d_len_sq: float = d.length_squared()
 				if d_len_sq < 0.0001:
 					continue
