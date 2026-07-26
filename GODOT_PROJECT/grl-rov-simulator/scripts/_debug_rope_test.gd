@@ -275,6 +275,19 @@ var _orbit_slack: float = 2.0
 ## flag leaves tms.gd's own default (eased) in effect.
 var _no_ease_by_depth: bool = false
 
+## --rope-test-bend-target-from-reference: per-run override for
+## tms.gd's bend_target_from_reference_curve (the "reference-curve-
+## driven bend target" rollback toggle, see that export's own comment --
+## defaults false/old-behavior, changed from a const to an export
+## specifically so this flag could flip it without touching the
+## compiled default). Same mechanism as _no_ease_by_depth above:
+## `_tms.set(...)` at test start, omitting this flag leaves tms.gd's own
+## default (false) in effect. Exists to run the 8-run A/B this exact
+## toggle's own comment says is required before it can be trusted --
+## see that comment in tms.gd for the two disclosed regimes this is
+## meant to validate against.
+var _bend_target_from_reference: bool = false
+
 ## --rope-test-jitter: (tether-hard-pivot, 2026-07-15 live-visual-check
 ## investigation) repro for a symptom the smooth-scripted-sweep
 ## scenarios never exercised -- Snyman drove the ROV live near a
@@ -451,6 +464,8 @@ func _ready() -> void:
 			_sweep_fixed_length = true
 		elif arg == "--rope-test-no-ease-by-depth":
 			_no_ease_by_depth = true
+		elif arg == "--rope-test-bend-target-from-reference":
+			_bend_target_from_reference = true
 		elif arg == "--rope-test-jitter":
 			_jitter_mode = true
 		elif arg.begins_with("--rope-test-jitter-amplitude="):
@@ -677,6 +692,8 @@ func _process(delta: float) -> void:
 			_tms.set("rope_sag_fraction_of_span", _sag_fraction_override)
 		if _no_ease_by_depth:
 			_tms.set("segment_correction_ease_by_depth", false)
+		if _bend_target_from_reference:
+			_tms.set("bend_target_from_reference_curve", true)
 		## Continuous mode starts perfectly taut (zero slack) and grows
 		## from there every frame below, rather than jumping straight
 		## to _slack -- that's the whole point of this mode, reproducing

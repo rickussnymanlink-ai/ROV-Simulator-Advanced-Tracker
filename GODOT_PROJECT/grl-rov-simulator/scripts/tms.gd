@@ -453,7 +453,18 @@ const BEND_COMPLIANCE: float = 0.0
 ## Snyman's own live test) first, per the standing "don't guess at a fix
 ## of this scope blind" practice already established for this exact
 ## constant pairing above.
-const BEND_TARGET_FROM_REFERENCE_CURVE: bool = false
+##
+## @export, not const (tether-hard-pivot, A/B-validation task) -- same
+## "fast A/B without a git revert" reasoning segment_correction_ease_by_depth's
+## own comment gives: this is a per-run debug OVERRIDE point, not a
+## design knob for the scene file, so the default below (false) is what
+## actually ships whenever nothing sets it -- identical compiled
+## behavior to the const this replaced. DebugRopeTest's
+## --rope-test-bend-target-from-reference flag (see that file) is the
+## only thing that ever flips it, via `_tms.set(...)`, exactly the same
+## mechanism --rope-test-no-ease-by-depth already uses for
+## segment_correction_ease_by_depth.
+@export var bend_target_from_reference_curve: bool = false
 
 ## Added 2026-07-18 (see _simulate_rope's reference_curve local):
 ## fraction each interior point is lerped toward its corresponding
@@ -2309,7 +2320,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 				var angle: float = e1.angle_to(e2)
 				var mid: Vector3 = (p_prev + p_next) * 0.5
 				var d: Vector3 = mid - p_curr
-				## BEND_TARGET_FROM_REFERENCE_CURVE (rollback toggle, see
+				## bend_target_from_reference_curve (rollback toggle, see
 				## its own comment -- default false, this block is a
 				## no-op until deliberately enabled). d above is the
 				## LIVE segment's own deviation-from-straight (mid minus
@@ -2330,7 +2341,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 				## (d_ref == 0, e.g. a taut span), and only diverging
 				## from the old behavior where the reference curve is
 				## genuinely, natively curved (ordinary catenary sag).
-				if BEND_TARGET_FROM_REFERENCE_CURVE and reference_curve.size() == ROPE_POINT_COUNT:
+				if bend_target_from_reference_curve and reference_curve.size() == ROPE_POINT_COUNT:
 					var mid_ref: Vector3 = (reference_curve[j - 1] + reference_curve[j + 1]) * 0.5
 					var d_ref: Vector3 = mid_ref - reference_curve[j]
 					d -= d_ref
