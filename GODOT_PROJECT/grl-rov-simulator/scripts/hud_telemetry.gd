@@ -59,6 +59,15 @@ extends Control
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix, penetration-log
 ## task). See _update_repeat_offender_readout's own comment.
 @export var repeat_offender_label_path: NodePath
+## Manual-testing repeatability task (tether-hard-pivot) -- raw world
+## position and position relative to the TMS anchor (the one real
+## tether attachment point RovState.tms_anchor_transform already
+## publishes; there is no second physical anchor at Manifold or any
+## other structure -- see _process's own comment), so a pilot can read
+## off exact coordinates to return to a specific test spot instead of
+## eyeballing the 3D view.
+@export var position_label_path: NodePath
+@export var rel_tms_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -109,6 +118,22 @@ const STATUS_ACTIVE_COLOR: Color = TURNS_OK_COLOR
 ## the in-between "still going" lines are rate-limited.
 const PENETRATION_LOG_THROTTLE_SECONDS: float = 0.5
 
+## Manual-flight frame logger (manual-testing repeatability task) -- one
+## line every this-many _process calls, not every single one: at the
+## project's ~60fps idle-frame rate, logging literally every frame would
+## mean ~60 store_line+flush calls/sec for a session that can run
+## unbounded (this is a live-piloting aid, not a short automated test),
+## which is more file-I/O than a continuously-written log actually
+## needs to still catch "where was I a moment ago." 6 gives ~10 lines/
+## sec -- fine resolution for correlating a HUD readout to a log line
+## after the fact, without the write volume of full-rate.
+const MANUAL_FLIGHT_LOG_FRAME_INTERVAL: int = 6
+## Rotate to a new part file after this many lines (~83 minutes at the
+## ~10 lines/sec rate above) rather than letting one file grow
+## unbounded across an arbitrarily long manual session -- see this
+## task's own brief ("cap or rotate").
+const MANUAL_FLIGHT_LOG_MAX_LINES_PER_FILE: int = 50000
+
 var depth_label: Label
 var heading_label: Label
 var altitude_label: Label
@@ -126,6 +151,8 @@ var tether_clearance_session_label: Label
 var tether_wrap_status_label: Label
 var tether_safety_pass_label: Label
 var repeat_offender_label: Label
+var position_label: Label
+var rel_tms_label: Label
 
 var _rov: Node3D
 var _tms: Node
@@ -233,6 +260,26 @@ var _log_next_ongoing_write_session_elapsed: float = 0.0
 ## _update_repeat_offender_readout's own comment.
 var _penetration_event_count_by_member: Dictionary = {}
 
+## Manual-flight frame logger (manual-testing repeatability task) -- a
+## continuous, timestamped record of the whole manual-piloting session
+## (not just penetration events), for reproducing a specific live
+## moment exactly rather than from memory. Gated on _manual_log_active
+## (see _ready()'s own comment for why "not headless" is the signal
+## used) so this never opens/writes during the automated --tether-test/
+## --rope-test/etc. headless scenarios, which already have their own
+## purpose-built logging -- the task's own brief is explicit this is
+## for manual-fly sessions specifically.
+var _manual_log_active: bool = false
+var _manual_log_file: FileAccess = null
+var _manual_log_base_timestamp: String = ""
+var _manual_log_part_index: int = 1
+var _manual_log_line_count: int = 0
+## Counts _process calls (not seconds) since this is purely a sampling
+## cadence against MANUAL_FLIGHT_LOG_FRAME_INTERVAL, independent of
+## _session_elapsed_seconds (which is the actual T+ value WRITTEN into
+## each line).
+var _manual_log_frame_counter: int = 0
+
 
 func _ready() -> void:
 	_rov = get_node(rov_path)
@@ -254,6 +301,8 @@ func _ready() -> void:
 	tether_wrap_status_label = get_node(tether_wrap_status_label_path)
 	tether_safety_pass_label = get_node(tether_safety_pass_label_path)
 	repeat_offender_label = get_node(repeat_offender_label_path)
+	position_label = get_node(position_label_path)
+	rel_tms_label = get_node(rel_tms_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -298,6 +347,22 @@ func _ready() -> void:
 	else:
 		push_warning("hud_telemetry.gd: could not open penetration log at %s (error %d) -- this session will not be logged to file" % [log_path, FileAccess.get_open_error()])
 
+	## Manual-flight frame logger -- reuses this same _ready() call's
+	## `dt` timestamp as the log's base filename (both logs start their
+	## "session" at the same moment, no reason to take a second, slightly
+	## later Time reading just to name a different file). "Not headless"
+	## is the gate rather than checking for absence of specific --tether-
+	## test/--rope-test/etc. flags: every current AND future automated
+	## debug scenario in this codebase runs under --headless (see
+	## CLAUDE.md's own Commands section -- every one of them is invoked
+	## with --headless), so this one check covers all of them at once
+	## without needing to enumerate or maintain a blocklist of test flags
+	## here.
+	_manual_log_active = DisplayServer.get_name() != "headless"
+	if _manual_log_active:
+		_manual_log_base_timestamp = "%04d%02d%02d_%02d%02d%02d" % [dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second]
+		_open_manual_flight_log(1)
+
 
 func _process(delta: float) -> void:
 	depth_label.text = "DEPTH: %.1f M" % RovState.depth_meters
@@ -306,6 +371,22 @@ func _process(delta: float) -> void:
 	tether_label.text = "TETHER: %.1f M" % RovState.tether_length_meters
 	docked_status_label.visible = RovState.docked
 	tether_taut_label.visible = RovState.tether_detour_blocked
+
+	## Live position readout (manual-testing repeatability task) -- raw
+	## world position plus position relative to the TMS anchor
+	## (RovState.tms_anchor_transform.origin, the same single source of
+	## truth tms.gd's own rope draw and rov_controller.gd's taut
+	## constraint already read -- not recomputed here). REL TMS, not a
+	## second REL MANIFOLD: Manifold (and every other structure_selector.gd
+	## entry) is a task target with its own spawn position, not a second
+	## physical tether attachment point -- TMS is the only anchor this
+	## project's tether system actually has, so a "REL MANIFOLD" figure
+	## would imply a second anchor that doesn't exist. Easy to add a
+	## structure-root-relative readout later if that's still wanted.
+	var pos: Vector3 = _rov.global_position
+	position_label.text = "POS: %.1f, %.1f, %.1f" % [pos.x, pos.y, pos.z]
+	var rel_tms: Vector3 = pos - RovState.tms_anchor_transform.origin
+	rel_tms_label.text = "REL TMS: %.1f, %.1f, %.1f" % [rel_tms.x, rel_tms.y, rel_tms.z]
 
 	var turns: float = RovState.turns_accumulated
 	turns_label.text = "TURNS: %+.1f" % turns
@@ -405,6 +486,7 @@ func _update_clearance_readout(delta: float) -> void:
 
 	_update_penetration_log(live, live_member, safety_pass_status)
 	_update_repeat_offender_readout()
+	_update_manual_flight_log(live, live_member, safety_pass_status)
 
 
 ## Shared by the run-worst and session-worst labels -- both display the
@@ -586,6 +668,100 @@ func _write_log_line(event_label: String, clearance: float, member: String, safe
 	_log_file.flush()
 
 
+## Opens (or re-opens, on rotation) the manual-flight log file -- shared
+## by _ready()'s initial open and _write_manual_log_line's own rotation
+## check, so there's exactly one place that builds the filename/header.
+## part_index 1 gets the plain manual_flight_log_<timestamp>.txt name
+## (matching this task's own brief); part_index >= 2 (a rotation) gets
+## a _partN suffix instead, so a long session's later files are still
+## obviously part of the same run rather than looking like separate
+## sessions.
+func _open_manual_flight_log(part_index: int) -> void:
+	_manual_log_part_index = part_index
+	var suffix: String = "" if part_index == 1 else "_part%d" % part_index
+	var log_path: String = "res://manual_flight_log_%s%s.txt" % [_manual_log_base_timestamp, suffix]
+	_manual_log_file = FileAccess.open(log_path, FileAccess.WRITE)
+	_manual_log_line_count = 0
+	if _manual_log_file != null:
+		_manual_log_file.store_line("=== MANUAL FLIGHT LOG (part %d) === session start %s" % [part_index, _manual_log_base_timestamp])
+		_manual_log_file.store_line("Columns: [WALL clock][T+session-seconds] EVENT depth alt hdg tether pos clearance member wrap safety_pass safety_pass_total repeat_offender")
+		_manual_log_file.flush()
+	else:
+		push_warning("hud_telemetry.gd: could not open manual flight log at %s (error %d) -- this session will not be logged to file" % [log_path, FileAccess.get_open_error()])
+		_manual_log_active = false
+
+
+## Called once per _process frame from _update_clearance_readout, with
+## the exact same live/live_member/safety_pass_status this frame's HUD
+## labels already used -- no independent re-read of tms.gd, same
+## "single source of truth per frame" pattern _update_penetration_log
+## already follows. Two independent triggers write a line: the
+## MANUAL_FLIGHT_LOG_FRAME_INTERVAL sampling cadence (the continuous
+## background record), and the marker keybind (manual_flight_marker, N)
+## firing unconditionally the instant it's pressed regardless of where
+## the sampling cadence currently sits -- a marker press this task's
+## brief wants flagged live must never be silently absorbed into the
+## throttle and skipped.
+func _update_manual_flight_log(live: float, live_member: String, safety_pass_status: Dictionary) -> void:
+	if not _manual_log_active or _manual_log_file == null:
+		return
+
+	if Input.is_action_just_pressed("manual_flight_marker"):
+		_write_manual_log_line("MARKER", live, live_member, safety_pass_status)
+
+	_manual_log_frame_counter += 1
+	if _manual_log_frame_counter >= MANUAL_FLIGHT_LOG_FRAME_INTERVAL:
+		_manual_log_frame_counter = 0
+		_write_manual_log_line("FRAME", live, live_member, safety_pass_status)
+
+
+## Shared formatter for both line kinds (FRAME/MARKER) -- see
+## _update_manual_flight_log's own comment for why both funnel through
+## here rather than building their own text. Every field is read from
+## an already-established source of truth exactly the way
+## _write_log_line's own comment describes for the penetration log:
+## RovState for depth/heading/altitude/tether length, _rov.global_position
+## for world position, tms.gd's own live_clearance_meters/
+## live_clearance_member_name/_last_direct_distance/
+## _safety_pass_engaged_count (the last one read directly for the
+## CUMULATIVE lifetime count this task's brief asks for, not the
+## HUD label's "this run since last undock" figure), and
+## _compute_worst_repeat_offender() for the same repeat-offender figure
+## the HUD line itself shows.
+func _write_manual_log_line(event_label: String, live: float, live_member: String, safety_pass_status: Dictionary) -> void:
+	var pos: Vector3 = _rov.global_position
+	var clearance_field: String = "--" if is_inf(live) else "%.4fm" % live
+	var member_field: String = live_member if live_member != "" else "--"
+
+	var detour_length: float = RovState.wrap_detour_length_meters
+	var wrap_active: bool = detour_length >= 0.0
+	var wrap_field: String = ("ACTIVE(%s)" % live_member) if wrap_active else "INACTIVE"
+
+	var safety_pass_field: String = "ENGAGED" if safety_pass_status["engaged_this_frame"] else "idle"
+	var safety_pass_total: int = _tms.get("_safety_pass_engaged_count")
+
+	var worst: Dictionary = _compute_worst_repeat_offender()
+	var repeat_offender_field: String = "--" if worst["count"] <= 0 else "%s(%dx)" % [worst["member"], worst["count"]]
+
+	_manual_log_file.store_line(
+		"[WALL %s][T+%.3fs] %-6s depth=%.2fm alt=%.2fm hdg=%05.1f tether=%.2fm pos=(%.2f,%.2f,%.2f) clearance=%s member=\"%s\" wrap=%s safety_pass=%s safety_pass_total=%d repeat_offender=%s" % [
+			Time.get_datetime_string_from_system(), _session_elapsed_seconds, event_label,
+			RovState.depth_meters, RovState.altitude_meters, RovState.heading_degrees, RovState.tether_length_meters,
+			pos.x, pos.y, pos.z, clearance_field, member_field,
+			wrap_field, safety_pass_field, safety_pass_total, repeat_offender_field,
+		]
+	)
+	## Flushed after every write -- same crash/force-quit reasoning as
+	## _log_file's own comment; a manual session has no defined "end"
+	## the way an automated test's exit does, so there's no other
+	## reliable point to flush at instead.
+	_manual_log_file.flush()
+
+	_manual_log_line_count += 1
+	if _manual_log_line_count >= MANUAL_FLIGHT_LOG_MAX_LINES_PER_FILE:
+		_open_manual_flight_log(_manual_log_part_index + 1)
+
+
 ## Compact HUD line (playtest-diagnostics task) -- whichever member has
 ## the most penetration-event STARTS this session (see
 ## _penetration_event_count_by_member's own comment: event count, not
@@ -596,10 +772,22 @@ func _write_log_line(event_label: String, clearance: float, member: String, safe
 ## readouts, single line, dim gray (no reading yet) until the first
 ## penetration event of the session.
 func _update_repeat_offender_readout() -> void:
-	if _penetration_event_count_by_member.is_empty():
+	var worst: Dictionary = _compute_worst_repeat_offender()
+	if worst["count"] <= 0:
 		repeat_offender_label.text = "REPEAT OFFENDER: --"
 		repeat_offender_label.add_theme_color_override("font_color", CLEARANCE_UNKNOWN_COLOR)
 		return
+	repeat_offender_label.text = "REPEAT OFFENDER: %s (%dx)" % [worst["member"], worst["count"]]
+	repeat_offender_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
+
+
+## Pure read of _penetration_event_count_by_member, no side effects --
+## split out of _update_repeat_offender_readout (manual-testing
+## repeatability task) so the manual flight log's own "repeat_offender"
+## column (see _write_manual_log_line) can read the exact same worst-
+## member figure the HUD line shows, without duplicating this loop or
+## risking the two ever disagreeing.
+func _compute_worst_repeat_offender() -> Dictionary:
 	var worst_member: String = ""
 	var worst_count: int = 0
 	for member_name in _penetration_event_count_by_member:
@@ -607,8 +795,7 @@ func _update_repeat_offender_readout() -> void:
 		if count > worst_count:
 			worst_count = count
 			worst_member = member_name
-	repeat_offender_label.text = "REPEAT OFFENDER: %s (%dx)" % [worst_member, worst_count]
-	repeat_offender_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
+	return {"member": worst_member, "count": worst_count}
 
 
 ## Shared by both clearance labels above -- see CLEARANCE_YELLOW_THRESHOLD_METERS'

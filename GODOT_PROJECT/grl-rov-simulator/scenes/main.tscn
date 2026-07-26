@@ -1,4 +1,4 @@
-[gd_scene load_steps=50 format=3 uid="uid://bc74ibgwag10r"]
+[gd_scene load_steps=51 format=3 uid="uid://bc74ibgwag10r"]
 
 [ext_resource type="Script" path="res://scripts/rov_controller.gd" id="1_rovctl"]
 [ext_resource type="Script" path="res://scripts/hud_telemetry.gd" id="3_hudtelemetry"]
@@ -93,6 +93,12 @@ top_radius = 0.2
 bottom_radius = 0.2
 height = 1.0
 
+[sub_resource type="BoxShape3D" id="BoxShape3D_jacket_plate"]
+size = Vector3(4.55, 0.3, 4.55)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_jacket_post"]
+size = Vector3(0.3, 5.2, 0.3)
+
 [sub_resource type="CylinderMesh" id="CylinderMesh_flange"]
 top_radius = 0.45
 bottom_radius = 0.45
@@ -122,12 +128,6 @@ size = Vector3(2.625, 0.225, 2.625)
 
 [sub_resource type="BoxMesh" id="BoxMesh_tms_post"]
 size = Vector3(0.225, 3, 0.225)
-
-[sub_resource type="BoxShape3D" id="BoxShape3D_jacket_plate"]
-size = Vector3(4.55, 0.3, 4.55)
-
-[sub_resource type="BoxShape3D" id="BoxShape3D_jacket_post"]
-size = Vector3(0.3, 5.2, 0.3)
 
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_rov"]
 
@@ -2390,6 +2390,8 @@ tether_clearance_session_label_path = NodePath("TetherClearanceSessionLabel")
 tether_wrap_status_label_path = NodePath("TetherWrapStatusLabel")
 tether_safety_pass_label_path = NodePath("TetherSafetyPassLabel")
 repeat_offender_label_path = NodePath("RepeatOffenderLabel")
+position_label_path = NodePath("PositionLabel")
+rel_tms_label_path = NodePath("RelTmsLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2569,6 +2571,24 @@ offset_bottom = 590.0
 theme_override_colors/font_color = Color(0.7, 0.7, 0.7, 1)
 theme_override_font_sizes/font_size = 16
 text = "REPEAT OFFENDER: --"
+
+[node name="PositionLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 596.0
+offset_right = 700.0
+offset_bottom = 618.0
+theme_override_font_sizes/font_size = 16
+text = "POS: 0.0, 0.0, 0.0"
+
+[node name="RelTmsLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 622.0
+offset_right = 700.0
+offset_bottom = 644.0
+theme_override_font_sizes/font_size = 16
+text = "REL TMS: 0.0, 0.0, 0.0"
 
 [node name="DockedStatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
