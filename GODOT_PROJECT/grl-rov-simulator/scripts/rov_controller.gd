@@ -94,6 +94,13 @@ const TETHER_WINCH_FORCE: float = 8.0
 ## diagnostic that would catch this in the act if it recurs.
 const TETHER_INPUT_DEBOUNCE_FRAMES: int = 3
 
+## "TMS shoots away" investigation (tether-hard-pivot, 2026-07-26) -- see
+## _apply_tether_system's detour-block comment for the full root-cause
+## trace. Same 3-frame/~50ms convention as TETHER_INPUT_DEBOUNCE_FRAMES
+## above, applied to a different signal: RovState.wrap_detour_length_meters
+## rather than raw player input.
+const TETHER_DETOUR_BLOCK_DEBOUNCE_FRAMES: int = 3
+
 ## Current-induced weathervaning (see _apply_weathervaning_torque) --
 ## deliberately gentle relative to yaw_torque's own 0.02-0.25 range
 ## (see speed_control_panel.gd): at max CURRENT STRENGTH (5.0) this
@@ -138,6 +145,11 @@ var _tether_debug_logging: bool = false
 ## exact nearest-reachable-point projection along a bent path.
 var _last_detour_reachable_position: Vector3 = Vector3.ZERO
 var _has_last_detour_reachable_position: bool = false
+
+## "TMS shoots away" investigation (tether-hard-pivot, 2026-07-26) --
+## consecutive-frame counter for the detour-block debounce below, same
+## pattern as _pay_out_press_frames/_reel_in_press_frames above.
+var _detour_over_budget_frames: int = 0
 
 
 func _ready() -> void:
@@ -534,8 +546,44 @@ func _apply_tether_system(delta: float) -> void:
 	## well-defined "outward" direction to partially cancel against,
 	## so a full stop is the simplest correct behavior at this
 	## boundary, not a design gap.
+	##
+	## "TMS shoots away" investigation (tether-hard-pivot, 2026-07-26):
+	## wrap_detour_length_meters is republished from scratch EVERY frame by
+	## tms.gd's _find_via_points, and that function's own route-continuity
+	## hysteresis (801b71d) only compares against a previous sequence when
+	## one exists AND is still geometrically valid -- on the very first
+	## frame a wrap becomes necessary (_prev_via_points_local empty) or the
+	## first frame a previously-valid route stops being valid, it falls
+	## through unconditionally to the fresh walk's raw result, which can
+	## differ from -1.0 (or from the prior detour length) by an arbitrary,
+	## un-eased amount in a single frame -- confirmed by code trace, the
+	## same genuine route-topology discontinuity already confirmed (via
+	## kink-angle evidence) by ff5ccb7/4b88425. Reading that raw value here
+	## with no debounce of its own meant ANY single-frame spike past
+	## tether_length_meters immediately triggered the same hard revert-
+	## and-zero-velocity response this comment already describes for a
+	## genuinely sustained shortage -- reachable from ordinary flight or a
+	## hold correction, not just the reel-in floor case f84da11 already
+	## fixed. Could not runtime-verify this session (headless test harness
+	## was hung environment-side, unrelated to this code path -- see task
+	## report); this fix is a code-trace-confirmed, NOT live-verified,
+	## change and should be re-tested against a real repro before being
+	## considered done, per this project's own standing convention.
+	##
+	## Fix: require the over-budget condition to hold for
+	## TETHER_DETOUR_BLOCK_DEBOUNCE_FRAMES consecutive frames (same
+	## convention as TETHER_INPUT_DEBOUNCE_FRAMES above) before actually
+	## engaging the block, so a one-frame route-recompute spike that
+	## resolves itself is absorbed instead of snapping the ROV. A genuine,
+	## sustained shortage (the block's real job) still trips it a few
+	## frames later, unchanged in effect. _last_detour_reachable_position
+	## keeps updating through the grace window (the "else" branch below),
+	## so the eventual revert target is still wherever the ROV organically
+	## was, not stale.
 	var detour_length: float = RovState.wrap_detour_length_meters
-	var detour_blocked: bool = detour_length >= 0.0 and detour_length > RovState.tether_length_meters
+	var detour_over_budget: bool = detour_length >= 0.0 and detour_length > RovState.tether_length_meters
+	_detour_over_budget_frames = _detour_over_budget_frames + 1 if detour_over_budget else 0
+	var detour_blocked: bool = _detour_over_budget_frames >= TETHER_DETOUR_BLOCK_DEBOUNCE_FRAMES
 	if detour_blocked:
 		if _has_last_detour_reachable_position:
 			global_position = _last_detour_reachable_position
@@ -592,6 +640,7 @@ func _dock() -> void:
 	## block state (and its HUD banner) from before this dock.
 	RovState.tether_detour_blocked = false
 	_has_last_detour_reachable_position = false
+	_detour_over_budget_frames = 0
 
 
 func _undock() -> void:
