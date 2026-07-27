@@ -984,22 +984,30 @@ func _physics_process(delta: float) -> void:
 
 ## --rope-test-taut-solver-compare's own per-tick body -- see that var's
 ## own comment for exactly what this does and doesn't do (observational
-## only, never wired into live behavior). Throttles the per-difference
-## [TAUT_COMPARE] print to only fire when the new solver's OWN sequence
-## actually changes from the last-logged one (not every tick a diff is
-## merely still active), so a long sustained, already-reported
-## disagreement doesn't spam the log -- the aggregate counts below still
-## accumulate every tick regardless, so the throttling never hides
-## anything from TAUT_SOLVER_COMPARE_RESULT's own final tally.
+## only, never wired into live behavior). Calls find_taut_via_points_
+## sag_aware (the bounded Layer 1 <-> Layer 2 interleave, Direction 1 from
+## this branch's own stage-1 follow-up report) rather than stage 1's own
+## sag-free find_taut_via_points -- this is what's actually being
+## validated this task: does the sag-aware version now match live output
+## on the sag-into-obstacle scenarios (4/5) that the sag-free version
+## structurally could not. Throttles the per-difference [TAUT_COMPARE]
+## print to only fire when the new solver's OWN sequence actually changes
+## from the last-logged one (not every tick a diff is merely still
+## active), so a long sustained, already-reported disagreement doesn't
+## spam the log -- the aggregate counts below still accumulate every tick
+## regardless, so the throttling never hides anything from
+## TAUT_SOLVER_COMPARE_RESULT's own final tally.
 func _run_taut_solver_compare() -> void:
 	var anchor_local: Vector3 = _tms.get("_last_anchor_local")
 	var end_local: Vector3 = _tms.get("_last_end_local")
+	var total_length: float = _tms.get("_last_total_length_for_taut_solver")
+	var reference_force: Vector3 = _tms.get("_last_reference_force_for_taut_solver")
 	var live_members: Array = _tms.get("_prev_via_point_members")
-	var new_result: Dictionary = _tms.call("find_taut_via_points", anchor_local, end_local)
+	var new_result: Dictionary = _tms.call("find_taut_via_points_sag_aware", anchor_local, end_local, total_length, reference_force)
 
 	_taut_compare_ticks += 1
-	_taut_compare_max_insert_iterations = maxi(_taut_compare_max_insert_iterations, int(new_result["insert_iterations"]))
-	_taut_compare_max_remove_iterations = maxi(_taut_compare_max_remove_iterations, int(new_result["remove_iterations"]))
+	_taut_compare_max_insert_iterations = maxi(_taut_compare_max_insert_iterations, int(new_result["insert_rounds"]))
+	_taut_compare_max_remove_iterations = maxi(_taut_compare_max_remove_iterations, int(new_result["remove_rounds"]))
 	if not new_result["converged"]:
 		_taut_compare_any_not_converged = true
 	if new_result["oscillation_detected"]:
@@ -1019,8 +1027,8 @@ func _run_taut_solver_compare() -> void:
 		## the "nothing logged yet" sentinel too.
 		if not _taut_compare_was_diff or new_signature != _taut_compare_last_logged_signature:
 			_taut_compare_last_logged_signature = new_signature
-			print("[TAUT_COMPARE] t=%.2fs DIFFERS live=[%s] new=[%s] insert_iter=%d remove_iter=%d converged=%s" % [
-				_elapsed, live_signature, new_signature, new_result["insert_iterations"], new_result["remove_iterations"], new_result["converged"],
+			print("[TAUT_COMPARE] t=%.2fs DIFFERS live=[%s] new=[%s] insert_rounds=%d remove_rounds=%d converged=%s" % [
+				_elapsed, live_signature, new_signature, new_result["insert_rounds"], new_result["remove_rounds"], new_result["converged"],
 			])
 	_taut_compare_was_diff = currently_diff
 

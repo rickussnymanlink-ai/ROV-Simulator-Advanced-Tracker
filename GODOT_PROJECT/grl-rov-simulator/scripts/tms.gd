@@ -1031,6 +1031,12 @@ var _prev_via_points_local: Array[Vector3] = []
 ## convention from outside. Does not feed back into any live behavior.
 var _last_anchor_local: Vector3 = Vector3.ZERO
 var _last_end_local: Vector3 = Vector3.ZERO
+## Observational only, same purpose/status as _last_anchor_local above --
+## added for find_taut_via_points_sag_aware's own comparison harness,
+## which additionally needs total_length/reference_force (sag depends on
+## both) to reproduce this frame's live sag exactly, not just anchor/end.
+var _last_total_length_for_taut_solver: float = 0.0
+var _last_reference_force_for_taut_solver: Vector3 = Vector3.ZERO
 ## Eased route transitions (tether-hard-pivot, 2026-07-22, stationary-
 ## payout live-play investigation -- see REFERENCE_CURVE_EASE_RATE's own
 ## comment for the full story). Last frame's own FINAL (already-eased)
@@ -1704,6 +1710,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## Observational only -- see _last_anchor_local's own comment.
 	_last_anchor_local = anchor
 	_last_end_local = end
+	_last_total_length_for_taut_solver = total_length
 	## Real slack (uncapped) drives perturbation_scale -- a taut tether
 	## should read as taut regardless of the visual cap below, and a
 	## tether with 50m of real slack should still feel fully "loose"
@@ -1763,6 +1770,8 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## it needs this force available before it runs, not just the
 	## blend/seed steps further down that used to be its only consumers.
 	var reference_force: Vector3 = CatenarySolver.compute_effective_force(ROPE_GRAVITY_ACCEL * gravity_multiplier, current_strength, current_direction_degrees)
+	## Observational only -- see _last_anchor_local's own comment.
+	_last_reference_force_for_taut_solver = reference_force
 
 	## Geometry-aware routing (tether-hard-pivot branch, extended to a
 	## sag-aware multi-point walk on tether-hard-pivot-autofix,
@@ -3142,6 +3151,200 @@ func find_taut_via_points(anchor: Vector3, end: Vector3) -> Dictionary:
 		"insert_iterations": insert_iterations,
 		"remove_iterations": remove_iterations,
 		"converged": phase1_converged,
+		"oscillation_detected": oscillation_detected,
+	}
+
+
+## ============================================================
+## LAYER 1 <-> LAYER 2 BOUNDED INTERLEAVE (tether-taut-route-solver,
+## Direction 1 from this branch's own stage-1 follow-up report)
+## ============================================================
+## STANDALONE -- same status as find_taut_via_points above: not called
+## from _simulate_rope or any live consumer this stage. Only caller is
+## DebugRopeTest's own --rope-test-taut-solver-compare, which logs a
+## comparison and does not feed the result back into the simulation.
+##
+## Closes the gap find_taut_via_points (the SAG-FREE solver above) was
+## found to have in scenarios 4/5 of this branch's own stage-1 report: a
+## straight-line-only route decision cannot detect the "sag-into-
+## obstacle" case, where the straight anchor->end line clears an
+## obstacle entirely but the real, SAGGING catenary droops into it once
+## enough slack exists -- exactly the original bug _find_via_points' own
+## sag-aware curve check (far above) was built to catch, which the
+## sag-free rebuild above had dropped.
+##
+## STRUCTURE (bounded interleave, per the stage-1 follow-up report's own
+## Direction-1 design):
+##
+## PHASE A -- insertion-with-sag, bounded by _wrap_members.size() (N):
+## build the candidate polyline (anchor, current via-points, end), solve
+## Layer 2's EXISTING sag through it (_compute_piecewise_split_multi /
+## the same machinery the live reference curve and wrap-aware reseed
+## already use), then scan EACH LEG's own dense catenary sub-curve (via
+## CatenarySolver.solve, the SAME per-leg sampling convention
+## _find_via_points' own sag-aware check already uses --
+## CROSSING_DETECTION_SAMPLE_COUNT_MIN/MAX/METERS_PER_SAMPLE, reused
+## unchanged) for a penetration against any member NOT YET represented
+## in the via-point list. Deliberately excludes ALREADY-represented
+## members from re-triggering an insertion here -- a curve segment
+## re-grazing a member that already has a via-point is the SEPARATE,
+## already-disclosed "reference curve between via-points isn't checked
+## against the SAME obstacle" gap (see _simulate_rope's own
+## REFERENCE_BLEND_STRENGTH comment) -- out of scope for this function,
+## and including it would break the clean "at most N insertions" bound
+## below (the same member could otherwise be re-inserted arbitrarily many
+## times as sag shifts a hair back and forth across its own boundary).
+##
+## Bound: each accepted insertion represents a member that had NO
+## via-point before and gets exactly one now -- represented_members
+## strictly grows by 1 and can never exceed _wrap_members.size() (an
+## exact integer count enforced by the loop itself -- `for _round in
+## range(_wrap_members.size())` -- not just a comment's promise).
+##
+## PHASE B -- removal-to-fixed-point, run once after Phase A converges,
+## bounded by via_points.size() (<= N): same ACCEPTANCE-BY-SELECTION
+## structure as find_taut_via_points' own Phase 2 above (pick whichever
+## removal shortens the STRAIGHT polyline the most, among all that
+## qualify) -- but the QUALIFICATION test is now _polyline_curve_clear
+## (below, already used by the route-continuity hysteresis for exactly
+## this "is the real sagging shape still clear" question) instead of a
+## single straight merged chord. Bounded exactly as find_taut_via_points'
+## own Phase 2: via-point count strictly decreases by 1 per accepted
+## removal, so this terminates in at most via_points.size() (<= N)
+## iterations.
+##
+## TOTAL BOUND: at most 2N rounds (N insertion + N removal), an exact
+## integer argument carried over unchanged from find_taut_via_points' own
+## proof -- not a new kind of unproven loop. See this branch's own
+## stage-1 follow-up report for the honest caveat this does NOT resolve:
+## Phase A's own per-leg detection is still the EXISTING SAMPLED curve
+## check (CatenarySolver.solve at a finite sample count), not the
+## bisection-based exact test that same report separately staged as
+## follow-up work -- this function is explicitly the "reuse existing
+## sampled detection" half of that report's own staged recommendation,
+## not the full combined design.
+func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length: float, reference_force: Vector3) -> Dictionary:
+	var via_points: Array[Vector3] = []
+	var via_point_members: Array[String] = []
+	var represented_members: Dictionary = {}
+
+	## ---- Phase A: insertion-with-sag ----
+	var insert_rounds: int = 0
+	var insert_converged: bool = false
+	for _round in range(_wrap_members.size()):
+		insert_rounds += 1
+		var polyline: Array[Vector3] = [anchor]
+		polyline.append_array(via_points)
+		polyline.append(end)
+		var split: Dictionary = _compute_piecewise_split_multi(polyline, total_length)
+		var leg_lengths: Array = split["leg_lengths"]
+
+		var found_new: bool = false
+		for leg_i in range(polyline.size() - 1):
+			var leg_start: Vector3 = polyline[leg_i]
+			var leg_end: Vector3 = polyline[leg_i + 1]
+
+			## STRAIGHT-LINE CHECK FIRST, curve check only if that comes up
+			## clear -- REGRESSION FOUND AND FIXED during this task's own
+			## validation (scenario 1, TMS post default): an earlier
+			## version of this loop tested ONLY the sagging leg_curve
+			## below, which re-triggered the EXACT regression
+			## _find_via_points' own "Straight-line check FIRST" comment
+			## already documents and fixed once (see that comment, far
+			## above, for the full story) -- confirmed via
+			## --rope-test-taut-solver-compare directly: with the curve-
+			## only version, this scenario's own dead-straight-through-the-
+			## post geometry started reporting empty (new=[]) against
+			## live's correctly-found via-point within the first second,
+			## because the sagging catenary curve, sampled, can slip
+			## around the post's thin (0.225m) cross-section even though
+			## the straight line runs dead through its center. Restoring
+			## the straight-line-first check (identical in spirit to
+			## _find_via_points' own) fixed it -- re-verified clean after.
+			var straight_result: Dictionary = _first_crossing_in_segment(global_transform * leg_start, global_transform * leg_end, Vector3.ZERO)
+			if straight_result["hit_found"] and not represented_members.has(straight_result["member_name"]):
+				via_points.insert(leg_i, straight_result["via_point"])
+				via_point_members.insert(leg_i, straight_result["member_name"])
+				represented_members[straight_result["member_name"]] = true
+				found_new = true
+				break
+			if straight_result["hit_found"]:
+				## Hit, but against an ALREADY-represented member -- out
+				## of scope for this round (see this function's own header
+				## comment) -- don't ALSO run the curve check for this leg
+				## (it would just re-find the same already-known member),
+				## move on to the next leg.
+				continue
+
+			## maxf against the straight distance -- same safety net
+			## _find_via_points' own sag-aware check uses (see that
+			## function's own "BUG FOUND AND FIXED" comment on
+			## remaining_length) against a degenerate leg-length/straight-
+			## distance mismatch.
+			var leg_length: float = maxf(float(leg_lengths[leg_i]), leg_start.distance_to(leg_end))
+			var sample_count: int = clampi(int(leg_length / CROSSING_DETECTION_METERS_PER_SAMPLE) + 2, CROSSING_DETECTION_SAMPLE_COUNT_MIN, CROSSING_DETECTION_SAMPLE_COUNT_MAX)
+			var leg_curve: PackedVector3Array = CatenarySolver.solve(leg_start, leg_end, leg_length, reference_force, sample_count)
+
+			for seg_i in range(leg_curve.size() - 1):
+				var seg_result: Dictionary = _first_crossing_in_segment(global_transform * leg_curve[seg_i], global_transform * leg_curve[seg_i + 1], Vector3.ZERO)
+				if seg_result["hit_found"] and not represented_members.has(seg_result["member_name"]):
+					via_points.insert(leg_i, seg_result["via_point"])
+					via_point_members.insert(leg_i, seg_result["member_name"])
+					represented_members[seg_result["member_name"]] = true
+					found_new = true
+					break
+			if found_new:
+				break
+
+		if not found_new:
+			insert_converged = true
+			break
+
+	## ---- Phase B: removal-to-fixed-point (once, sag-aware acceptance) ----
+	var remove_rounds: int = 0
+	var visited_removal_signatures: Dictionary = {}
+	var oscillation_detected: bool = false
+
+	while via_points.size() > 0:
+		var full_polyline: Array[Vector3] = [anchor]
+		full_polyline.append_array(via_points)
+		full_polyline.append(end)
+
+		var best_remove_index: int = -1
+		var best_delta: float = 0.0
+		for i in range(via_points.size()):
+			var prev_point: Vector3 = full_polyline[i]
+			var mid_point: Vector3 = full_polyline[i + 1]
+			var next_point: Vector3 = full_polyline[i + 2]
+			var candidate_polyline: Array[Vector3] = full_polyline.duplicate()
+			candidate_polyline.remove_at(i + 1)
+			if not _polyline_curve_clear(candidate_polyline, total_length, reference_force, Vector3.ZERO):
+				continue
+			var delta: float = prev_point.distance_to(next_point) - (prev_point.distance_to(mid_point) + mid_point.distance_to(next_point))
+			if delta < best_delta - TAUT_SOLVER_REMOVE_EPSILON_METERS:
+				best_delta = delta
+				best_remove_index = i
+
+		if best_remove_index < 0:
+			break
+
+		remove_rounds += 1
+		via_points.remove_at(best_remove_index)
+		via_point_members.remove_at(best_remove_index)
+
+		var signature: String = ",".join(via_point_members)
+		if visited_removal_signatures.has(signature):
+			oscillation_detected = true
+			break
+		visited_removal_signatures[signature] = true
+
+	return {
+		"found": via_points.size() > 0,
+		"via_points": via_points,
+		"via_point_members": via_point_members,
+		"insert_rounds": insert_rounds,
+		"remove_rounds": remove_rounds,
+		"converged": insert_converged,
 		"oscillation_detected": oscillation_detected,
 	}
 
