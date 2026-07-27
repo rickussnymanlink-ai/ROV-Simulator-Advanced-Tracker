@@ -288,6 +288,33 @@ var _no_ease_by_depth: bool = false
 ## meant to validate against.
 var _bend_target_from_reference: bool = false
 
+## --rope-test-taut-solver-compare (tether-taut-route-solver, stage 1) --
+## OBSERVATIONAL ONLY, never wired into what actually drives the
+## simulation. Each idle tick this test runs, calls tms.gd's new
+## STANDALONE find_taut_via_points(anchor, end) -- the Layer 1 taut-path
+## solver, see that function's own comment in tms.gd -- with the EXACT
+## SAME (anchor, end) _find_via_points itself was just driven by this
+## frame (read back via tms.gd's own _last_anchor_local/_last_end_local,
+## instrumentation added for exactly this purpose and otherwise unused),
+## and compares its result against _prev_via_point_members (the ACTUAL,
+## hysteresis-decided sequence that IS driving this frame's live rope).
+## Aggregates a match/diff tick count plus the new solver's own
+## iteration/convergence/oscillation diagnostics across the whole run,
+## printed once at TAUT_SOLVER_COMPARE_RESULT (duration-end block below).
+## Does NOT change tether_length_meters, offset, current, or any other
+## test parameter, and does NOT feed find_taut_via_points' result back
+## into RovState/tms.gd in any way -- stage 2 (gated on this stage's own
+## report) is what would ever wire it into a live consumer.
+var _taut_solver_compare: bool = false
+var _taut_compare_ticks: int = 0
+var _taut_compare_diff_ticks: int = 0
+var _taut_compare_max_insert_iterations: int = 0
+var _taut_compare_max_remove_iterations: int = 0
+var _taut_compare_any_not_converged: bool = false
+var _taut_compare_any_oscillation: bool = false
+var _taut_compare_last_logged_signature: String = ""
+var _taut_compare_was_diff: bool = false
+
 ## --rope-test-jitter: (tether-hard-pivot, 2026-07-15 live-visual-check
 ## investigation) repro for a symptom the smooth-scripted-sweep
 ## scenarios never exercised -- Snyman drove the ROV live near a
@@ -466,6 +493,8 @@ func _ready() -> void:
 			_no_ease_by_depth = true
 		elif arg == "--rope-test-bend-target-from-reference":
 			_bend_target_from_reference = true
+		elif arg == "--rope-test-taut-solver-compare":
+			_taut_solver_compare = true
 		elif arg == "--rope-test-jitter":
 			_jitter_mode = true
 		elif arg.begins_with("--rope-test-jitter-amplitude="):
@@ -767,6 +796,9 @@ func _process(delta: float) -> void:
 		_rov.set("current_direction_degrees", _current_direction_degrees)
 		print("[ROPE_TEST] t=%.1fs FLIP current_dir -> %.1f" % [_elapsed, _current_direction_degrees])
 
+	if _taut_solver_compare:
+		_run_taut_solver_compare()
+
 	if _elapsed >= _next_log:
 		_next_log += _log_interval
 		_log_rope_stats()
@@ -777,6 +809,10 @@ func _process(delta: float) -> void:
 		if _obstacle_mode:
 			print("[ROPE_TEST] OBSTACLE_RESULT=%s min_clearance_seen=%.4f ever_penetrated=%s" % [
 				"FAIL" if _obstacle_ever_penetrated else "PASS", _obstacle_min_clearance_seen, _obstacle_ever_penetrated,
+			])
+		if _taut_solver_compare:
+			print("[ROPE_TEST] TAUT_SOLVER_COMPARE_RESULT ticks=%d diff_ticks=%d max_insert_iterations=%d max_remove_iterations=%d any_not_converged=%s any_oscillation=%s" % [
+				_taut_compare_ticks, _taut_compare_diff_ticks, _taut_compare_max_insert_iterations, _taut_compare_max_remove_iterations, _taut_compare_any_not_converged, _taut_compare_any_oscillation,
 			])
 		if _jitter_mode:
 			print("[ROPE_TEST] JITTER_RESULT physics_ticks=%d block_engagements=%d penetration_events=%d reseed_count_total=%d reseeds_near_block=%d safety_pass_engaged_count=%d obstacle_ever_penetrated=%s min_clearance_seen=%.4f" % [
@@ -944,6 +980,49 @@ func _physics_process(delta: float) -> void:
 	_jitter_time += delta
 	var wobble_force: float = _jitter_amplitude * sin(TAU * _jitter_freq_hz * _jitter_time) + (_jitter_amplitude * 0.35) * sin(TAU * _jitter_freq_hz * 3.7 * _jitter_time)
 	_rov.apply_central_force(Vector3(0.0, wobble_force, 0.0))
+
+
+## --rope-test-taut-solver-compare's own per-tick body -- see that var's
+## own comment for exactly what this does and doesn't do (observational
+## only, never wired into live behavior). Throttles the per-difference
+## [TAUT_COMPARE] print to only fire when the new solver's OWN sequence
+## actually changes from the last-logged one (not every tick a diff is
+## merely still active), so a long sustained, already-reported
+## disagreement doesn't spam the log -- the aggregate counts below still
+## accumulate every tick regardless, so the throttling never hides
+## anything from TAUT_SOLVER_COMPARE_RESULT's own final tally.
+func _run_taut_solver_compare() -> void:
+	var anchor_local: Vector3 = _tms.get("_last_anchor_local")
+	var end_local: Vector3 = _tms.get("_last_end_local")
+	var live_members: Array = _tms.get("_prev_via_point_members")
+	var new_result: Dictionary = _tms.call("find_taut_via_points", anchor_local, end_local)
+
+	_taut_compare_ticks += 1
+	_taut_compare_max_insert_iterations = maxi(_taut_compare_max_insert_iterations, int(new_result["insert_iterations"]))
+	_taut_compare_max_remove_iterations = maxi(_taut_compare_max_remove_iterations, int(new_result["remove_iterations"]))
+	if not new_result["converged"]:
+		_taut_compare_any_not_converged = true
+	if new_result["oscillation_detected"]:
+		_taut_compare_any_oscillation = true
+
+	var new_members: Array = new_result["via_point_members"]
+	var live_signature: String = ",".join(live_members)
+	var new_signature: String = ",".join(new_members)
+	var currently_diff: bool = live_signature != new_signature
+	if currently_diff:
+		_taut_compare_diff_ticks += 1
+		## Print on the RISING EDGE (just started diverging) or whenever
+		## the new solver's OWN answer changes WHILE already diverged --
+		## a dedicated bool, not the signature string itself, tracks
+		## "already logged this divergence," since an empty via-point
+		## list is a legitimate, real signature value and can't double as
+		## the "nothing logged yet" sentinel too.
+		if not _taut_compare_was_diff or new_signature != _taut_compare_last_logged_signature:
+			_taut_compare_last_logged_signature = new_signature
+			print("[TAUT_COMPARE] t=%.2fs DIFFERS live=[%s] new=[%s] insert_iter=%d remove_iter=%d converged=%s" % [
+				_elapsed, live_signature, new_signature, new_result["insert_iterations"], new_result["remove_iterations"], new_result["converged"],
+			])
+	_taut_compare_was_diff = currently_diff
 
 
 func _log_rope_stats() -> void:

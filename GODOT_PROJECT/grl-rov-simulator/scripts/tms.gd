@@ -1020,6 +1020,17 @@ var _rope_prev_points: PackedVector3Array = PackedVector3Array()
 ## override it.
 var _prev_via_point_members: Array[String] = []
 var _prev_via_points_local: Array[Vector3] = []
+## Observational only (tether-taut-route-solver, stage 1) -- last frame's
+## own anchor/end params, TMS-local, exactly as _find_via_points itself
+## already sees them. Written once at the top of _simulate_rope, read by
+## nothing else in this file; exists purely so an external comparison
+## harness (DebugRopeTest's --rope-test-taut-solver-compare) can call the
+## new standalone find_taut_via_points() with the SAME live inputs
+## _find_via_points is actually driving the simulation with this frame,
+## without that harness having to re-derive TMS's own anchor/end
+## convention from outside. Does not feed back into any live behavior.
+var _last_anchor_local: Vector3 = Vector3.ZERO
+var _last_end_local: Vector3 = Vector3.ZERO
 ## Eased route transitions (tether-hard-pivot, 2026-07-22, stationary-
 ## payout live-play investigation -- see REFERENCE_CURVE_EASE_RATE's own
 ## comment for the full story). Last frame's own FINAL (already-eased)
@@ -1690,6 +1701,9 @@ static func _solve_seed_sag_for_length(anchor: Vector3, end: Vector3, bow_dir: V
 
 
 func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_distance: float, delta: float) -> PackedVector3Array:
+	## Observational only -- see _last_anchor_local's own comment.
+	_last_anchor_local = anchor
+	_last_end_local = end
 	## Real slack (uncapped) drives perturbation_scale -- a taut tether
 	## should read as taut regardless of the visual cap below, and a
 	## tether with 50m of real slack should still feel fully "loose"
@@ -2944,6 +2958,192 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 	_prev_via_points_local = chosen_via_points
 
 	return {"found": chosen_via_points.size() > 0, "via_points": chosen_via_points}
+
+
+## ============================================================
+## LAYER 1 TAUT-PATH SOLVER (tether-taut-route-solver, stage 1)
+## ============================================================
+## STANDALONE -- callable independently of _find_via_points above, which
+## stays completely untouched and still drives every live consumer this
+## stage (the reference-curve blend target, the wrap-aware reseed shape,
+## RovState.wrap_detour_length_meters). Nothing below is called from
+## _simulate_rope or anywhere else in the live per-frame path; the only
+## caller this stage is DebugRopeTest's own --rope-test-taut-solver-
+## compare, which logs a comparison and does not feed this function's
+## result back into the simulation. See this branch's own stage-0 design
+## report for the full motivation (why _find_via_points' sampled-curve
+## walk + bolted-on VIA_POINT_HYSTERESIS_MARGIN_METERS patch don't
+## implement a real "funnel reopening/collapsing" event, and why that
+## matters for regime-B-style degraded geometry).
+##
+## This is a first concrete implementation of that report's Layer 1
+## sketch: an EXACT, sag-free, straight-line taut-path solver over the
+## SAME _wrap_members set _find_via_points already uses, built from an
+## insert-to-closure phase followed by a remove-to-fixed-point phase,
+## using the SAME exact _segment_intersects_box predicate (via
+## _first_crossing_in_segment/_compute_exit_point_3d, reused UNCHANGED)
+## every time -- never a sampled curve, so there is nothing here for a
+## detection-resolution bug (the kind CROSSING_DETECTION_SAMPLE_COUNT_MIN
+## exists to paper over) to hide in.
+##
+## SCOPE DELIBERATELY NARROWED FROM THE DESIGN REPORT'S SKETCH -- flagged
+## here rather than silently downgraded:
+##
+## 1. CANDIDATE PLACEMENT: the design report imagined enumerating several
+##    candidate corners/edges per box and picking the shortest. This
+##    implementation instead reuses the EXISTING single-candidate rule
+##    (_compute_exit_point_3d -- exit-point/t_max, with its own
+##    is_plate_like edge-routing special case) for every INSERTION. The
+##    genuinely new piece is the REMOVAL phase plus a provable
+##    termination argument for both phases together -- not a richer
+##    candidate search. Reusing the trusted existing insertion primitive
+##    was a deliberate choice to isolate what's actually new (removal +
+##    termination) from a second, independent source of geometric risk.
+##    If the 5-scenario/regime comparison this stage's own report runs
+##    shows the single-candidate INSERTION rule itself (not just the
+##    lack of removal) is inadequate, richer candidate search is the
+##    next thing to build here -- not assumed unnecessary.
+##
+## 2. ITERATION STRUCTURE: the design report imagined one general
+##    interleaved insert/remove loop (inserting a corner could in
+##    principle un-block a shortcut elsewhere, needing another insert
+##    pass after a removal). Implemented instead as two STRICT PHASES,
+##    each run once: insert-to-closure (Phase 1 below, structurally
+##    identical to _find_via_points' own core loop, straight-line only,
+##    no sag), then remove-to-fixed-point (Phase 2). Phase 2 only ever
+##    ACCEPTS a removal after re-testing the single new MERGED chord
+##    against EVERY _wrap_members entry (not just the box the removed
+##    via-point was originally placed for) -- which guarantees the
+##    polyline coming out of Phase 2 is still fully clear against every
+##    member, so Phase 1 provably never needs to run again afterward.
+##    This is a real, deliberate restriction, not a proven-equivalent
+##    simplification: a genuinely adversarial packed-obstacle cluster
+##    could in principle need more than one insert/remove round to reach
+##    the true shortest taut path. None of the 5 real regression
+##    scenarios on this project need more than 2 sequential obstacles
+##    (see MAX_VIA_POINT_WALK_LEGS' own comment on real scene density),
+##    so this restriction isn't expected to bind today -- flagged as a
+##    known scope limit for later, not assumed away.
+##
+## 3. FACE/PLATE BROADSIDE-WRAP GEODESICS: explicitly NOT attempted, per
+##    task instruction. is_plate_like members get exactly today's
+##    existing exit-point/edge-routing placement (_compute_exit_point_3d,
+##    byte-for-byte unchanged) when INSERTED. They ARE still eligible
+##    for REMOVAL in Phase 2 below -- removal is a plain exact segment-
+##    vs-box test on the merged chord ("is this detour still needed"),
+##    which is well-defined regardless of member shape and doesn't
+##    depend on face-geodesic placement quality at all.
+##
+## TERMINATION PROOF -- both phases provably finite, no epsilon-gated or
+## asymptotic argument needed for either:
+##
+## - PHASE 1 is bounded by MAX_VIA_POINT_WALK_LEGS, the SAME const and
+##   SAME forward-progress argument _find_via_points already relies on
+##   (each inserted via-point sits at the segment's EXIT point -- t_max,
+##   strictly past whatever it just crossed -- not re-derived here, just
+##   reused unchanged via _compute_exit_point_3d). If the loop exhausts
+##   its leg budget without the final leg coming up clear,
+##   phase1_converged is left false and this function returns the best-
+##   known (partial, still possibly penetrating) via-point prefix found
+##   so far -- exactly the "hard cap with detection of non-convergence,
+##   returning best-known and flagging it" fallback this stage's own
+##   task asked for as the honest alternative to an unproven loop.
+##
+## - PHASE 2 is bounded by the CURRENT via-point count, an exact integer
+##   bound, not a real-valued or probabilistic one: every ACCEPTED
+##   removal decreases that count by exactly 1 (removals are applied one
+##   at a time, never batched), and a removal is only ever accepted when
+##   it strictly shortens the polyline by more than REMOVE_EPSILON_METERS
+##   (triangle inequality guarantees the direct chord between two points
+##   is always <= the two-leg detour through a third point not exactly
+##   on that chord -- equality only in the degenerate exactly-collinear
+##   case, which this epsilon excludes from counting as a "removal" at
+##   all, rather than looping on a zero-gain no-op). Since via-point
+##   count is a non-negative integer that strictly decreases every
+##   accepted removal, Phase 2 terminates in at most (via-point count
+##   after Phase 1) iterations -- always <= MAX_VIA_POINT_WALK_LEGS. This
+##   is a materially easier proof than the design report's original
+##   sketch anticipated needing (which imagined a general length-based
+##   invariant across an interleaved loop); restricting to two strict
+##   phases (point 2 above) is what makes an exact integer-count bound
+##   possible instead of an epsilon/analytic one.
+##
+## _visited_removal_signatures below is a DEFENSIVE assertion only, not
+## load-bearing for the proof above: given the strict per-iteration
+## count decrease, no two Phase 2 iterations can ever share a via-point
+## count, so no two iterations can ever produce the same member-sequence
+## signature either -- oscillation_detected should be provably
+## unreachable. Kept anyway as defense-in-depth against an implementation
+## bug in this loop, exactly as the task asked for ("don't silently trust
+## an unproven loop") -- see this stage's own report for confirmation it
+## never actually triggered across the validation battery.
+const TAUT_SOLVER_MAX_REMOVE_ITERATIONS: int = MAX_VIA_POINT_WALK_LEGS
+const TAUT_SOLVER_REMOVE_EPSILON_METERS: float = 0.000001
+
+func find_taut_via_points(anchor: Vector3, end: Vector3) -> Dictionary:
+	## ---- Phase 1: insert-to-closure (straight-line only, no sag) ----
+	var via_points: Array[Vector3] = []
+	var via_point_members: Array[String] = []
+	var remaining_start: Vector3 = anchor
+	var insert_iterations: int = 0
+	var phase1_converged: bool = false
+
+	for _leg_index in range(MAX_VIA_POINT_WALK_LEGS):
+		insert_iterations += 1
+		var straight_result: Dictionary = _first_crossing_in_segment(global_transform * remaining_start, global_transform * end, Vector3.ZERO)
+		if not straight_result["hit_found"]:
+			phase1_converged = true
+			break
+		via_points.append(straight_result["via_point"])
+		via_point_members.append(straight_result["member_name"])
+		remaining_start = straight_result["via_point"]
+
+	## ---- Phase 2: remove-to-fixed-point ----
+	var remove_iterations: int = 0
+	var visited_removal_signatures: Dictionary = {}
+	var oscillation_detected: bool = false
+
+	while remove_iterations < TAUT_SOLVER_MAX_REMOVE_ITERATIONS and via_points.size() > 0:
+		var full_polyline: Array[Vector3] = [anchor]
+		full_polyline.append_array(via_points)
+		full_polyline.append(end)
+
+		var best_remove_index: int = -1
+		var best_delta: float = 0.0
+		for i in range(via_points.size()):
+			var prev_point: Vector3 = full_polyline[i]
+			var mid_point: Vector3 = full_polyline[i + 1]
+			var next_point: Vector3 = full_polyline[i + 2]
+			var merged_clear: bool = not _first_crossing_in_segment(global_transform * prev_point, global_transform * next_point, Vector3.ZERO)["hit_found"]
+			if not merged_clear:
+				continue
+			var delta: float = prev_point.distance_to(next_point) - (prev_point.distance_to(mid_point) + mid_point.distance_to(next_point))
+			if delta < best_delta - TAUT_SOLVER_REMOVE_EPSILON_METERS:
+				best_delta = delta
+				best_remove_index = i
+
+		if best_remove_index < 0:
+			break  ## converged -- no via-point can be removed without either re-penetrating something or only trading a degenerate, non-strict-improving no-op
+
+		remove_iterations += 1
+		via_points.remove_at(best_remove_index)
+		via_point_members.remove_at(best_remove_index)
+
+		var signature: String = ",".join(via_point_members)
+		if visited_removal_signatures.has(signature):
+			oscillation_detected = true
+			break
+		visited_removal_signatures[signature] = true
+
+	return {
+		"found": via_points.size() > 0,
+		"via_points": via_points,
+		"via_point_members": via_point_members,
+		"insert_iterations": insert_iterations,
+		"remove_iterations": remove_iterations,
+		"converged": phase1_converged,
+		"oscillation_detected": oscillation_detected,
+	}
 
 
 ## Shared by the route-continuity hysteresis above -- tests whether the
