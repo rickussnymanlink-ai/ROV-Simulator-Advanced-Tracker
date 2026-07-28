@@ -556,17 +556,35 @@ func _format_worst_label(label: Label, prefix: String, value: float, member: Str
 ##      the one state that actually changes what's on screen, given a
 ##      bright, hard-to-miss color so it's never mistaken for the
 ##      default/safe state at a glance.
+## Second line added (both-routers-always-computed task) whenever the
+## parallel solver is on, in EITHER driving state -- same DEF/NEW
+## clearance pair the manual flight log now always logs (see
+## _write_manual_log_line's own comment), surfaced live while flying
+## rather than only recoverable after the fact from the log file. Kept
+## to one compact extra line (not a second label, not per-member detail)
+## specifically because the task asked for this only "if reasonably
+## simple" -- reuses this file's own existing multi-line-label
+## convention (e.g. tether_wrap_status_label's own "\n"-joined text)
+## rather than adding new UI nodes.
 func _update_taut_solver_mode_readout() -> void:
 	var parallel_enabled: bool = _tms.get("taut_solver_parallel_enabled")
 	var driving: bool = _tms.get("taut_solver_drive_visible_rope")
 	if not parallel_enabled:
 		taut_solver_mode_label.text = "ROUTER: DEFAULT"
 		taut_solver_mode_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
-	elif not driving:
-		taut_solver_mode_label.text = "ROUTER: DEFAULT (comparing)"
+		return
+
+	var default_clearance: float = _tms.get("_default_taut_clearance_meters")
+	var new_solver_clearance: float = _tms.get("_parallel_taut_clearance_meters")
+	var default_field: String = "--" if is_inf(default_clearance) else "%.2fm" % default_clearance
+	var new_solver_field: String = "--" if is_inf(new_solver_clearance) else "%.2fm" % new_solver_clearance
+	var clearance_line: String = "DEF %s / NEW %s" % [default_field, new_solver_field]
+
+	if not driving:
+		taut_solver_mode_label.text = "ROUTER: DEFAULT (comparing)\n%s" % clearance_line
 		taut_solver_mode_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
 	else:
-		taut_solver_mode_label.text = "ROUTER: NEW SOLVER -- LIVE"
+		taut_solver_mode_label.text = "ROUTER: NEW SOLVER -- LIVE\n%s" % clearance_line
 		taut_solver_mode_label.add_theme_color_override("font_color", TURNS_WARNING_COLOR)
 
 
@@ -721,7 +739,7 @@ func _open_manual_flight_log(part_index: int) -> void:
 	_manual_log_line_count = 0
 	if _manual_log_file != null:
 		_manual_log_file.store_line("=== MANUAL FLIGHT LOG (part %d) === session start %s" % [part_index, _manual_log_base_timestamp])
-		_manual_log_file.store_line("Columns: [WALL clock][T+session-seconds] EVENT depth alt hdg tether pos clearance member wrap safety_pass safety_pass_total repeat_offender taut_solver(parallel_via_points parallel_members parallel_clearance parallel_clearance_member)")
+		_manual_log_file.store_line("Columns: [WALL clock][T+session-seconds] EVENT depth alt hdg tether pos clearance member wrap safety_pass safety_pass_total repeat_offender taut_solver(default_clearance default_member default_via_points default_members new_solver_clearance new_solver_member new_solver_via_points new_solver_members driving) -- clearance/member above are whichever router is ACTUALLY DRIVING (see driving=); default_clearance/new_solver_clearance (and their own via_points/members) are BOTH routers' own reference-curve readings, always populated together when taut_solver!=OFF regardless of driving state")
 		_manual_log_file.flush()
 	else:
 		push_warning("hud_telemetry.gd: could not open manual flight log at %s (error %d) -- this session will not be logged to file" % [log_path, FileAccess.get_open_error()])
@@ -780,34 +798,79 @@ func _write_manual_log_line(event_label: String, live: float, live_member: Strin
 	var worst: Dictionary = _compute_worst_repeat_offender()
 	var repeat_offender_field: String = "--" if worst["count"] <= 0 else "%s(%dx)" % [worst["member"], worst["count"]]
 
-	## LIVE GUI TESTING (tether-taut-route-solver) -- the new solver's own
-	## PARALLEL via-point/clearance data, recorded on the SAME line as the
-	## live default router's own fields above, every time a line is
-	## written (FRAME or MARKER) -- so a flight run with the drive toggle
-	## OFF still captures full comparison data in the background (this
-	## data was computed regardless, by tms.gd's own taut_solver_parallel_
-	## enabled block, whether or not it's driving anything), and a flight
-	## with it ON captures what actually got driven. taut_solver=OFF when
-	## tms.gd's own master toggle is off (no parallel computation ran this
-	## frame at all -- distinct from "ran but found nothing", which prints
-	## a real via_points=0). driving=YES/NO reflects taut_solver_drive_
-	## visible_rope, i.e. whether THIS frame's visible rope actually came
-	## from the parallel result or the still-fully-independent default one.
+	## LIVE GUI TESTING (tether-taut-route-solver) -- BOTH routers' own
+	## reference-curve clearance, recorded on the SAME line as the live
+	## PHYSICAL rope's own fields above (clearance_field/member_field,
+	## whichever router actually drove _rope_points this frame), every
+	## time a line is written (FRAME or MARKER).
+	##
+	## BOTH-ROUTERS-ALWAYS-COMPUTED (both-routers-always-computed task):
+	## previously this block only ever exposed the NEW solver's own
+	## reading (labeled "parallel_clearance") -- meaning "what default
+	## would show" was only ever recoverable from this line while
+	## driving=NO (since only then did clearance_field/member_field above
+	## still reflect default). Once driving flipped to YES, clearance_
+	## field/member_field started reflecting the NEW solver instead, and
+	## nothing on this line any longer told you what default's own route
+	## would have measured at that same instant -- exactly the format
+	## ambiguity flagged in this branch's own live-flight-log analysis
+	## report. tms.gd's own _default_taut_clearance_meters/_default_taut_
+	## clearance_member_name (added by that same task) now give a
+	## default_clearance/default_member reading that's independent of
+	## driving state, printed unconditionally alongside new_solver_
+	## clearance/new_solver_member -- so this line always has BOTH
+	## readings, unambiguously labeled by WHICH ROUTER they're each from,
+	## regardless of which one is actually driving. driving=YES/NO still
+	## reflects taut_solver_drive_visible_rope, i.e. which of the two
+	## this frame's clearance_field/member_field above actually came
+	## from -- read alongside default_clearance/new_solver_clearance to
+	## see both "what's actually on screen" and "what each router would
+	## show" on one line.
+	##
+	## taut_solver=OFF when tms.gd's own master toggle is off (no
+	## computation ran this frame at all for EITHER router beyond the
+	## always-on default via-point walk -- see tms.gd's own
+	## taut_solver_parallel_enabled comment) -- distinct from a real
+	## reading of "--", which means "ran, found nothing to route around".
 	var parallel_enabled: bool = _tms.get("taut_solver_parallel_enabled")
 	var taut_solver_field: String
 	if not parallel_enabled:
 		taut_solver_field = "taut_solver=OFF"
 	else:
+		var default_clearance: float = _tms.get("_default_taut_clearance_meters")
+		var default_clearance_member: String = _tms.get("_default_taut_clearance_member_name")
+		var default_clearance_field: String = "--" if is_inf(default_clearance) else "%.4fm" % default_clearance
+		var default_member_field: String = default_clearance_member if default_clearance_member != "" else "--"
+		## default_via_points/default_members (both-routers-always-computed
+		## task, follow-up addition) -- mirrors new_solver_via_points/
+		## new_solver_members below exactly, same format, populated
+		## whenever taut_solver_parallel_enabled is true regardless of
+		## driving state, same as everything else in this block.
+		## _default_taut_result only carries "found"/"via_points" (that's
+		## _find_via_points' own return shape -- unlike find_taut_via_
+		## points_sag_aware, it doesn't return member names inline), so
+		## the member LIST here comes from _prev_via_point_members
+		## instead -- set unconditionally at the end of every
+		## _find_via_points call (tms.gd's own comment on that var
+		## confirms this), so it's already exactly this frame's default
+		## sequence by the time this line reads it.
+		var default_result: Dictionary = _tms.get("_default_taut_result")
+		var default_via_points: Array = default_result.get("via_points", [])
+		var default_members: Array = _tms.get("_prev_via_point_members")
+
 		var parallel_result: Dictionary = _tms.get("_parallel_taut_result")
-		var parallel_via_points: Array = parallel_result.get("via_points", [])
-		var parallel_members: Array = parallel_result.get("via_point_members", [])
-		var parallel_clearance: float = _tms.get("_parallel_taut_clearance_meters")
-		var parallel_clearance_member: String = _tms.get("_parallel_taut_clearance_member_name")
-		var parallel_clearance_field: String = "--" if is_inf(parallel_clearance) else "%.4fm" % parallel_clearance
-		var parallel_member_field: String = parallel_clearance_member if parallel_clearance_member != "" else "--"
+		var new_solver_via_points: Array = parallel_result.get("via_points", [])
+		var new_solver_members: Array = parallel_result.get("via_point_members", [])
+		var new_solver_clearance: float = _tms.get("_parallel_taut_clearance_meters")
+		var new_solver_clearance_member: String = _tms.get("_parallel_taut_clearance_member_name")
+		var new_solver_clearance_field: String = "--" if is_inf(new_solver_clearance) else "%.4fm" % new_solver_clearance
+		var new_solver_member_field: String = new_solver_clearance_member if new_solver_clearance_member != "" else "--"
+
 		var driving: bool = _tms.get("taut_solver_drive_visible_rope")
-		taut_solver_field = "taut_solver=ON(driving=%s) parallel_via_points=%d parallel_members=%s parallel_clearance=%s parallel_clearance_member=\"%s\"" % [
-			"YES" if driving else "NO", parallel_via_points.size(), parallel_members, parallel_clearance_field, parallel_member_field,
+		taut_solver_field = "default_clearance=%s default_member=\"%s\" default_via_points=%d default_members=%s new_solver_clearance=%s new_solver_member=\"%s\" new_solver_via_points=%d new_solver_members=%s driving=%s" % [
+			default_clearance_field, default_member_field, default_via_points.size(), default_members,
+			new_solver_clearance_field, new_solver_member_field, new_solver_via_points.size(), new_solver_members,
+			"YES" if driving else "NO",
 		]
 
 	_manual_log_file.store_line(

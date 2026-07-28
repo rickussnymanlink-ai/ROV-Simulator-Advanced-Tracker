@@ -1134,13 +1134,35 @@ var live_clearance_member_name: String = ""
 ## drives the visible rope unless taut_solver_drive_visible_rope (below)
 ## is ALSO on. Zero cost when false: the entire block this gates is
 ## skipped.
+##
+## BOTH-ROUTERS-ALWAYS-COMPUTED (tether-taut-route-solver, both-routers-
+## always-computed task): _find_via_points' own via-points were already
+## computed every frame regardless of taut_solver_drive_visible_rope's
+## state (see _simulate_rope's own swap-site comment -- only the LOCAL
+## `obstacle` variable that feeds the visible rope gets swapped, never
+## whether _find_via_points itself runs). What this task adds is the
+## missing counterpart on the CLEARANCE side: _update_default_taut_
+## clearance now also runs every frame this toggle is on (writing
+## _default_taut_clearance_meters/_default_taut_clearance_member_name,
+## same "mirrors live_clearance_meters, but for a reference curve
+## instead of the actual settled rope" role _update_parallel_taut_
+## clearance already plays for the new solver), so a moment-for-moment
+## default-vs-new-solver comparison is available in BOTH driving states,
+## not just while taut_solver_drive_visible_rope is off. Gated on this
+## toggle ONLY, same as everything else in this comment -- still zero
+## cost when taut_solver_parallel_enabled is false.
 @export var taut_solver_parallel_enabled: bool = false
 ## Only has any effect when taut_solver_parallel_enabled is also true.
-## OFF by default. When true, the VISIBLE rope's reference-curve/wrap-
-## aware-reseed target (and RovState.wrap_detour_length_meters) come
-## from find_taut_via_points_sag_aware's own output instead of
-## _find_via_points' -- see _simulate_rope's own comment at the swap
-## site for exactly what this does and doesn't touch. Flippable LIVE via
+## OFF by default. Controls ONLY which router's output feeds the
+## VISIBLE rope's reference-curve/wrap-aware-reseed target (and
+## RovState.wrap_detour_length_meters) -- find_taut_via_points_sag_
+## aware's output when true, _find_via_points' own when false -- see
+## _simulate_rope's own comment at the swap site for exactly what this
+## does and doesn't touch. Does NOT gate whether either router's own
+## via-points/clearance get COMPUTED (see taut_solver_parallel_enabled's
+## own comment above, both-routers-always-computed task) -- both are
+## always computed whenever the master toggle is on, this only decides
+## which one drives what's actually on screen. Flippable LIVE via
 ## the toggle_taut_solver_drive input action (Q), not just at scene-load
 ## time -- see _process below for where that keypress is read (same
 ## "poll every frame, no signal" convention _update_base_platform_collision
@@ -1171,6 +1193,34 @@ var _parallel_taut_result: Dictionary = {}
 ## taut_solver_parallel_enabled is off.
 var _parallel_taut_clearance_meters: float = INF
 var _parallel_taut_clearance_member_name: String = ""
+## DEFAULT-router counterpart to _parallel_taut_result above (both-
+## routers-always-computed task) -- default's own via-points were
+## already computed every frame regardless of either toggle (see
+## _simulate_rope's own swap-site comment), but nothing exposed that
+## result under its own name for a reader (HUD/manual-flight-log) to
+## pull the via-point COUNT from independent of driving state, the same
+## way _parallel_taut_result already does for the new solver. Set
+## alongside _default_taut_clearance_meters below -- just default_
+## obstacle handed back out under a stable instance-var name instead of
+## being a purely local variable. Only "found"/"via_points" keys
+## (_find_via_points' own return shape, unlike find_taut_via_points_
+## sag_aware's "via_point_members" -- _find_via_points tracks member
+## NAMES separately, via _prev_via_point_members below, not inline in
+## its own return dict) -- a reader wanting default's own via-point
+## MEMBER list should read _prev_via_point_members instead, already set
+## unconditionally at the end of every _find_via_points call, same
+## "this frame's default sequence" guarantee _default_taut_result itself
+## has.
+var _default_taut_result: Dictionary = {}
+## DEFAULT-router counterpart to the two vars above (both-routers-always-
+## computed task) -- see _update_default_taut_clearance's own comment.
+## Same "INF/'' whenever taut_solver_parallel_enabled is off" convention;
+## unlike the parallel vars, populated in BOTH driving states whenever
+## the master toggle is on, not just while taut_solver_drive_visible_
+## rope is off, since default's own via-points were already computed
+## regardless -- this just adds the missing clearance reading to match.
+var _default_taut_clearance_meters: float = INF
+var _default_taut_clearance_member_name: String = ""
 
 ## Same --tether-debug flag rov_controller.gd/structure_selector.gd
 ## read, checked independently here per this project's established
@@ -1522,9 +1572,56 @@ func _update_parallel_taut_clearance(anchor: Vector3, end: Vector3, total_length
 		_parallel_taut_clearance_meters = INF
 		_parallel_taut_clearance_member_name = ""
 		return
+	var result: Dictionary = _compute_taut_route_clearance(anchor, end, total_length, reference_force, _parallel_taut_result["via_points"])
+	_parallel_taut_clearance_meters = result["clearance"]
+	_parallel_taut_clearance_member_name = result["member_name"]
 
+
+## DEFAULT-router counterpart to _update_parallel_taut_clearance above --
+## added (both-routers-always-computed task, tether-taut-route-solver) to
+## close the gap that task's own report flagged: _find_via_points (the
+## default router) already runs EVERY frame regardless of which toggle
+## state is active (see _simulate_rope's own swap-site comment -- its
+## result was always computed, just sometimes discarded afterward by the
+## obstacle-variable swap), but nothing ever read ITS OWN reference-curve
+## clearance the way _update_parallel_taut_clearance already does for the
+## new solver -- so there was no way to compare "what would default show
+## right now" against "what would the new solver show right now" at the
+## same instant once taut_solver_drive_visible_rope flipped on and
+## live_clearance_meters started tracking the new solver's own driven
+## rope instead. This function measures default's OWN reference curve
+## (built from default_obstacle's own via-points, passed in by the
+## caller -- this frame's _find_via_points result, already computed
+## regardless of driving state) as a genuinely independent reading,
+## exactly mirroring what _update_parallel_taut_clearance already does
+## for the new solver's own route -- same shared helper
+## (_compute_taut_route_clearance), same exact-crossing-first/sampled-
+## fallback scope. Gated behind taut_solver_parallel_enabled only (see
+## caller), never behind taut_solver_drive_visible_rope -- that toggle
+## controls what DRIVES the visible rope, not what gets computed for
+## comparison, per this task's own brief.
+func _update_default_taut_clearance(anchor: Vector3, end: Vector3, total_length: float, reference_force: Vector3, default_obstacle: Dictionary) -> void:
+	if not default_obstacle.get("found", false):
+		_default_taut_clearance_meters = INF
+		_default_taut_clearance_member_name = ""
+		return
+	var result: Dictionary = _compute_taut_route_clearance(anchor, end, total_length, reference_force, default_obstacle["via_points"])
+	_default_taut_clearance_meters = result["clearance"]
+	_default_taut_clearance_member_name = result["member_name"]
+
+
+## Shared clearance computation, factored out (both-routers-always-
+## computed task) so _update_parallel_taut_clearance and
+## _update_default_taut_clearance can never independently drift on the
+## same math -- see _update_parallel_taut_clearance's own header comment
+## for the full scope/rationale (exact-crossing-first, sampled-curve
+## fallback only for legs/members the exact test confirms are genuinely
+## clear everywhere). via_points is whichever router's own via-point
+## list the caller wants measured; everything else about the computation
+## is router-agnostic.
+func _compute_taut_route_clearance(anchor: Vector3, end: Vector3, total_length: float, reference_force: Vector3, via_points: Array) -> Dictionary:
 	var polyline: Array[Vector3] = [anchor]
-	polyline.append_array(_parallel_taut_result["via_points"])
+	polyline.append_array(via_points)
 	polyline.append(end)
 	var split: Dictionary = _compute_piecewise_split_multi(polyline, total_length)
 	var leg_lengths: Array = split["leg_lengths"]
@@ -1542,33 +1639,33 @@ func _update_parallel_taut_clearance(anchor: Vector3, end: Vector3, total_length
 		for member in _wrap_members:
 			var member_transform_inverse: Transform3D = member["transform_inverse"]
 			var half_extents: Vector3 = member["half_extents"]
-			var result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, half_extents)
-			if result["crosses"]:
-				var entry_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
+			var cross_result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, half_extents)
+			if cross_result["crosses"]:
+				var entry_local: Vector3 = member_transform_inverse * (cross_result["entry_point"] as Vector3)
 				var entry_clearance: Dictionary = _point_to_box_clearance(entry_local, half_extents)
 				if entry_clearance["clearance"] < min_clearance:
 					min_clearance = entry_clearance["clearance"]
 					closest_member_name = member["name"]
 
-	## Fallback -- see this function's own header comment on scope. Only
-	## runs when NO leg/member pair above confirmed a real crossing (the
-	## whole route is exactly confirmed clear everywhere), in which case
-	## the old sampled-curve min-distance reading is still a reasonable,
-	## honest "how much margin" number for the HUD/log.
+	## Fallback -- see _update_parallel_taut_clearance's own header
+	## comment on scope. Only runs when NO leg/member pair above
+	## confirmed a real crossing (the whole route is exactly confirmed
+	## clear everywhere), in which case the old sampled-curve min-
+	## distance reading is still a reasonable, honest "how much margin"
+	## number for the HUD/log.
 	if is_inf(min_clearance):
 		var curve: PackedVector3Array = _solve_piecewise_catenary_multi(polyline, total_length, reference_force, split)
 		for i in range(curve.size()):
 			var point_world: Vector3 = global_transform * curve[i]
 			for member in _wrap_members:
 				var local_point: Vector3 = (member["transform_inverse"] as Transform3D) * point_world
-				var result: Dictionary = _point_to_box_clearance(local_point, member["half_extents"])
-				var clearance: float = result["clearance"]
+				var clearance_result: Dictionary = _point_to_box_clearance(local_point, member["half_extents"])
+				var clearance: float = clearance_result["clearance"]
 				if clearance < min_clearance:
 					min_clearance = clearance
 					closest_member_name = member["name"]
 
-	_parallel_taut_clearance_meters = min_clearance
-	_parallel_taut_clearance_member_name = closest_member_name
+	return {"clearance": min_clearance, "member_name": closest_member_name}
 
 
 ## Single-point-vs-single-AABB clearance, in the box's own local space
@@ -1965,7 +2062,8 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## here directly -- rov_controller.gd's "genuinely too short"
 	## detour-distance block needs the FULL polyline distance through
 	## every via-point the walk found, not just a single leg.
-	var obstacle: Dictionary = _find_via_points(anchor, end, total_length, reference_force)
+	var default_obstacle: Dictionary = _find_via_points(anchor, end, total_length, reference_force)
+	var obstacle: Dictionary = default_obstacle
 	## LIVE GUI TESTING (tether-taut-route-solver) -- see
 	## taut_solver_parallel_enabled/taut_solver_drive_visible_rope's own
 	## comments near their declaration for the full design/safety
@@ -1980,12 +2078,27 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## keys ("found", "via_points") anything downstream of this point
 	## actually reads (confirmed by grepping every `obstacle[` site in
 	## this file) -- a safe drop-in swap, not a partial/lossy one.
+	##
+	## BOTH-ROUTERS-ALWAYS-COMPUTED (both-routers-always-computed task):
+	## _update_default_taut_clearance/_update_parallel_taut_clearance
+	## BOTH run here, unconditionally within this `if`, regardless of
+	## taut_solver_drive_visible_rope below -- that toggle only decides
+	## which result `obstacle` ends up holding for the rest of this
+	## function, never whether either router's own clearance gets
+	## computed. default_obstacle is captured BEFORE this block (not
+	## re-read from `obstacle`, which the drive branch below reassigns)
+	## so this call is correct regardless of code order beneath it.
 	if taut_solver_parallel_enabled:
+		_default_taut_result = default_obstacle
+		_update_default_taut_clearance(anchor, end, total_length, reference_force, default_obstacle)
 		_parallel_taut_result = find_taut_via_points_sag_aware(anchor, end, total_length, reference_force)
 		_update_parallel_taut_clearance(anchor, end, total_length, reference_force)
 		if taut_solver_drive_visible_rope:
 			obstacle = _parallel_taut_result
 	else:
+		_default_taut_result = {}
+		_default_taut_clearance_meters = INF
+		_default_taut_clearance_member_name = ""
 		_parallel_taut_result = {}
 		_parallel_taut_clearance_meters = INF
 		_parallel_taut_clearance_member_name = ""
