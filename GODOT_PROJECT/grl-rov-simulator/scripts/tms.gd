@@ -3608,8 +3608,20 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			## flagged behavioral difference from the old sampled version).
 			var exact_result: Dictionary = _first_exact_crossing_in_leg(leg_start, leg_end, leg_length, reference_force, represented_members)
 			if exact_result["hit_found"]:
-				via_points.insert(leg_i, exact_result["via_point"])
-				via_point_members.insert(leg_i, exact_result["member_name"])
+				## PLATE-MULTI-VIA-POINT (tether-taut-route-solver,
+				## plate-multi-via-point task) -- exact_result["via_points"]
+				## is now potentially MORE than one point for the SAME
+				## member (see _first_exact_crossing_in_leg's own header
+				## comment and _bounded_plate_via_point_insertion): for
+				## posts/edges this is still always exactly one point,
+				## unchanged from before. Inserted in order at leg_i,
+				## leg_i+1, ... so they land between leg_start and
+				## leg_end in the same travel order
+				## _bounded_plate_via_point_insertion itself produced.
+				var new_via_points: Array = exact_result["via_points"]
+				for i in range(new_via_points.size()):
+					via_points.insert(leg_i + i, new_via_points[i])
+					via_point_members.insert(leg_i + i, exact_result["member_name"])
 				represented_members[exact_result["member_name"]] = true
 				found_new = true
 				break
@@ -3806,6 +3818,24 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 ## and exactly, rather than replicating a sampling-order artifact of the
 ## check it replaces.
 ##
+## PLATE-MULTI-VIA-POINT (tether-taut-route-solver, plate-multi-via-point
+## task) -- returns "via_points" (PLURAL, an Array[Vector3]), not a
+## single point, because a single via-point per member turned out to be
+## architecturally insufficient for large plate-like members
+## (TopFrameCollision/BasePlatformCollision): this branch's own live-
+## flight-log analysis confirmed real (exact-intersection-confirmed, not
+## sampling-artifact) residual crossings in a meaningful fraction of
+## plate-member cases even after the single plate-edge-routed via-point
+## was placed. Because represented_members (above) prevents this
+## function from ever revisiting the SAME member on a later Phase A
+## round, that residual crossing would otherwise never get a second
+## chance -- unlike default's own _find_via_points, whose leg-by-leg walk
+## incidentally re-discovers and re-inserts the same member up to 4
+## times. See _bounded_plate_via_point_insertion's own comment for the
+## bounded loop that closes this gap, ONLY for is_plate_like members --
+## posts/edges below always return exactly one point, byte-identical to
+## this function's own pre-plate-multi-via-point behavior.
+##
 ## leg_start_local/leg_end_local are in the ROPE'S OWN LOCAL frame (same
 ## convention every other via-point-walk call site already uses);
 ## leg_length is this leg's own allocated visual length (from
@@ -3831,12 +3861,107 @@ func _first_exact_crossing_in_leg(leg_start_local: Vector3, leg_end_local: Vecto
 				continue
 
 		var exit_point_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
+		var via_points_world: Array[Vector3]
 		if member["is_plate_like"]:
 			var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
 			exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, used_half_extents, true, member["thin_axis"], dir_local)
-		var via_world: Vector3 = member_transform * exit_point_local
-		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world, "member_name": member["name"]}
+			via_points_world = _bounded_plate_via_point_insertion(leg_start_world, leg_end_world, leg_length, reference_force, member, member_transform * exit_point_local)
+		else:
+			via_points_world = [member_transform * exit_point_local]
+
+		var via_points_rope_local: Array[Vector3] = []
+		for p_world in via_points_world:
+			via_points_rope_local.append(global_transform.affine_inverse() * p_world)
+		return {"hit_found": true, "via_points": via_points_rope_local, "member_name": member["name"]}
 	return {"hit_found": false}
+
+
+## Bounded plate multi-via-point insertion (tether-taut-route-solver,
+## plate-multi-via-point task) -- see _first_exact_crossing_in_leg's own
+## comment for the full motivation. ONLY called for is_plate_like members
+## (call site above) -- posts/edges never reach this function at all, so
+## it cannot change their behavior; that's a structural guarantee from
+## the call site's own `if member["is_plate_like"]:` gate, not just this
+## function's own intent.
+##
+## Re-tests BOTH resulting sub-legs (leg_start->first via-point,
+## via-point->leg_end, and further splits as more points are added)
+## against the RAW (unmargined) box -- if any sub-leg still crosses,
+## places ONE more via-point on the WORST (first found) still-crossing
+## sub-leg by reusing the exact same two-step mechanism the first via-
+## point already used: CatenarySolver.leg_crosses_box_exact for the
+## exact crossing point on that sub-leg, then _closest_point_on_box_
+## boundary_3d (same helper, same is_plate_like/thin_axis routing) for
+## the plate-edge refinement -- no new placement method invented, per
+## task instruction. Repeats against the newly split legs.
+##
+## Capped at PLATE_VIA_POINT_INSERTION_CAP (3) TOTAL via-points for this
+## member (matching the fixed, non-adaptive termination-bound style
+## find_taut_via_points_sag_aware's own Layer 1<->Layer 2 interleave
+## above already uses -- a plain loop-count cap, not a while-loop
+## chasing full convergence). If a sub-leg is STILL crossing once the
+## cap is reached, this function stops and returns whatever via-points
+## it has -- it does NOT loop further, and does NOT claim the route is
+## clear when it isn't: no field here asserts "clear," and the actual
+## clearance NUMBER (_compute_taut_route_clearance, called later in the
+## pipeline from these exact same via-points) will report the true,
+## still-possibly-negative result honestly, exactly as it already does
+## for any other unresolved crossing.
+##
+## sub-leg length: uses the SAME leg_length the caller was given for the
+## WHOLE original (pre-split) leg, for every sub-leg's own crossing
+## check -- a deliberate, disclosed approximation (each real sub-leg is
+## shorter than the original, so this allocates MORE slack to the check
+## than the sub-leg will actually get once Phase A's own next round
+## re-runs _compute_piecewise_split_multi on the full, updated polyline
+## -- i.e. this errs toward finding MORE residual crossings than the
+## true final route would have, not fewer, which is the safe direction
+## for a "should another via-point be inserted" gate). The FINAL route's
+## real per-leg length allocation always comes from that later,
+## authoritative split -- this function only decides placement, never
+## reports a length-accurate shape of its own.
+const PLATE_VIA_POINT_INSERTION_CAP: int = 3
+
+func _bounded_plate_via_point_insertion(leg_start_world: Vector3, leg_end_world: Vector3, leg_length: float, reference_force: Vector3, member: Dictionary, first_via_point_world: Vector3) -> Array[Vector3]:
+	var member_transform: Transform3D = member["transform"]
+	var member_transform_inverse: Transform3D = member["transform_inverse"]
+	var half_extents: Vector3 = member["half_extents"]
+	var thin_axis: int = member["thin_axis"]
+
+	var via_points: Array[Vector3] = [first_via_point_world]
+
+	while via_points.size() < PLATE_VIA_POINT_INSERTION_CAP:
+		var sub_leg_points: Array[Vector3] = [leg_start_world]
+		sub_leg_points.append_array(via_points)
+		sub_leg_points.append(leg_end_world)
+
+		var worst_sub_leg_i: int = -1
+		var worst_entry_point: Vector3 = Vector3.ZERO
+		for sub_i in range(sub_leg_points.size() - 1):
+			var sub_start: Vector3 = sub_leg_points[sub_i]
+			var sub_end: Vector3 = sub_leg_points[sub_i + 1]
+			var sub_result: Dictionary = CatenarySolver.leg_crosses_box_exact(sub_start, sub_end, leg_length, reference_force, member_transform_inverse, half_extents)
+			if sub_result["crosses"]:
+				worst_sub_leg_i = sub_i
+				worst_entry_point = sub_result["entry_point"]
+				break
+
+		if worst_sub_leg_i < 0:
+			## Every sub-leg now clears the raw box -- done, converged
+			## before hitting the cap. This is the common case (see this
+			## function's own header comment): most plate approaches
+			## only ever need this loop's FIRST iteration (0 extra
+			## points beyond the one the caller already placed).
+			break
+
+		var sub_start: Vector3 = sub_leg_points[worst_sub_leg_i]
+		var sub_end: Vector3 = sub_leg_points[worst_sub_leg_i + 1]
+		var new_point_local: Vector3 = member_transform_inverse * worst_entry_point
+		var dir_local: Vector3 = member_transform.basis.inverse() * (sub_end - sub_start)
+		new_point_local = _closest_point_on_box_boundary_3d(new_point_local, half_extents, true, thin_axis, dir_local)
+		via_points.insert(worst_sub_leg_i, member_transform * new_point_local)
+
+	return via_points
 
 
 ## Exit-point computation (see _find_via_points' own header comment for
