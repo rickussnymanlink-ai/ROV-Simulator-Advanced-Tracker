@@ -4766,6 +4766,108 @@ static func _compute_piecewise_split_multi(polyline: Array[Vector3], visual_leng
 	return {"leg_n": leg_n, "leg_lengths": leg_lengths}
 
 
+## Weighted variant of _compute_piecewise_split_multi above (tether-taut-
+## route-solver, weighted-split follow-up) -- STANDALONE, not called by
+## any live consumer. _simulate_rope's own reference-curve/wrap-aware-
+## reseed calls still use the original, completely unmodified
+## _compute_piecewise_split_multi above; this exists only to test a
+## specific, mechanistically-confirmed hypothesis via the comparison
+## harness (--rope-test-taut-solver-shape-compare).
+##
+## MECHANISM CONFIRMED (not inferred from correlation -- read directly
+## from _compute_piecewise_split_multi's own code above): that function's
+## length allocation is PURELY `visual_length * leg_dists[i] / total_dist`,
+## where total_dist is the SUM of every leg's own straight-line distance
+## across the WHOLE polyline. Every leg competes for a share of the same
+## fixed visual_length pool in proportion to its own raw distance. Adding
+## MORE legs -- e.g. representing one obstacle with several closely-
+## clustered via-points instead of one, live's own _find_via_points
+## pattern -- adds more terms to total_dist, diluting the share every
+## OTHER leg gets, even when the added legs are geometrically tiny. Since
+## a leg's catenary SAG is driven by (allocated length - its own straight
+## distance), under-allocating the route's big legs measurably reduces
+## how much they can sag relative to a polyline that represents the same
+## obstacle with fewer (or one) via-point instead -- confirmed directly
+## as the root cause of the arc-length/clearance differences between
+## live's repeated-member sequences and the new solver's flat ones
+## (see this branch's own report for the full derivation and the 14-
+## event data this fix is validated against).
+##
+## FIX TESTED HERE: weight each leg's contribution to the competing total
+## by how much genuine FORWARD PROGRESS it makes along the route's own
+## overall direction (anchor -> end) -- a plain cosine projection of the
+## leg's own direction onto that overall direction, clamped to
+## [WEIGHTED_SPLIT_MIN_WEIGHT, 1.0]. A leg that advances substantially
+## toward `end` keeps close to its full, unweighted distance and
+## competes for length-share exactly as today. A leg that's mostly a
+## sideways or backward micro-adjustment -- exactly what a spurious
+## repeated-via-point zigzag produces, since consecutive near-coincident
+## via-points for the same obstacle bounce back and forth rather than
+## making forward progress -- gets discounted toward a small floor
+## instead of competing on equal footing with the legs that actually
+## carry the route's own real span. Deliberately computed from plain leg
+## geometry and the route's own anchor/end ONLY -- no special-casing on
+## member names, via-point count, or "is this the same obstacle as the
+## last via-point": a genuinely-needed multi-point wrap (e.g. tracing a
+## believable curved detour around a wide corner, where each successive
+## via-point still advances meaningfully toward `end`) keeps its full
+## share under this rule exactly as a single-via-point detour would;
+## only near-zero/backward-progress legs -- the artifact case -- get
+## discounted. WEIGHTED_SPLIT_MIN_WEIGHT (not 0.0) keeps every leg's
+## allocated length strictly positive regardless of direction, so a
+## fully backward-facing degenerate leg still gets a small, valid,
+## nonzero length rather than a zero/negative one a catenary solve can't
+## use.
+##
+## Known, disclosed limitation shared with the original, unweighted
+## function above (not a new gap introduced here): neither version
+## floors a leg's allocated length at its own straight-line distance, so
+## a near-taut polyline (visual_length only barely exceeding the
+## polyline's own total distance) could in principle allocate a leg less
+## length than its own straight span requires. Not observed in any of
+## this branch's own test scenarios (all real payout/sag scenarios carry
+## substantial slack), and sharing the exact same limitation the
+## existing, already-shipping function has rather than introducing a
+## new, asymmetric risk.
+const WEIGHTED_SPLIT_MIN_WEIGHT: float = 0.05
+
+static func _compute_piecewise_split_multi_weighted(polyline: Array[Vector3], visual_length: float, anchor: Vector3, end: Vector3) -> Dictionary:
+	var leg_count: int = polyline.size() - 1
+	var overall_vec: Vector3 = end - anchor
+	var overall_length: float = overall_vec.length()
+	var overall_dir: Vector3 = (overall_vec / overall_length) if overall_length > 0.0001 else Vector3.ZERO
+
+	var leg_dists: Array[float] = []
+	var leg_weights: Array[float] = []
+	var total_weighted_dist: float = 0.0
+	for i in range(leg_count):
+		var leg_vec: Vector3 = polyline[i + 1] - polyline[i]
+		var d: float = leg_vec.length()
+		leg_dists.append(d)
+		var weight: float = 1.0
+		if overall_dir != Vector3.ZERO and d > 0.0001:
+			weight = clampf(leg_vec.normalized().dot(overall_dir), WEIGHTED_SPLIT_MIN_WEIGHT, 1.0)
+		leg_weights.append(weight)
+		total_weighted_dist += d * weight
+	total_weighted_dist = maxf(total_weighted_dist, 0.0001)
+
+	var n_target_total: int = ROPE_POINT_COUNT + leg_count - 1
+	var leg_lengths: Array[float] = []
+	var leg_n: Array[int] = []
+	var n_allocated: int = 0
+	for i in range(leg_count):
+		var length_i: float = visual_length * (leg_dists[i] * leg_weights[i]) / total_weighted_dist
+		leg_lengths.append(length_i)
+		var n_i: int
+		if i == leg_count - 1:
+			n_i = clampi(n_target_total - n_allocated, 2, ROPE_POINT_COUNT - 1)
+		else:
+			n_i = clampi(roundi(float(n_target_total) * length_i / visual_length), 2, ROPE_POINT_COUNT - 1)
+		leg_n.append(n_i)
+		n_allocated += n_i
+	return {"leg_n": leg_n, "leg_lengths": leg_lengths, "leg_weights": leg_weights}
+
+
 ## DENSE_SAMPLES_PER_LEG -- internal resolution each leg's own catenary
 ## gets solved at BEFORE the whole multi-leg curve is resampled down to
 ## ROPE_POINT_COUNT by GLOBAL arc length (see _solve_piecewise_catenary_
