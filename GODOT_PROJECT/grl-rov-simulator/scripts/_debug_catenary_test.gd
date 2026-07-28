@@ -70,7 +70,96 @@ func _ready() -> void:
 	)
 
 	print("[CATENARY_TEST] RESULT=DONE")
+
+	if "--catenary-box-test" in OS.get_cmdline_user_args():
+		_run_box_tests()
 	get_tree().quit()
+
+
+## leg_crosses_box_exact validation (tether-taut-route-solver, exact-
+## intersection task) -- --catenary-box-test, separate flag from the
+## Case 1-3 baseline above so this doesn't disturb that existing,
+## already-diffed regression output. Cross-validates the new exact
+## primitive against a BRUTE-FORCE, very-high-resolution sampled
+## reference (2000 points -- far finer than CROSSING_DETECTION_SAMPLE_
+## COUNT_MAX's own 48, close enough to ground truth for this check's own
+## purposes) rather than hand-derived catenary numbers, since that's a
+## more reliable way to catch a real implementation bug than trusting
+## hand arithmetic on a cosh curve.
+func _run_box_tests() -> void:
+	print("")
+	print("[CATENARY_BOX_TEST] === Case A: box directly in the sag, unambiguous penetration ===")
+	## Same anchors/current-free rope as Case 1 above (20m span, 30m
+	## rope -- real, sizable sag). Box centered on the curve's own
+	## midpoint (x=10, symmetric anchors -> deepest sag directly below
+	## the midpoint), half-extents big enough that brute force is
+	## unambiguously deep inside it.
+	_run_box_case(Vector3(0, 0, 0), Vector3(20, 0, 0), 30.0, 0.0, 0.0,
+		Transform3D(Basis.IDENTITY, Vector3(10, -8, 0)), Vector3(2, 2, 2))
+
+	print("[CATENARY_BOX_TEST] === Case B: box far from the curve, unambiguous clear ===")
+	_run_box_case(Vector3(0, 0, 0), Vector3(20, 0, 0), 30.0, 0.0, 0.0,
+		Transform3D(Basis.IDENTITY, Vector3(10, 50, 0)), Vector3(2, 2, 2))
+
+	print("[CATENARY_BOX_TEST] === Case C: box straddling the curve's own boundary (close call) ===")
+	## Same curve as A/B; half-extents shrunk and positioned so the box's
+	## own edge sits close to the curve's actual sag depth -- exercises
+	## the bisection root-finding itself, not just an obviously-inside or
+	## obviously-outside case.
+	_run_box_case(Vector3(0, 0, 0), Vector3(20, 0, 0), 30.0, 0.0, 0.0,
+		Transform3D(Basis.IDENTITY, Vector3(10, -8.6, 0)), Vector3(1.5, 0.3, 1.5))
+
+	print("[CATENARY_BOX_TEST] === Case D: asymmetric (nonzero h_offset), same current-parallel-to-span setup as Case 3 ===")
+	_run_box_case(Vector3(0, 0, 0), Vector3(18.5, 0, 0), 28.5, 4.0, 90.0,
+		Transform3D(Basis.IDENTITY, Vector3(17, -6, 0)), Vector3(1.5, 1.5, 1.5))
+
+	print("[CATENARY_BOX_TEST] === Case E: same curve as A, box given a NON-IDENTITY rotation (validates the basis-only vector transform path, not just axis-aligned boxes) ===")
+	var rotated_box_transform: Transform3D = Transform3D(Basis(Vector3(0, 1, 0), deg_to_rad(35.0)), Vector3(10, -8, 0))
+	_run_box_case(Vector3(0, 0, 0), Vector3(20, 0, 0), 30.0, 0.0, 0.0,
+		rotated_box_transform, Vector3(2, 2, 2))
+
+	print("[CATENARY_BOX_TEST] RESULT=DONE")
+
+
+func _run_box_case(anchor_a: Vector3, anchor_b: Vector3, rope_length: float, current_strength: float, current_direction_degrees: float, box_transform: Transform3D, box_half_extents: Vector3) -> void:
+	var effective_force: Vector3 = CatenarySolver.compute_effective_force(GRAVITY_ACCEL, current_strength, current_direction_degrees)
+	var box_transform_inverse: Transform3D = box_transform.affine_inverse()
+
+	var exact_result: Dictionary = CatenarySolver.leg_crosses_box_exact(anchor_a, anchor_b, rope_length, effective_force, box_transform_inverse, box_half_extents)
+
+	## Brute-force reference: 2000-point dense sample, per-point signed
+	## box clearance (same formula tms.gd's own _point_to_box_clearance
+	## uses -- reimplemented locally rather than imported, matching this
+	## file's own "zero dependency on tms.gd" isolation rule stated at
+	## the top of this file), take the min.
+	const BRUTE_FORCE_POINTS: int = 2000
+	var brute_points: PackedVector3Array = CatenarySolver.solve(anchor_a, anchor_b, rope_length, effective_force, BRUTE_FORCE_POINTS)
+	var min_clearance: float = INF
+	var min_clearance_x_index: int = -1
+	for i in range(brute_points.size()):
+		var local_p: Vector3 = box_transform_inverse * brute_points[i]
+		var abs_p: Vector3 = Vector3(absf(local_p.x), absf(local_p.y), absf(local_p.z))
+		var per_axis: Vector3 = box_half_extents - abs_p
+		var clearance: float
+		if per_axis.x > 0.0 and per_axis.y > 0.0 and per_axis.z > 0.0:
+			clearance = -minf(per_axis.x, minf(per_axis.y, per_axis.z))
+		else:
+			var excess: Vector3 = Vector3(maxf(abs_p.x - box_half_extents.x, 0.0), maxf(abs_p.y - box_half_extents.y, 0.0), maxf(abs_p.z - box_half_extents.z, 0.0))
+			clearance = excess.length()
+		if clearance < min_clearance:
+			min_clearance = clearance
+			min_clearance_x_index = i
+
+	var brute_force_crosses: bool = min_clearance < 0.0
+	var agree: bool = exact_result["crosses"] == brute_force_crosses
+	print("[CATENARY_BOX_TEST] exact_crosses=%s brute_force_crosses=%s (brute_force_min_clearance=%.5f at sample %d/%d) AGREE=%s%s" % [
+		exact_result["crosses"], brute_force_crosses, min_clearance, min_clearance_x_index, BRUTE_FORCE_POINTS, agree,
+		"" if agree else "  <<< MISMATCH",
+	])
+	if exact_result["crosses"]:
+		var entry_local: Vector3 = box_transform_inverse * (exact_result["entry_point"] as Vector3)
+		print("[CATENARY_BOX_TEST] exact entry_point=%s (box-local=%s)" % [exact_result["entry_point"], entry_local])
+	print("")
 
 
 func _run_case(anchor_a: Vector3, anchor_b: Vector3, rope_length: float, current_strength: float, current_direction_degrees: float) -> void:

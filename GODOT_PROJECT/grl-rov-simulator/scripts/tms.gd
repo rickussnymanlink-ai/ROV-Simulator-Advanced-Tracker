@@ -1491,6 +1491,32 @@ func _update_live_clearance(points: PackedVector3Array) -> void:
 ## is exactly why _apply_wrap_safety_pass exists and stays untouched
 ## regardless of which router is active, not a new problem this task
 ## introduces).
+## EXACT crossing check added (tether-taut-route-solver, exact-
+## intersection task) -- this is the function that actually produced the
+## live flight test's own reported parallel_clearance numbers, including
+## the negative-while-default-stayed-positive instances that motivated
+## this task. Per LEG of the polyline, per member, CatenarySolver.
+## leg_crosses_box_exact (see that function's own header comment for the
+## full plane-clip + bisection algorithm) tests the leg's exact closed-
+## form catenary shape directly against the box -- never discretizing it
+## into samples first, so a confirmed crossing here is a REAL, exact
+## penetration, not a sampling artifact, and a confirmed-clear leg/member
+## pair genuinely never crosses anywhere along its own continuous domain.
+##
+## Scope, stated plainly (see this branch's own report for the full
+## reasoning): the exact test settles the CROSSING/negative-vs-positive
+## DECISION exactly -- that is the actual defect this task fixes, per
+## the live flight test's own finding. It does NOT attempt to find the
+## single deepest point of penetration when a crossing IS confirmed
+## (entry_clearance below is read at the exact confirmed ENTRY point,
+## a real negative number, not necessarily the most-negative point along
+## the whole penetrating region) -- and for a leg/member pair the exact
+## test confirms is genuinely clear everywhere, this function falls back
+## to the OLD sampled-curve min-distance approach (still built from
+## _solve_piecewise_catenary_multi's own curve, unchanged) to produce a
+## continuous "how much margin" reading, since precision of an ALREADY-
+## exactly-confirmed-clear margin was never what tonight's finding was
+## about.
 func _update_parallel_taut_clearance(anchor: Vector3, end: Vector3, total_length: float, reference_force: Vector3) -> void:
 	if not _parallel_taut_result.get("found", false):
 		_parallel_taut_clearance_meters = INF
@@ -1501,19 +1527,46 @@ func _update_parallel_taut_clearance(anchor: Vector3, end: Vector3, total_length
 	polyline.append_array(_parallel_taut_result["via_points"])
 	polyline.append(end)
 	var split: Dictionary = _compute_piecewise_split_multi(polyline, total_length)
-	var curve: PackedVector3Array = _solve_piecewise_catenary_multi(polyline, total_length, reference_force, split)
+	var leg_lengths: Array = split["leg_lengths"]
 
 	var min_clearance: float = INF
 	var closest_member_name: String = ""
-	for i in range(curve.size()):
-		var point_world: Vector3 = global_transform * curve[i]
+
+	for leg_i in range(polyline.size() - 1):
+		var leg_start: Vector3 = polyline[leg_i]
+		var leg_end: Vector3 = polyline[leg_i + 1]
+		var leg_length: float = maxf(float(leg_lengths[leg_i]), leg_start.distance_to(leg_end))
+		var leg_start_world: Vector3 = global_transform * leg_start
+		var leg_end_world: Vector3 = global_transform * leg_end
+
 		for member in _wrap_members:
-			var local_point: Vector3 = (member["transform_inverse"] as Transform3D) * point_world
-			var result: Dictionary = _point_to_box_clearance(local_point, member["half_extents"])
-			var clearance: float = result["clearance"]
-			if clearance < min_clearance:
-				min_clearance = clearance
-				closest_member_name = member["name"]
+			var member_transform_inverse: Transform3D = member["transform_inverse"]
+			var half_extents: Vector3 = member["half_extents"]
+			var result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, half_extents)
+			if result["crosses"]:
+				var entry_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
+				var entry_clearance: Dictionary = _point_to_box_clearance(entry_local, half_extents)
+				if entry_clearance["clearance"] < min_clearance:
+					min_clearance = entry_clearance["clearance"]
+					closest_member_name = member["name"]
+
+	## Fallback -- see this function's own header comment on scope. Only
+	## runs when NO leg/member pair above confirmed a real crossing (the
+	## whole route is exactly confirmed clear everywhere), in which case
+	## the old sampled-curve min-distance reading is still a reasonable,
+	## honest "how much margin" number for the HUD/log.
+	if is_inf(min_clearance):
+		var curve: PackedVector3Array = _solve_piecewise_catenary_multi(polyline, total_length, reference_force, split)
+		for i in range(curve.size()):
+			var point_world: Vector3 = global_transform * curve[i]
+			for member in _wrap_members:
+				var local_point: Vector3 = (member["transform_inverse"] as Transform3D) * point_world
+				var result: Dictionary = _point_to_box_clearance(local_point, member["half_extents"])
+				var clearance: float = result["clearance"]
+				if clearance < min_clearance:
+					min_clearance = clearance
+					closest_member_name = member["name"]
+
 	_parallel_taut_clearance_meters = min_clearance
 	_parallel_taut_clearance_member_name = closest_member_name
 
@@ -3434,18 +3487,18 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			## remaining_length) against a degenerate leg-length/straight-
 			## distance mismatch.
 			var leg_length: float = maxf(float(leg_lengths[leg_i]), leg_start.distance_to(leg_end))
-			var sample_count: int = clampi(int(leg_length / CROSSING_DETECTION_METERS_PER_SAMPLE) + 2, CROSSING_DETECTION_SAMPLE_COUNT_MIN, CROSSING_DETECTION_SAMPLE_COUNT_MAX)
-			var leg_curve: PackedVector3Array = CatenarySolver.solve(leg_start, leg_end, leg_length, reference_force, sample_count)
-
-			for seg_i in range(leg_curve.size() - 1):
-				var seg_result: Dictionary = _first_crossing_in_segment(global_transform * leg_curve[seg_i], global_transform * leg_curve[seg_i + 1], Vector3.ZERO)
-				if seg_result["hit_found"] and not represented_members.has(seg_result["member_name"]):
-					via_points.insert(leg_i, seg_result["via_point"])
-					via_point_members.insert(leg_i, seg_result["member_name"])
-					represented_members[seg_result["member_name"]] = true
-					found_new = true
-					break
-			if found_new:
+			## EXACT curve check (tether-taut-route-solver, exact-
+			## intersection task) -- replaces the old CatenarySolver.solve()
+			## + per-sample _first_crossing_in_segment loop that used to sit
+			## here (see _first_exact_crossing_in_leg's own header comment
+			## for the full rationale/algorithm and the one deliberate,
+			## flagged behavioral difference from the old sampled version).
+			var exact_result: Dictionary = _first_exact_crossing_in_leg(leg_start, leg_end, leg_length, reference_force, represented_members)
+			if exact_result["hit_found"]:
+				via_points.insert(leg_i, exact_result["via_point"])
+				via_point_members.insert(leg_i, exact_result["member_name"])
+				represented_members[exact_result["member_name"]] = true
+				found_new = true
 				break
 
 		if not found_new:
@@ -3602,6 +3655,73 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 		## it just exited.
 		var exit_result: Dictionary = _compute_exit_point_3d(seg_a, seg_b, half_extents, tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS, member["is_plate_like"], member["thin_axis"])
 		var via_world: Vector3 = member_transform * exit_result["exit_point"]
+		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world, "member_name": member["name"]}
+	return {"hit_found": false}
+
+
+## Exact curve-vs-box crossing test for ONE leg (tether-taut-route-solver,
+## exact-intersection task) -- CURVE-CHECK counterpart to
+## _first_crossing_in_segment above, called from find_taut_via_points_
+## sag_aware's own Phase A. Replaces the old CatenarySolver.solve() +
+## per-sample _first_crossing_in_segment loop that used to sit at Phase
+## A's own curve-check site: CatenarySolver.leg_crosses_box_exact (see
+## that function's own header comment in catenary_solver.gd for the full
+## plane-clip + bisection algorithm) tests the leg's exact closed-form
+## catenary shape directly against each member's box, never discretizing
+## it into samples first -- this is what actually fixes the sampled-
+## curve defect this branch's live-flight test found.
+##
+## Mirrors _first_crossing_in_segment's own margined-then-unmargined-
+## fallback and plate-edge-routing behavior (CROSSING_DETECTION_MARGIN_
+## METERS, _closest_point_on_box_boundary_3d) so the returned via-point
+## carries the same clearance margin/plate-edge quality a straight-line
+## hit would, not a bare zero-margin surface point -- see
+## _compute_exit_point_3d's own comment for why that margin is required,
+## not cosmetic.
+##
+## Deliberately narrower than pure bug-for-bug parity with the OLD
+## sampled version in one respect, flagged rather than silently changed:
+## represented_members is skipped INSIDE this function's own _wrap_members
+## walk (the first not-yet-represented member whose curve crosses
+## ANYWHERE on the leg, in _wrap_members' own priority order), rather
+## than reproducing the old per-sample loop's order-dependent quirk
+## (which could, for an already-represented member's box overlapping
+## only PART of a leg, in principle stop checking before a later sample
+## would have found a different, unrepresented member). This function
+## answers the actually-intended question -- "does this leg need a via-
+## point for some obstacle it doesn't already have one for" -- directly
+## and exactly, rather than replicating a sampling-order artifact of the
+## check it replaces.
+##
+## leg_start_local/leg_end_local are in the ROPE'S OWN LOCAL frame (same
+## convention every other via-point-walk call site already uses);
+## leg_length is this leg's own allocated visual length (from
+## _compute_piecewise_split_multi's own leg_lengths, the same value the
+## old sampled version fed to CatenarySolver.solve).
+func _first_exact_crossing_in_leg(leg_start_local: Vector3, leg_end_local: Vector3, leg_length: float, reference_force: Vector3, represented_members: Dictionary) -> Dictionary:
+	var leg_start_world: Vector3 = global_transform * leg_start_local
+	var leg_end_world: Vector3 = global_transform * leg_end_local
+	for member in _wrap_members:
+		if represented_members.has(member["name"]):
+			continue
+		var member_transform: Transform3D = member["transform"]
+		var member_transform_inverse: Transform3D = member["transform_inverse"]
+		var half_extents: Vector3 = member["half_extents"]
+
+		var margined_half_extents: Vector3 = half_extents + Vector3.ONE * CROSSING_DETECTION_MARGIN_METERS
+		var result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, margined_half_extents)
+		var used_half_extents: Vector3 = margined_half_extents
+		if not result["crosses"]:
+			result = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, half_extents)
+			used_half_extents = half_extents
+			if not result["crosses"]:
+				continue
+
+		var exit_point_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
+		if member["is_plate_like"]:
+			var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
+			exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, used_half_extents, true, member["thin_axis"], dir_local)
+		var via_world: Vector3 = member_transform * exit_point_local
 		return {"hit_found": true, "via_point": global_transform.affine_inverse() * via_world, "member_name": member["name"]}
 	return {"hit_found": false}
 
