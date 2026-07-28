@@ -1115,6 +1115,63 @@ var live_clearance_meters: float = INF
 ## reading.
 var live_clearance_member_name: String = ""
 
+## LIVE GUI TESTING (tether-taut-route-solver) -- master enable for the
+## parallel taut-path solver comparison. OFF by default; same @export-
+## toggle pattern as bend_target_from_reference_curve/endpoint_sign_
+## correction_enabled elsewhere in this file (a plain editor-Inspector
+## toggle, not a runtime keybind -- this is the "turn the whole
+## experimental feature on for a testing session" switch, flipped once
+## before/during play via the TMS node's own Inspector panel, same as
+## every other rollback toggle on this branch). When true,
+## find_taut_via_points_sag_aware (see that function's own header
+## comment) runs every frame ALONGSIDE the completely untouched
+## _find_via_points call below, storing its result in
+## _parallel_taut_result (and the resulting reference-curve clearance in
+## _parallel_taut_clearance_meters/_parallel_taut_clearance_member_name,
+## computed the same way _update_live_clearance computes live_clearance_
+## meters/live_clearance_member_name below) for the HUD/manual-flight-log
+## to read -- purely observational on its own. Does NOT change what
+## drives the visible rope unless taut_solver_drive_visible_rope (below)
+## is ALSO on. Zero cost when false: the entire block this gates is
+## skipped.
+@export var taut_solver_parallel_enabled: bool = false
+## Only has any effect when taut_solver_parallel_enabled is also true.
+## OFF by default. When true, the VISIBLE rope's reference-curve/wrap-
+## aware-reseed target (and RovState.wrap_detour_length_meters) come
+## from find_taut_via_points_sag_aware's own output instead of
+## _find_via_points' -- see _simulate_rope's own comment at the swap
+## site for exactly what this does and doesn't touch. Flippable LIVE via
+## the toggle_taut_solver_drive input action (Q), not just at scene-load
+## time -- see _process below for where that keypress is read (same
+## "poll every frame, no signal" convention _update_base_platform_collision
+## already uses).
+##
+## CRITICAL SAFETY GUARANTEE, stated explicitly and confirmed by
+## construction, not just by intent: this toggle does NOT touch, gate,
+## disable, or otherwise affect _apply_segment_wrap_correction or
+## _apply_wrap_safety_pass in any way. Both still run every single
+## frame, unconditionally, testing _rope_points directly against
+## _wrap_members -- neither function reads `obstacle`, `reference_curve`,
+## or any variable this toggle changes. Swapping which dictionary feeds
+## the SOFT reference-curve blend target/reseed shape can never bypass
+## that hard, unconditional per-frame correction; an actual rope-point
+## penetration is caught and corrected the same way today regardless of
+## which router is active. See this branch's own live-GUI-testing report
+## for the explicit code-level confirmation of this claim.
+@export var taut_solver_drive_visible_rope: bool = false
+## Observational only -- see taut_solver_parallel_enabled's own comment.
+## Set every frame _simulate_rope runs while that toggle is on; empty
+## ({}) otherwise, so a reader can tell "toggle is off" from "toggle is
+## on but nothing computed yet this frame" at a glance.
+var _parallel_taut_result: Dictionary = {}
+## Mirrors live_clearance_meters/live_clearance_member_name above, but
+## for the PARALLEL solver's own reference curve instead of the live
+## rope's actual settled points -- see _update_parallel_taut_clearance's
+## own comment. INF/"" (same "no reading yet" convention) whenever
+## taut_solver_parallel_enabled is off.
+var _parallel_taut_clearance_meters: float = INF
+var _parallel_taut_clearance_member_name: String = ""
+
 ## Same --tether-debug flag rov_controller.gd/structure_selector.gd
 ## read, checked independently here per this project's established
 ## per-script debug-flag convention -- gates the once-a-second sag
@@ -1276,6 +1333,17 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	## LIVE GUI TESTING (tether-taut-route-solver) -- toggle_taut_solver_
+	## drive (Q) flips taut_solver_drive_visible_rope at runtime, so which
+	## router feeds the visible rope can be switched mid-flight without
+	## touching the editor -- same "poll every frame, no signal" pattern
+	## _update_base_platform_collision below already uses for RovState.
+	## docked. Only has any observable effect once taut_solver_parallel_
+	## enabled is ALSO on (see that export's own comment) -- pressing Q
+	## with the master switch off just flips a var nothing reads yet,
+	## harmless either way.
+	if Input.is_action_just_pressed("toggle_taut_solver_drive"):
+		taut_solver_drive_visible_rope = not taut_solver_drive_visible_rope
 	_update_tether_visual(delta)
 	_update_base_platform_collision()
 
@@ -1387,6 +1455,67 @@ func _update_live_clearance(points: PackedVector3Array) -> void:
 				closest_member_name = member["name"]
 	live_clearance_meters = min_clearance
 	live_clearance_member_name = closest_member_name
+
+
+## LIVE GUI TESTING (tether-taut-route-solver) -- parallel-solver
+## counterpart to _update_live_clearance above. That function measures
+## clearance against the ROPE'S OWN ACTUAL, already-corrected points
+## (_rope_points, post safety-pass); this one measures clearance against
+## the PARALLEL SOLVER'S OWN REFERENCE CURVE instead -- i.e. what the
+## new router's route/sag decision would look like BEFORE any live per-
+## segment correction ever touches it, the same thing _find_via_points'
+## own reference_curve represents for the default router (see
+## _simulate_rope's own reference_curve local). Deliberately does NOT
+## read _rope_points and does NOT write anything _simulate_rope's own
+## physics/routing/correction passes read -- purely a second, parallel
+## "what would this route look like" readout, exactly like
+## live_clearance_meters is for the default one. Solves Layer 2
+## (_compute_piecewise_split_multi/_solve_piecewise_catenary_multi) fresh
+## here, same as the comparison harness (--rope-test-taut-solver-shape-
+## compare) already does headlessly -- this is the live-GUI equivalent of
+## that same read, not a new computation path.
+##
+## BUG FOUND AND FIXED while building this (tether-taut-route-solver,
+## live-GUI-testing task): _point_to_box_clearance's own "clearance"
+## field is ALREADY signed (negative = penetrating -- see that
+## function's own code), so this reads it completely unmodified, exactly
+## as _update_live_clearance above already does. An EARLIER version of
+## the comparison harness's own equivalent helper
+## (_debug_rope_test.gd's _min_clearance) re-negated this value whenever
+## penetrating was true, flipping a real penetration to read as a
+## positive, safe-looking number -- found and fixed as part of this same
+## task, before this new live readout could inherit the same bug. See
+## this task's own report for the full disclosure, including what it
+## revealed once fixed (both routers' own reference curves DO dip
+## negative at some sampled moments in current-bearing scenarios -- this
+## is exactly why _apply_wrap_safety_pass exists and stays untouched
+## regardless of which router is active, not a new problem this task
+## introduces).
+func _update_parallel_taut_clearance(anchor: Vector3, end: Vector3, total_length: float, reference_force: Vector3) -> void:
+	if not _parallel_taut_result.get("found", false):
+		_parallel_taut_clearance_meters = INF
+		_parallel_taut_clearance_member_name = ""
+		return
+
+	var polyline: Array[Vector3] = [anchor]
+	polyline.append_array(_parallel_taut_result["via_points"])
+	polyline.append(end)
+	var split: Dictionary = _compute_piecewise_split_multi(polyline, total_length)
+	var curve: PackedVector3Array = _solve_piecewise_catenary_multi(polyline, total_length, reference_force, split)
+
+	var min_clearance: float = INF
+	var closest_member_name: String = ""
+	for i in range(curve.size()):
+		var point_world: Vector3 = global_transform * curve[i]
+		for member in _wrap_members:
+			var local_point: Vector3 = (member["transform_inverse"] as Transform3D) * point_world
+			var result: Dictionary = _point_to_box_clearance(local_point, member["half_extents"])
+			var clearance: float = result["clearance"]
+			if clearance < min_clearance:
+				min_clearance = clearance
+				closest_member_name = member["name"]
+	_parallel_taut_clearance_meters = min_clearance
+	_parallel_taut_clearance_member_name = closest_member_name
 
 
 ## Single-point-vs-single-AABB clearance, in the box's own local space
@@ -1784,6 +1913,29 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## detour-distance block needs the FULL polyline distance through
 	## every via-point the walk found, not just a single leg.
 	var obstacle: Dictionary = _find_via_points(anchor, end, total_length, reference_force)
+	## LIVE GUI TESTING (tether-taut-route-solver) -- see
+	## taut_solver_parallel_enabled/taut_solver_drive_visible_rope's own
+	## comments near their declaration for the full design/safety
+	## reasoning; summarized here at the actual swap site. _find_via_points
+	## above is called EVERY frame regardless, completely unmodified --
+	## this block never touches it, only optionally substitutes what
+	## `obstacle` (a plain local variable) points to AFTERWARD, for
+	## everything below that reads it (detour_polyline, the reference-
+	## curve/wrap-aware-reseed blocks further down, and
+	## RovState.wrap_detour_length_meters). Both find_taut_via_points_
+	## sag_aware's return dict and _find_via_points' own share the two
+	## keys ("found", "via_points") anything downstream of this point
+	## actually reads (confirmed by grepping every `obstacle[` site in
+	## this file) -- a safe drop-in swap, not a partial/lossy one.
+	if taut_solver_parallel_enabled:
+		_parallel_taut_result = find_taut_via_points_sag_aware(anchor, end, total_length, reference_force)
+		_update_parallel_taut_clearance(anchor, end, total_length, reference_force)
+		if taut_solver_drive_visible_rope:
+			obstacle = _parallel_taut_result
+	else:
+		_parallel_taut_result = {}
+		_parallel_taut_clearance_meters = INF
+		_parallel_taut_clearance_member_name = ""
 	## detour_polyline -- anchor, then every via-point the walk placed
 	## (in travel order, empty if none), then end. Built once here and
 	## reused by both the seed block and the reference-curve block below

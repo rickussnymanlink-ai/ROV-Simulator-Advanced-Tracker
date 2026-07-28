@@ -288,6 +288,20 @@ var _no_ease_by_depth: bool = false
 ## meant to validate against.
 var _bend_target_from_reference: bool = false
 
+## --rope-test-taut-solver-parallel / --rope-test-taut-solver-drive
+## (tether-taut-route-solver, live-GUI-testing task) -- headless CLI
+## overrides for tms.gd's own taut_solver_parallel_enabled/
+## taut_solver_drive_visible_rope exports, same `_tms.set(...)`-at-test-
+## start mechanism every other rollback toggle on this branch already
+## uses -- lets the live-wiring itself (parallel compute, and the
+## drive-swap at the obstacle assignment site) be verified headlessly
+## before ever touching the actual GUI/keybind, not just asserted to
+## work. --rope-test-taut-solver-drive implies --rope-test-taut-solver-
+## parallel (driving without the parallel computation running at all
+## would be meaningless), so it sets both.
+var _taut_solver_parallel_override: bool = false
+var _taut_solver_drive_override: bool = false
+
 ## --rope-test-taut-solver-compare (tether-taut-route-solver, stage 1) --
 ## OBSERVATIONAL ONLY, never wired into what actually drives the
 ## simulation. Each idle tick this test runs, calls tms.gd's new
@@ -520,6 +534,11 @@ func _ready() -> void:
 			_bend_target_from_reference = true
 		elif arg == "--rope-test-taut-solver-compare":
 			_taut_solver_compare = true
+		elif arg == "--rope-test-taut-solver-parallel":
+			_taut_solver_parallel_override = true
+		elif arg == "--rope-test-taut-solver-drive":
+			_taut_solver_parallel_override = true
+			_taut_solver_drive_override = true
 		elif arg == "--rope-test-taut-solver-shape-compare":
 			_taut_solver_compare = true
 			_taut_shape_compare = true
@@ -751,6 +770,10 @@ func _process(delta: float) -> void:
 			_tms.set("segment_correction_ease_by_depth", false)
 		if _bend_target_from_reference:
 			_tms.set("bend_target_from_reference_curve", true)
+		if _taut_solver_parallel_override:
+			_tms.set("taut_solver_parallel_enabled", true)
+		if _taut_solver_drive_override:
+			_tms.set("taut_solver_drive_visible_rope", true)
 		## Continuous mode starts perfectly taut (zero slack) and grows
 		## from there every frame below, rather than jumping straight
 		## to _slack -- that's the whole point of this mode, reproducing
@@ -1189,13 +1212,30 @@ static func _max_point_diff(curve_a: PackedVector3Array, curve_b: PackedVector3A
 	return max_diff
 
 
+## BUG FOUND AND FIXED (tether-taut-route-solver, live-GUI-testing task):
+## _point_to_box_clearance's own "clearance" field is ALREADY signed --
+## negative when penetrating (see that function's own code: it returns
+## -minf(...) of three guaranteed-positive per-axis margins specifically
+## so the sign carries the penetrating/clear distinction), positive
+## (excess.length()) otherwise. This function's own PREVIOUS version
+## re-negated that value again whenever penetrating=true, flipping a
+## real penetration to read as a POSITIVE, safe-looking number -- the
+## exact opposite of this function's own stated intent ("signed --
+## negative means penetrating") and of every live consumer's own
+## convention (_update_live_clearance in tms.gd uses result["clearance"]
+## completely unmodified). No test run across this branch's own prior
+## reports ever printed a negative value, so no PAST conclusion is known
+## to have been affected by this -- but the bug was real and would have
+## silently hidden a genuine penetration as "safe" had one ever occurred
+## in a tested curve, which matters now specifically because this same
+## pattern is being reused for the live in-game HUD/log clearance
+## readout this task adds -- fixed here before that reuse, not after.
 func _min_clearance(curve: PackedVector3Array, member_transform_inverse: Transform3D, global_xform: Transform3D, half_extents: Vector3) -> float:
 	var min_clearance: float = INF
 	for p in curve:
 		var local_p: Vector3 = member_transform_inverse * (global_xform * p)
 		var c: Dictionary = _tms.call("_point_to_box_clearance", local_p, half_extents)
-		var signed_clearance: float = (-c["clearance"]) if c["penetrating"] else c["clearance"]
-		min_clearance = minf(min_clearance, signed_clearance)
+		min_clearance = minf(min_clearance, c["clearance"])
 	return min_clearance
 
 

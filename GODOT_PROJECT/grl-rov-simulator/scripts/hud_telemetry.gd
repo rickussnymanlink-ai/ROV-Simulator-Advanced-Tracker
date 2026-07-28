@@ -68,6 +68,10 @@ extends Control
 ## eyeballing the 3D view.
 @export var position_label_path: NodePath
 @export var rel_tms_label_path: NodePath
+## LIVE GUI TESTING (tether-taut-route-solver) -- shows which router is
+## actually driving the visible rope this frame. See
+## _update_taut_solver_mode_readout's own comment for the three states.
+@export var taut_solver_mode_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -153,6 +157,7 @@ var tether_safety_pass_label: Label
 var repeat_offender_label: Label
 var position_label: Label
 var rel_tms_label: Label
+var taut_solver_mode_label: Label
 
 var _rov: Node3D
 var _tms: Node
@@ -303,6 +308,7 @@ func _ready() -> void:
 	repeat_offender_label = get_node(repeat_offender_label_path)
 	position_label = get_node(position_label_path)
 	rel_tms_label = get_node(rel_tms_label_path)
+	taut_solver_mode_label = get_node(taut_solver_mode_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -400,6 +406,7 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 	_update_clearance_readout(delta)
+	_update_taut_solver_mode_readout()
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix) -- live tether-
@@ -533,6 +540,36 @@ func _format_worst_label(label: Label, prefix: String, value: float, member: Str
 ## tms.gd's own MIN_VISIBLE_LENGTH early-return, which resets
 ## live_clearance_meters but, being simulation code, is deliberately
 ## NOT touched here to also reset _last_direct_distance).
+## LIVE GUI TESTING (tether-taut-route-solver) -- three states, checked
+## against tms.gd's own taut_solver_parallel_enabled/taut_solver_drive_
+## visible_rope exports directly (reflection, same pattern every other
+## readout in this file already uses for tms.gd state):
+##   1. Parallel solver off entirely -- "ROUTER: DEFAULT", dim/idle
+##      color, the ordinary state with zero of this task's own code
+##      doing anything.
+##   2. Parallel solver on, but NOT driving the visible rope -- "ROUTER:
+##      DEFAULT (comparing)", still dim/idle -- the new solver is
+##      computing every frame in the background (see tms.gd's own
+##      _parallel_taut_result/_parallel_taut_clearance_meters), but the
+##      visible rope is still the completely unmodified default router.
+##   3. Parallel solver on AND driving -- "ROUTER: NEW SOLVER -- LIVE",
+##      the one state that actually changes what's on screen, given a
+##      bright, hard-to-miss color so it's never mistaken for the
+##      default/safe state at a glance.
+func _update_taut_solver_mode_readout() -> void:
+	var parallel_enabled: bool = _tms.get("taut_solver_parallel_enabled")
+	var driving: bool = _tms.get("taut_solver_drive_visible_rope")
+	if not parallel_enabled:
+		taut_solver_mode_label.text = "ROUTER: DEFAULT"
+		taut_solver_mode_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
+	elif not driving:
+		taut_solver_mode_label.text = "ROUTER: DEFAULT (comparing)"
+		taut_solver_mode_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
+	else:
+		taut_solver_mode_label.text = "ROUTER: NEW SOLVER -- LIVE"
+		taut_solver_mode_label.add_theme_color_override("font_color", TURNS_WARNING_COLOR)
+
+
 func _update_wrap_status_readout(live: float) -> void:
 	if is_inf(live):
 		tether_wrap_status_label.text = "WRAP: --\nROUTE -- / STRAIGHT --"
@@ -684,7 +721,7 @@ func _open_manual_flight_log(part_index: int) -> void:
 	_manual_log_line_count = 0
 	if _manual_log_file != null:
 		_manual_log_file.store_line("=== MANUAL FLIGHT LOG (part %d) === session start %s" % [part_index, _manual_log_base_timestamp])
-		_manual_log_file.store_line("Columns: [WALL clock][T+session-seconds] EVENT depth alt hdg tether pos clearance member wrap safety_pass safety_pass_total repeat_offender")
+		_manual_log_file.store_line("Columns: [WALL clock][T+session-seconds] EVENT depth alt hdg tether pos clearance member wrap safety_pass safety_pass_total repeat_offender taut_solver(parallel_via_points parallel_members parallel_clearance parallel_clearance_member)")
 		_manual_log_file.flush()
 	else:
 		push_warning("hud_telemetry.gd: could not open manual flight log at %s (error %d) -- this session will not be logged to file" % [log_path, FileAccess.get_open_error()])
@@ -743,12 +780,42 @@ func _write_manual_log_line(event_label: String, live: float, live_member: Strin
 	var worst: Dictionary = _compute_worst_repeat_offender()
 	var repeat_offender_field: String = "--" if worst["count"] <= 0 else "%s(%dx)" % [worst["member"], worst["count"]]
 
+	## LIVE GUI TESTING (tether-taut-route-solver) -- the new solver's own
+	## PARALLEL via-point/clearance data, recorded on the SAME line as the
+	## live default router's own fields above, every time a line is
+	## written (FRAME or MARKER) -- so a flight run with the drive toggle
+	## OFF still captures full comparison data in the background (this
+	## data was computed regardless, by tms.gd's own taut_solver_parallel_
+	## enabled block, whether or not it's driving anything), and a flight
+	## with it ON captures what actually got driven. taut_solver=OFF when
+	## tms.gd's own master toggle is off (no parallel computation ran this
+	## frame at all -- distinct from "ran but found nothing", which prints
+	## a real via_points=0). driving=YES/NO reflects taut_solver_drive_
+	## visible_rope, i.e. whether THIS frame's visible rope actually came
+	## from the parallel result or the still-fully-independent default one.
+	var parallel_enabled: bool = _tms.get("taut_solver_parallel_enabled")
+	var taut_solver_field: String
+	if not parallel_enabled:
+		taut_solver_field = "taut_solver=OFF"
+	else:
+		var parallel_result: Dictionary = _tms.get("_parallel_taut_result")
+		var parallel_via_points: Array = parallel_result.get("via_points", [])
+		var parallel_members: Array = parallel_result.get("via_point_members", [])
+		var parallel_clearance: float = _tms.get("_parallel_taut_clearance_meters")
+		var parallel_clearance_member: String = _tms.get("_parallel_taut_clearance_member_name")
+		var parallel_clearance_field: String = "--" if is_inf(parallel_clearance) else "%.4fm" % parallel_clearance
+		var parallel_member_field: String = parallel_clearance_member if parallel_clearance_member != "" else "--"
+		var driving: bool = _tms.get("taut_solver_drive_visible_rope")
+		taut_solver_field = "taut_solver=ON(driving=%s) parallel_via_points=%d parallel_members=%s parallel_clearance=%s parallel_clearance_member=\"%s\"" % [
+			"YES" if driving else "NO", parallel_via_points.size(), parallel_members, parallel_clearance_field, parallel_member_field,
+		]
+
 	_manual_log_file.store_line(
-		"[WALL %s][T+%.3fs] %-6s depth=%.2fm alt=%.2fm hdg=%05.1f tether=%.2fm pos=(%.2f,%.2f,%.2f) clearance=%s member=\"%s\" wrap=%s safety_pass=%s safety_pass_total=%d repeat_offender=%s" % [
+		"[WALL %s][T+%.3fs] %-6s depth=%.2fm alt=%.2fm hdg=%05.1f tether=%.2fm pos=(%.2f,%.2f,%.2f) clearance=%s member=\"%s\" wrap=%s safety_pass=%s safety_pass_total=%d repeat_offender=%s %s" % [
 			Time.get_datetime_string_from_system(), _session_elapsed_seconds, event_label,
 			RovState.depth_meters, RovState.altitude_meters, RovState.heading_degrees, RovState.tether_length_meters,
 			pos.x, pos.y, pos.z, clearance_field, member_field,
-			wrap_field, safety_pass_field, safety_pass_total, repeat_offender_field,
+			wrap_field, safety_pass_field, safety_pass_total, repeat_offender_field, taut_solver_field,
 		]
 	)
 	## Flushed after every write -- same crash/force-quit reasoning as
