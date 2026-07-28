@@ -1086,7 +1086,7 @@ func _run_taut_solver_compare() -> void:
 			if same_member_set and live_members.size() != new_members.size():
 				_taut_shape_compare_last_checked_live_signature = live_signature
 				var live_via_points: Array = _tms.get("_prev_via_points_local")
-				_run_taut_solver_shape_compare(anchor_local, end_local, total_length, reference_force, live_via_points, new_result["via_points"])
+				_run_taut_solver_shape_compare(anchor_local, end_local, total_length, reference_force, live_via_points, new_result["via_points"], live_members)
 	_taut_compare_was_diff = currently_diff
 
 
@@ -1099,7 +1099,7 @@ func _run_taut_solver_compare() -> void:
 ## length, per-member clearance, point-by-point shape) -- not just
 ## whether the INPUT via-point lists differ, which _run_taut_solver_
 ## compare already reports on its own.
-func _run_taut_solver_shape_compare(anchor_local: Vector3, end_local: Vector3, total_length: float, reference_force: Vector3, live_via_points: Array, new_via_points: Array) -> void:
+func _run_taut_solver_shape_compare(anchor_local: Vector3, end_local: Vector3, total_length: float, reference_force: Vector3, live_via_points: Array, new_via_points: Array, live_members: Array) -> void:
 	var live_polyline: Array[Vector3] = [anchor_local]
 	for p in live_via_points:
 		live_polyline.append(p)
@@ -1114,39 +1114,43 @@ func _run_taut_solver_shape_compare(anchor_local: Vector3, end_local: Vector3, t
 	var live_curve: PackedVector3Array = _tms.call("_solve_piecewise_catenary_multi", live_polyline, total_length, reference_force, live_split)
 	var new_split: Dictionary = _tms.call("_compute_piecewise_split_multi", new_polyline, total_length)
 	var new_curve: PackedVector3Array = _tms.call("_solve_piecewise_catenary_multi", new_polyline, total_length, reference_force, new_split)
-	## Weighted-split follow-up (see _compute_piecewise_split_multi_weighted's
-	## own comment in tms.gd for the full mechanism/motivation): recomputes
-	## LIVE's own polyline through the SAME, otherwise-unchanged
-	## _solve_piecewise_catenary_multi, but using the weighted split
-	## instead of the plain one -- tests directly whether correcting the
-	## allocation formula (not the via-point count) closes the gap against
-	## the flat sequence's own (already correctly-allocated, since it has
-	## no clustering to dilute) curve.
+	## Weighted-split follow-up #1 (GLOBAL reference direction, see
+	## _compute_piecewise_split_multi_weighted's own comment in tms.gd) --
+	## kept for side-by-side reference: found to overcorrect, moving
+	## FURTHER from new_curve, not closer (see this branch's own report).
 	var live_weighted_split: Dictionary = _tms.call("_compute_piecewise_split_multi_weighted", live_polyline, total_length, anchor_local, end_local)
 	var live_weighted_curve: PackedVector3Array = _tms.call("_solve_piecewise_catenary_multi", live_polyline, total_length, reference_force, live_weighted_split)
+	## Weighted-split follow-up #2 (LOCAL, per-cluster reference -- see
+	## _compute_piecewise_split_multi_local_weighted's own comment in
+	## tms.gd) -- the actual thing being validated this task.
+	var live_local_weighted_split: Dictionary = _tms.call("_compute_piecewise_split_multi_local_weighted", live_polyline, live_members, total_length)
+	var live_local_weighted_curve: PackedVector3Array = _tms.call("_solve_piecewise_catenary_multi", live_polyline, total_length, reference_force, live_local_weighted_split)
 
 	var live_curve_length: float = _curve_length(live_curve)
 	var new_curve_length: float = _curve_length(new_curve)
 	var live_weighted_curve_length: float = _curve_length(live_weighted_curve)
+	var live_local_weighted_curve_length: float = _curve_length(live_local_weighted_curve)
 
-	## Point-by-point shape diff -- all three curves are resampled to the
-	## SAME ROPE_POINT_COUNT at GLOBAL uniform arc length by
+	## Point-by-point shape diff -- all curves are resampled to the SAME
+	## ROPE_POINT_COUNT at GLOBAL uniform arc length by
 	## _solve_piecewise_catenary_multi itself, so index i refers to the
-	## same relative fraction along the route in all three -- a direct
+	## same relative fraction along the route in all of them -- a direct
 	## index-for-index distance is a meaningful shape comparison, not an
 	## apples-to-oranges one.
 	var max_point_diff: float = _max_point_diff(live_curve, new_curve)
 	var max_point_diff_weighted: float = _max_point_diff(live_weighted_curve, new_curve)
+	var max_point_diff_local_weighted: float = _max_point_diff(live_local_weighted_curve, new_curve)
 
-	print("[SHAPE_COMPARE] t=%.2fs live_via_points=%d new_via_points=%d live_curve_length=%.4f new_curve_length=%.4f live_weighted_curve_length=%.4f length_diff=%.6f length_diff_weighted=%.6f max_point_diff=%.4f max_point_diff_weighted=%.4f" % [
-		_elapsed, live_via_points.size(), new_via_points.size(), live_curve_length, new_curve_length, live_weighted_curve_length,
-		absf(live_curve_length - new_curve_length), absf(live_weighted_curve_length - new_curve_length), max_point_diff, max_point_diff_weighted,
+	print("[SHAPE_COMPARE] t=%.2fs live_via_points=%d new_via_points=%d live_curve_length=%.4f new_curve_length=%.4f live_weighted_curve_length=%.4f live_local_weighted_curve_length=%.4f length_diff=%.6f length_diff_weighted=%.6f length_diff_local_weighted=%.6f max_point_diff=%.4f max_point_diff_weighted=%.4f max_point_diff_local_weighted=%.4f" % [
+		_elapsed, live_via_points.size(), new_via_points.size(), live_curve_length, new_curve_length, live_weighted_curve_length, live_local_weighted_curve_length,
+		absf(live_curve_length - new_curve_length), absf(live_weighted_curve_length - new_curve_length), absf(live_local_weighted_curve_length - new_curve_length),
+		max_point_diff, max_point_diff_weighted, max_point_diff_local_weighted,
 	])
 
 	## Per-member minimum clearance (signed -- negative means penetrating)
-	## across every point of EACH of the three curves, for every
-	## _wrap_members entry -- not just the ones either sequence happened
-	## to place a via-point for.
+	## across every point of EACH curve, for every _wrap_members entry --
+	## not just the ones either sequence happened to place a via-point
+	## for.
 	var members: Array = _tms.get("_wrap_members")
 	var global_xform: Transform3D = (_tms as Node3D).global_transform
 	for member in members:
@@ -1156,15 +1160,18 @@ func _run_taut_solver_shape_compare(anchor_local: Vector3, end_local: Vector3, t
 		var live_min_clearance: float = _min_clearance(live_curve, member_transform_inverse, global_xform, half_extents)
 		var new_min_clearance: float = _min_clearance(new_curve, member_transform_inverse, global_xform, half_extents)
 		var live_weighted_min_clearance: float = _min_clearance(live_weighted_curve, member_transform_inverse, global_xform, half_extents)
+		var live_local_weighted_min_clearance: float = _min_clearance(live_local_weighted_curve, member_transform_inverse, global_xform, half_extents)
 
 		## Only print a line per member if the ORIGINAL two curves' own
 		## clearance against it actually differed meaningfully (matching
 		## the prior report's own threshold, so the same members get
-		## reported here), or either is penetrating -- always includes
-		## the weighted value alongside so the gap-closing question can be
+		## reported here), or any is penetrating -- always includes both
+		## weighted variants alongside so the gap-closing question can be
 		## read directly off this one line.
 		if absf(live_min_clearance - new_min_clearance) > 0.1 or live_min_clearance < 0.0 or new_min_clearance < 0.0:
-			print("[SHAPE_COMPARE] member=%s live_min_clearance=%.4f live_weighted_min_clearance=%.4f new_min_clearance=%.4f" % [member["name"], live_min_clearance, live_weighted_min_clearance, new_min_clearance])
+			print("[SHAPE_COMPARE] member=%s live_min_clearance=%.4f live_weighted_min_clearance=%.4f live_local_weighted_min_clearance=%.4f new_min_clearance=%.4f" % [
+				member["name"], live_min_clearance, live_weighted_min_clearance, live_local_weighted_min_clearance, new_min_clearance,
+			])
 
 
 static func _curve_length(curve: PackedVector3Array) -> float:

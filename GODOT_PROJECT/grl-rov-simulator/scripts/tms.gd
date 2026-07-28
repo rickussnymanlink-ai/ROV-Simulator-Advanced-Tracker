@@ -4868,6 +4868,110 @@ static func _compute_piecewise_split_multi_weighted(polyline: Array[Vector3], vi
 	return {"leg_n": leg_n, "leg_lengths": leg_lengths, "leg_weights": leg_weights}
 
 
+## LOCAL-reference variant of _compute_piecewise_split_multi_weighted
+## above (tether-taut-route-solver, weighted-split follow-up #2) --
+## STANDALONE, not called by any live consumer. The global version above
+## was tested and found to overcorrect broadly: weighting every leg by
+## its alignment with the WHOLE ROUTE's anchor->end direction penalizes
+## a genuine obstacle detour almost as much as an artifact zigzag, since
+## a real detour necessarily deviates from that same global line too --
+## that deviation is the entire point of a detour. See this branch's own
+## report for the full negative result (11 of 12 tested events got
+## WORSE, not better, under the global version).
+##
+## Fix tried here: reference each leg against a LOCAL chord instead of
+## the global route direction. For each maximal run of 2+ CONSECUTIVE
+## via-points sharing the same member name (a "cluster" -- exactly
+## live's own repeated-member pattern, e.g. [TopFrame,TopFrame,TopFrame,
+## TopFrame]), compute that cluster's own ENTRY point (its first via-
+## point) and EXIT point (its last via-point), and weight only the legs
+## STRICTLY BETWEEN consecutive via-points of that SAME cluster by their
+## own alignment with the cluster's own entry->exit chord -- not the
+## whole route's direction. Every other leg (the leg carrying the route
+## INTO the cluster's first via-point, the leg carrying it OUT of the
+## cluster's last via-point, and every leg outside any cluster entirely,
+## which is every leg in the common single-via-point-per-member case)
+## keeps weight 1.0, unchanged from today's plain, unweighted formula.
+##
+## Why this shouldn't reduce to the same failure mode: a genuine multi-
+## point wrap (several via-points smoothly, monotonically tracing a
+## believable path around one large obstacle) has each of its own
+## internal legs roughly PARALLEL to that same cluster's own net entry-
+## exit displacement, by definition of "smoothly progressing" -- so it
+## self-consistently scores close to weight 1.0 against its OWN local
+## reference, unlike the global version, which compared it against a
+## mismatched whole-route direction it was never trying to align with.
+## Only a genuine bounce-back-on-itself zigzag (an internal leg's own
+## direction diverging from, or opposing, its own cluster's net
+## displacement) gets discounted. Known, disclosed limitation: a
+## 2-via-point cluster has exactly one internal leg, which trivially
+## aligns with its own entry->exit chord (weight always ~1, no discount
+## possible in that specific case) -- not observed to bind on any real
+## data gathered on this branch so far, since every live cluster
+## characterized here has been a 4-via-point run (3 internal legs, real
+## room to discriminate), but a real gap in the scheme's own generality,
+## not silently assumed away.
+static func _compute_piecewise_split_multi_local_weighted(polyline: Array[Vector3], via_point_members: Array, visual_length: float) -> Dictionary:
+	var leg_count: int = polyline.size() - 1
+	var leg_dists: Array[float] = []
+	for i in range(leg_count):
+		leg_dists.append(polyline[i].distance_to(polyline[i + 1]))
+
+	var leg_weights: Array[float] = []
+	for i in range(leg_count):
+		leg_weights.append(1.0)
+
+	## Cluster scan -- via_point_members[k] corresponds to polyline[k+1]
+	## (polyline[0] is anchor, polyline[1] is via_point_members[0]'s own
+	## point, etc.).
+	var vp_count: int = via_point_members.size()
+	var cluster_start: int = 0
+	while cluster_start < vp_count:
+		var cluster_end: int = cluster_start
+		while cluster_end + 1 < vp_count and via_point_members[cluster_end + 1] == via_point_members[cluster_start]:
+			cluster_end += 1
+		if cluster_end > cluster_start:
+			var entry_point: Vector3 = polyline[cluster_start + 1]
+			var exit_point: Vector3 = polyline[cluster_end + 1]
+			var local_vec: Vector3 = exit_point - entry_point
+			var local_len: float = local_vec.length()
+			var local_dir: Vector3 = (local_vec / local_len) if local_len > 0.0001 else Vector3.ZERO
+			## Internal legs only: from polyline[cluster_start+1] to
+			## polyline[cluster_start+2], ..., polyline[cluster_end] to
+			## polyline[cluster_end+1] -- leg indices cluster_start+1
+			## through cluster_end inclusive. The leg INTO polyline[
+			## cluster_start+1] (index cluster_start) and the leg OUT OF
+			## polyline[cluster_end+1] (index cluster_end+1) are
+			## deliberately left untouched at weight 1.0.
+			for leg_idx in range(cluster_start + 1, cluster_end + 1):
+				var leg_vec: Vector3 = polyline[leg_idx + 1] - polyline[leg_idx]
+				var d: float = leg_vec.length()
+				if local_dir != Vector3.ZERO and d > 0.0001:
+					leg_weights[leg_idx] = clampf(leg_vec.normalized().dot(local_dir), WEIGHTED_SPLIT_MIN_WEIGHT, 1.0)
+		cluster_start = cluster_end + 1
+
+	var total_weighted_dist: float = 0.0
+	for i in range(leg_count):
+		total_weighted_dist += leg_dists[i] * leg_weights[i]
+	total_weighted_dist = maxf(total_weighted_dist, 0.0001)
+
+	var n_target_total: int = ROPE_POINT_COUNT + leg_count - 1
+	var leg_lengths: Array[float] = []
+	var leg_n: Array[int] = []
+	var n_allocated: int = 0
+	for i in range(leg_count):
+		var length_i: float = visual_length * (leg_dists[i] * leg_weights[i]) / total_weighted_dist
+		leg_lengths.append(length_i)
+		var n_i: int
+		if i == leg_count - 1:
+			n_i = clampi(n_target_total - n_allocated, 2, ROPE_POINT_COUNT - 1)
+		else:
+			n_i = clampi(roundi(float(n_target_total) * length_i / visual_length), 2, ROPE_POINT_COUNT - 1)
+		leg_n.append(n_i)
+		n_allocated += n_i
+	return {"leg_n": leg_n, "leg_lengths": leg_lengths, "leg_weights": leg_weights}
+
+
 ## DENSE_SAMPLES_PER_LEG -- internal resolution each leg's own catenary
 ## gets solved at BEFORE the whole multi-leg curve is resampled down to
 ## ROPE_POINT_COUNT by GLOBAL arc length (see _solve_piecewise_catenary_
