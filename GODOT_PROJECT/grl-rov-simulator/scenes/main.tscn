@@ -2023,6 +2023,7 @@ script = ExtResource("20_tms")
 rov_path = NodePath("../ROV")
 tether_line_path = NodePath("TetherLine")
 seabed_path = NodePath("../Seabed")
+taut_solver_parallel_enabled = true
 
 [node name="BasePlatformCollision" type="CollisionShape3D" parent="TMS" groups=["structure_wrap_posts"]]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1125, 0)
