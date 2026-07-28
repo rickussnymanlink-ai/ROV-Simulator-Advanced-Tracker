@@ -315,6 +315,31 @@ var _taut_compare_any_oscillation: bool = false
 var _taut_compare_last_logged_signature: String = ""
 var _taut_compare_was_diff: bool = false
 
+## --rope-test-taut-solver-shape-compare (tether-taut-route-solver,
+## Direction-1 follow-up): resolves the one open question the Direction-1
+## report left unanswered -- does live's own repeated-member via-point
+## sequence (e.g. [TopFrame,TopFrame,TopFrame,TopFrame]) do anything the
+## new sag-aware solver's flatter, single-instance sequence doesn't, or
+## is the repetition purely an artifact of _find_via_points' own forward-
+## walk re-discovery behavior? Whenever this tick's live and new via-
+## point-member SEQUENCES differ (see _taut_solver_compare above) but
+## reduce to the SAME SET of distinct members (i.e. the only difference
+## is repetition, not which obstacles are involved), builds BOTH full
+## polylines -- live's own actual Vector3 via-point positions
+## (_prev_via_points_local, not just the member-name list
+## _taut_solver_compare already reads) and the new solver's own
+## Array[Vector3] result -- and feeds EACH through the exact same,
+## UNCHANGED Layer 2 sag solve (_compute_piecewise_split_multi /
+## _solve_piecewise_catenary_multi) real code already uses for the live
+## reference curve, then compares the two resulting curves directly:
+## total arc length, per-member minimum clearance, and point-by-point
+## shape difference. Throttled to fire only when the live SEQUENCE
+## itself changes since the last shape-compare (not every tick this
+## condition holds), so a long sustained repeats-only divergence gets
+## checked a handful of times across a run, not spammed every tick.
+var _taut_shape_compare: bool = false
+var _taut_shape_compare_last_checked_live_signature: String = ""
+
 ## --rope-test-jitter: (tether-hard-pivot, 2026-07-15 live-visual-check
 ## investigation) repro for a symptom the smooth-scripted-sweep
 ## scenarios never exercised -- Snyman drove the ROV live near a
@@ -495,6 +520,9 @@ func _ready() -> void:
 			_bend_target_from_reference = true
 		elif arg == "--rope-test-taut-solver-compare":
 			_taut_solver_compare = true
+		elif arg == "--rope-test-taut-solver-shape-compare":
+			_taut_solver_compare = true
+			_taut_shape_compare = true
 		elif arg == "--rope-test-jitter":
 			_jitter_mode = true
 		elif arg.begins_with("--rope-test-jitter-amplitude="):
@@ -1030,7 +1058,117 @@ func _run_taut_solver_compare() -> void:
 			print("[TAUT_COMPARE] t=%.2fs DIFFERS live=[%s] new=[%s] insert_rounds=%d remove_rounds=%d converged=%s" % [
 				_elapsed, live_signature, new_signature, new_result["insert_rounds"], new_result["remove_rounds"], new_result["converged"],
 			])
+		## Shape-compare trigger -- see _taut_shape_compare's own comment.
+		## Only fires for the SPECIFIC open question this was built to
+		## answer: same underlying member SET, different sequence (i.e.
+		## repetition-only divergence) -- a genuine member-set difference
+		## (the sag-into-obstacle detection gap itself, already reported
+		## on separately) is a different question and not what this
+		## checks.
+		if _taut_shape_compare and live_signature != _taut_shape_compare_last_checked_live_signature:
+			var live_member_set: Dictionary = {}
+			for m in live_members:
+				live_member_set[m] = true
+			var new_member_set: Dictionary = {}
+			for m in new_members:
+				new_member_set[m] = true
+			## Proper SET equality (same distinct members present, order/
+			## duplicates ignored) -- NOT Dictionary.keys() == Dictionary.
+			## keys(), which compares insertion order too and would false-
+			## negative whenever repetition alone shifted which key got
+			## inserted first.
+			var same_member_set: bool = live_member_set.size() == new_member_set.size()
+			if same_member_set:
+				for key in live_member_set.keys():
+					if not new_member_set.has(key):
+						same_member_set = false
+						break
+			if same_member_set and live_members.size() != new_members.size():
+				_taut_shape_compare_last_checked_live_signature = live_signature
+				var live_via_points: Array = _tms.get("_prev_via_points_local")
+				_run_taut_solver_shape_compare(anchor_local, end_local, total_length, reference_force, live_via_points, new_result["via_points"])
 	_taut_compare_was_diff = currently_diff
+
+
+## --rope-test-taut-solver-shape-compare's own deep-dive body -- see that
+## var's own comment for the full motivation. Builds live's own actual
+## polyline (anchor, live_via_points, end) and the new solver's own
+## polyline (anchor, new_via_points, end), runs EACH through the exact
+## same, unchanged Layer 2 sag solve, and reports whether the two
+## resulting curves actually differ in anything that matters (total arc
+## length, per-member clearance, point-by-point shape) -- not just
+## whether the INPUT via-point lists differ, which _run_taut_solver_
+## compare already reports on its own.
+func _run_taut_solver_shape_compare(anchor_local: Vector3, end_local: Vector3, total_length: float, reference_force: Vector3, live_via_points: Array, new_via_points: Array) -> void:
+	var live_polyline: Array[Vector3] = [anchor_local]
+	for p in live_via_points:
+		live_polyline.append(p)
+	live_polyline.append(end_local)
+
+	var new_polyline: Array[Vector3] = [anchor_local]
+	for p in new_via_points:
+		new_polyline.append(p)
+	new_polyline.append(end_local)
+
+	var live_split: Dictionary = _tms.call("_compute_piecewise_split_multi", live_polyline, total_length)
+	var live_curve: PackedVector3Array = _tms.call("_solve_piecewise_catenary_multi", live_polyline, total_length, reference_force, live_split)
+	var new_split: Dictionary = _tms.call("_compute_piecewise_split_multi", new_polyline, total_length)
+	var new_curve: PackedVector3Array = _tms.call("_solve_piecewise_catenary_multi", new_polyline, total_length, reference_force, new_split)
+
+	var live_curve_length: float = 0.0
+	for i in range(live_curve.size() - 1):
+		live_curve_length += live_curve[i].distance_to(live_curve[i + 1])
+	var new_curve_length: float = 0.0
+	for i in range(new_curve.size() - 1):
+		new_curve_length += new_curve[i].distance_to(new_curve[i + 1])
+
+	## Point-by-point shape diff -- both curves are resampled to the SAME
+	## ROPE_POINT_COUNT at GLOBAL uniform arc length by
+	## _solve_piecewise_catenary_multi itself, so index i in each curve
+	## refers to the same relative fraction along the route in both --
+	## a direct index-for-index distance is a meaningful shape comparison,
+	## not an apples-to-oranges one.
+	var max_point_diff: float = 0.0
+	var point_count: int = mini(live_curve.size(), new_curve.size())
+	for i in range(point_count):
+		max_point_diff = maxf(max_point_diff, live_curve[i].distance_to(new_curve[i]))
+
+	print("[SHAPE_COMPARE] t=%.2fs live_via_points=%d new_via_points=%d live_curve_length=%.4f new_curve_length=%.4f length_diff=%.6f max_point_diff=%.4f" % [
+		_elapsed, live_via_points.size(), new_via_points.size(), live_curve_length, new_curve_length, absf(live_curve_length - new_curve_length), max_point_diff,
+	])
+
+	## Per-member minimum clearance (signed -- negative means penetrating)
+	## across every point of EACH curve, for every _wrap_members entry --
+	## not just the ones either sequence happened to place a via-point
+	## for, since the whole question is whether the flatter sequence's
+	## curve secretly grazes something closer than live's repeated-member
+	## curve does.
+	var members: Array = _tms.get("_wrap_members")
+	var global_xform: Transform3D = (_tms as Node3D).global_transform
+	for member in members:
+		var member_transform_inverse: Transform3D = member["transform_inverse"]
+		var half_extents: Vector3 = member["half_extents"]
+
+		var live_min_clearance: float = INF
+		for p in live_curve:
+			var local_p: Vector3 = member_transform_inverse * (global_xform * p)
+			var c: Dictionary = _tms.call("_point_to_box_clearance", local_p, half_extents)
+			var signed_clearance: float = (-c["clearance"]) if c["penetrating"] else c["clearance"]
+			live_min_clearance = minf(live_min_clearance, signed_clearance)
+
+		var new_min_clearance: float = INF
+		for p in new_curve:
+			var local_p2: Vector3 = member_transform_inverse * (global_xform * p)
+			var c2: Dictionary = _tms.call("_point_to_box_clearance", local_p2, half_extents)
+			var signed_clearance2: float = (-c2["clearance"]) if c2["penetrating"] else c2["clearance"]
+			new_min_clearance = minf(new_min_clearance, signed_clearance2)
+
+		## Only print a line per member if the two curves' own clearance
+		## against it actually differs meaningfully, or either one is
+		## penetrating -- otherwise this would print all 12 members every
+		## single shape-compare event for no reason.
+		if absf(live_min_clearance - new_min_clearance) > 0.01 or live_min_clearance < 0.0 or new_min_clearance < 0.0:
+			print("[SHAPE_COMPARE] member=%s live_min_clearance=%.4f new_min_clearance=%.4f" % [member["name"], live_min_clearance, new_min_clearance])
 
 
 func _log_rope_stats() -> void:
