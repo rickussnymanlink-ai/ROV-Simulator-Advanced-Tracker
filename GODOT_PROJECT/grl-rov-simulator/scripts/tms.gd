@@ -909,6 +909,24 @@ const ANCHOR_EXCLUSION_MARGIN_METERS: float = 0.05
 var _prev_end_world_for_sweep: Vector3
 var _has_prev_end_for_sweep: bool = false
 
+## LIVE-CLEARANCE-DRIVEN TRIGGER (tether-taut-route-solver, live-clearance-
+## trigger task) -- NEW-SOLVER-ONLY state, read/written exclusively by
+## find_taut_via_points_sag_aware's own Phase C block (see that function's
+## own comment on why this exists: its Phase A crossing test, above, tests
+## an IDEALIZED reference catenary that this branch's own live-flight-log
+## analysis confirmed can sit outside CROSSING_DETECTION_MARGIN_METERS from
+## a member's real surface while the ACTUAL, physics-simulated rope
+## (live_clearance_meters/live_clearance_member_name) sits well inside it,
+## for as long as 19 continuous seconds in the confirmed repro, with zero
+## compensating via-point). _find_via_points (default) and every other
+## function in this file never read or write these two fields -- confirmed
+## by a full-file grep before commit, see this task's own commit message.
+## Cross-frame (not local to one call) exactly like _prev_end_world_for_
+## sweep above, since "N CONSECUTIVE frames" is meaningless within a
+## single call -- find_taut_via_points_sag_aware runs once per _process().
+var _live_clearance_trigger_streak_member: String = ""
+var _live_clearance_trigger_streak_count: int = 0
+
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
 ## -- segment-based multi-point contact (2026-07-15, replaces the
 ## single hard-pinned via-point from the two prior attempts on this
@@ -3018,6 +3036,28 @@ const CROSSING_DETECTION_METERS_PER_SAMPLE: float = 1.5
 ## replacement for it).
 const CROSSING_DETECTION_MARGIN_METERS: float = 0.3
 ##
+## LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES (tether-taut-route-solver,
+## live-clearance-trigger task) -- find_taut_via_points_sag_aware's own
+## Phase C debounce: how many CONSECUTIVE _process() calls
+## live_clearance_member_name must keep naming the same not-yet-
+## represented member, with live_clearance_meters continuously under
+## CROSSING_DETECTION_MARGIN_METERS, before Phase C forces a via-point
+## for it (see that block's own comment for the full mechanism). _process()
+## runs once per rendered frame (not a fixed physics step), so 5 frames is
+## on the order of 80ms at a typical 60fps -- long enough that one noisy/
+## transient frame (a single-frame live_clearance_meters dip, or the
+## member name flickering between two nearby posts for one frame) can't
+## trigger an insertion on its own, but negligibly short next to the
+## multi-second (up to 19s confirmed) stagnant windows this is meant to
+## catch -- the debounce costs at most a fraction of a second of the
+## existing gap, not a meaningful fraction of it.
+const LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES: int = 5
+##
+## LIVE_CLEARANCE_TRIGGER_MAX_INSERTIONS_PER_CALL -- see Phase C's own
+## comment (find_taut_via_points_sag_aware) for why this is 1, by
+## construction, not a while-loop bound like PLATE_VIA_POINT_INSERTION_CAP.
+const LIVE_CLEARANCE_TRIGGER_MAX_INSERTIONS_PER_CALL: int = 1
+##
 ## Route-continuity hysteresis (tether-hard-pivot, 2026-07-22) -- see
 ## _prev_via_point_members/_prev_via_points_local's own comment for the
 ## fields this drives. Root cause investigation: added a new
@@ -3668,6 +3708,111 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			break
 		visited_removal_signatures[signature] = true
 
+	## ---- Phase C: live-clearance-driven trigger (tether-taut-route-
+	## solver, live-clearance-trigger task) -- NEW-SOLVER-ONLY (this whole
+	## block lives inside find_taut_via_points_sag_aware and touches only
+	## via_points/via_point_members, both local to THIS call --
+	## _find_via_points, default's own routing function, neither calls nor
+	## is called by anything in this block; confirmed by grep, see this
+	## task's own commit message).
+	##
+	## WHY: Phase A above tests an IDEALIZED, quasi-static reference
+	## catenary (leg_crosses_box_exact against reference_force) -- this
+	## branch's own live-flight-log analysis confirmed that curve can sit
+	## outside CROSSING_DETECTION_MARGIN_METERS of a member's real surface
+	## while the ACTUAL, physics-simulated, already-rendered rope
+	## (live_clearance_meters/live_clearance_member_name, computed by
+	## _update_live_clearance against the real _rope_points with NO
+	## margin at all) sits well inside that margin -- for as long as 19
+	## continuous seconds in the confirmed repro (PostBackLeftCollision,
+	## manual_flight_log_20260728_210439.txt, t=502.6-521.6s), with Phase A
+	## above never once finding a crossing to insert against, because on
+	## the idealized curve's own terms there genuinely never was one. This
+	## block is a SEPARATE, ADDITIONAL trigger keyed directly off that
+	## already-computed live measurement -- it does not change Phase A's
+	## own crossing test above in any way.
+	##
+	## MUST run AFTER Phase B, not between Phase A and Phase B -- BUG
+	## FOUND AND FIXED during this task's own validation: an earlier
+	## version of this block ran between Phase A and Phase B (immediately
+	## after Phase A converged). Confirmed via a live headless repro
+	## (--rope-test-taut-solver-parallel against the exact 19s-stagnant
+	## scenario this block exists to fix) that Phase A2 WAS correctly
+	## firing and inserting every call (confirmed via a temporary
+	## [A2_DEBUG_TMP] print showing inserted=true every time), yet the
+	## function's own FINAL RETURNED via_point_members never gained the
+	## member -- Phase B's own removal criterion (_polyline_curve_clear,
+	## the same idealized-curve-vs-margined-box test Phase A itself uses)
+	## necessarily reports "still clear" for removing a via-point that
+	## exists ONLY because the idealized curve never crossed it in the
+	## first place -- so Phase B was silently un-inserting this block's
+	## own work on every single call, before the caller ever saw it.
+	## Running this block AFTER Phase B's own while-loop instead removes
+	## that race entirely: nothing runs after this block that could
+	## reconsider its insertion.
+	##
+	## Runs ONCE per call -- "N consecutive frames" is a cross-CALL concept
+	## (_live_clearance_trigger_streak_member/_count, both declared next to
+	## _prev_end_world_for_sweep, persist across _process() calls the same
+	## way), not something Phase B's own per-call removal loop above needs
+	## to interact with.
+	##
+	## Checks against via_point_members FRESH here (not the Phase-A-time
+	## represented_members dictionary, which Phase B's own removals above
+	## can make stale -- a member Phase A inserted and represented_members
+	## still marks true could have been removed again by Phase B by this
+	## point) -- a member already present in the FINAL via_point_members
+	## list needs no help from this trigger regardless of how it got
+	## there.
+	var currently_represented: Dictionary = {}
+	for existing_member_name in via_point_members:
+		currently_represented[existing_member_name] = true
+	_update_live_clearance_trigger_streak(currently_represented)
+	if (
+		_live_clearance_trigger_streak_member != ""
+		and _live_clearance_trigger_streak_count >= LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES
+		and not currently_represented.has(_live_clearance_trigger_streak_member)
+	):
+		## Bounded exactly like c627a7c's own PLATE_VIA_POINT_INSERTION_CAP,
+		## just a simpler bound: this trigger only ever targets ONE member
+		## (whichever live_clearance_member_name currently names) per call,
+		## so LIVE_CLEARANCE_TRIGGER_MAX_INSERTIONS_PER_CALL is 1 by
+		## construction -- named/asserted here rather than left as an
+		## unstated assumption, per this task's own instruction, even
+		## though (unlike the plate cap's own while-loop) there is no loop
+		## here that could otherwise run away.
+		var insertions_this_call: int = 0
+		var triggered: Dictionary = _try_live_clearance_triggered_insertion(anchor, via_points, end, total_length, reference_force, _live_clearance_trigger_streak_member)
+		if triggered["inserted"]:
+			via_points.insert(triggered["leg_i"], triggered["via_point"])
+			via_point_members.insert(triggered["leg_i"], _live_clearance_trigger_streak_member)
+			insertions_this_call += 1
+		assert(insertions_this_call <= LIVE_CLEARANCE_TRIGGER_MAX_INSERTIONS_PER_CALL)
+		## Deliberately does NOT reset the streak here -- BUG FOUND AND
+		## FIXED during this task's own validation: an earlier version
+		## reset _live_clearance_trigger_streak_member/_count to ""/0
+		## unconditionally right after firing, on the reasoning that a
+		## REPEAT trigger for the same member should need its own fresh
+		## streak. Confirmed via a live headless repro
+		## (--rope-test-taut-solver-parallel) that this made the inserted
+		## via-point FLICKER in and out of the returned via_point_members
+		## every LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES calls instead of
+		## holding steady: since every call rebuilds via_points from
+		## scratch (Phase A starts from an empty array each time -- see
+		## this function's own top), this block's insertion is a SINGLE-
+		## CALL-ONLY effect regardless of what the streak counter does --
+		## resetting it after firing just forced ANOTHER full N-frame wait
+		## before the NEXT call could also insert it, so the post via-
+		## point existed on only 1 call out of every N instead of every
+		## qualifying call. _update_live_clearance_trigger_streak's own
+		## "not qualifies" branch already resets to ""/0 the moment the
+		## underlying condition genuinely stops holding (member changes,
+		## clearance recovers, or the member becomes represented some
+		## other way) -- that is the only reset this needs; once past the
+		## threshold, the streak count simply keeps climbing every
+		## qualifying call, and >= (not ==) above keeps firing on every
+		## one of them, giving continuous coverage for as long as the real
+		## close-approach persists instead of a 1-in-N flicker.
 	return {
 		"found": via_points.size() > 0,
 		"via_points": via_points,
@@ -3677,6 +3822,171 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 		"converged": insert_converged,
 		"oscillation_detected": oscillation_detected,
 	}
+
+
+## Debounce bookkeeping for Phase C above (tether-taut-route-solver,
+## live-clearance-trigger task) -- NEW-SOLVER-ONLY, called from nowhere
+## but find_taut_via_points_sag_aware's own Phase C. Advances
+## _live_clearance_trigger_streak_member/_count by one whenever
+## live_clearance_member_name/live_clearance_meters (this frame's
+## already-computed live-rope reading -- see _update_live_clearance's own
+## comment; one frame stale relative to THIS call, since _update_live_
+## clearance runs after _simulate_rope returns each _process(), same
+## trailing-signal convention RovState.wrap_detour_length_meters and every
+## other via-point-walk output already accepts) still names the SAME
+## not-yet-represented member under CROSSING_DETECTION_MARGIN_METERS,
+## resets to zero the moment either condition breaks (member changes,
+## clearance recovers, or the member becomes represented some other way
+## this same call -- represented_members is built fresh from the FINAL,
+## post-Phase-B via_point_members every call, not a stale Phase-A-time
+## copy, see Phase C's own comment on why that distinction matters).
+func _update_live_clearance_trigger_streak(represented_members: Dictionary) -> void:
+	var qualifies: bool = (
+		live_clearance_member_name != ""
+		and not represented_members.has(live_clearance_member_name)
+		and live_clearance_meters < CROSSING_DETECTION_MARGIN_METERS
+	)
+	if not qualifies:
+		_live_clearance_trigger_streak_member = ""
+		_live_clearance_trigger_streak_count = 0
+		return
+	if _live_clearance_trigger_streak_member == live_clearance_member_name:
+		_live_clearance_trigger_streak_count += 1
+	else:
+		_live_clearance_trigger_streak_member = live_clearance_member_name
+		_live_clearance_trigger_streak_count = 1
+
+
+## Placement for Phase C's triggered member (tether-taut-route-solver,
+## live-clearance-trigger task) -- NEW-SOLVER-ONLY. Deliberately does NOT
+## reproduce _first_exact_crossing_in_leg's own represented_members-skip
+## loop over _wrap_members -- the caller already knows exactly which ONE
+## member to place (member_name, from live_clearance_member_name), so
+## there is nothing to search for.
+##
+## Two-tier placement, in order, reusing the SAME two functions every
+## other via-point placement in this file already uses -- no new geometry
+## invented:
+##   1. CatenarySolver.leg_crosses_box_exact, margined then unmargined,
+##      against EVERY leg of the current polyline -- byte-identical
+##      pattern to _first_exact_crossing_in_leg's own two-step margined/
+##      unmargined call (tms.gd, that function's own body). If any leg's
+##      idealized curve DOES cross this member's box on this exact call
+##      (possible if Phase A's own via-point insertions this round shifted
+##      the polyline enough to newly cross it, even though the member
+##      never won Phase A's own per-round race against whichever other
+##      member got inserted first), its exit_point is used exactly the
+##      way Phase A already uses one, is_plate_like-routed through
+##      _closest_point_on_box_boundary_3d exactly like the plate branch of
+##      _first_exact_crossing_in_leg (this member is always a post/edge in
+##      the confirmed repro, but this stays general rather than assuming
+##      that).
+##   2. If no leg ever crosses (the expected, common case for this
+##      trigger -- see this function's own header on Phase C above for
+##      why: this trigger exists PRECISELY for members whose idealized
+##      curve never crosses, margined or not, which step 1 above will
+##      therefore also (correctly) report as no-crossing on every leg,
+##      every time): fall back to _point_to_box_clearance (the SAME
+##      unmargined point-to-box measurement live_clearance_meters itself
+##      is built from) to find which leg's closer endpoint sits nearest
+##      this member's raw box, then _closest_point_on_box_boundary_3d
+##      (same helper as step 1, same is_plate_like/thin_axis routing) to
+##      refine that endpoint onto the box's own boundary. This is the path
+##      that actually fires in the confirmed 19-second repro -- flagged
+##      explicitly here and in this task's own report, since a strict
+##      reading of "reuse leg_crosses_box_exact's own entry point" alone
+##      cannot fire in that scenario by construction (a margined-box test
+##      is a superset of the unmargined one -- if the idealized curve
+##      never enters box+CROSSING_DETECTION_MARGIN_METERS, it structurally
+##      cannot enter the smaller raw box either), so step 1 alone would be
+##      a no-op for the exact case this task asks the fix to resolve.
+##
+## Returns {"inserted": false} (never partially-applies) if member_name
+## isn't found in _wrap_members at all (should not happen -- it always
+## comes from live_clearance_member_name, itself always a _wrap_members
+## entry's own "name" -- checked anyway rather than trusting that
+## invariant silently) or if via_points/end together somehow produce zero
+## legs (anchor == end, never observed but checked rather than assumed).
+func _try_live_clearance_triggered_insertion(anchor: Vector3, via_points: Array[Vector3], end: Vector3, total_length: float, reference_force: Vector3, member_name: String) -> Dictionary:
+	var member: Dictionary = {}
+	for candidate in _wrap_members:
+		if candidate["name"] == member_name:
+			member = candidate
+			break
+	if member.is_empty():
+		return {"inserted": false}
+
+	var polyline: Array[Vector3] = [anchor]
+	polyline.append_array(via_points)
+	polyline.append(end)
+	if polyline.size() < 2:
+		return {"inserted": false}
+
+	## SAME split Phase A's own leg-length computation uses (tms.gd, Phase
+	## A body's own "leg_length" local) -- a leg's real allocated slack
+	## budget, not its bare straight-line distance, so Tier 1's crossing
+	## test below solves the identical catenary shape Phase A itself would
+	## for this same polyline, not an artificially taut (zero-sag)
+	## approximation of it.
+	var split: Dictionary = _compute_piecewise_split_multi(polyline, total_length)
+	var leg_lengths: Array = split["leg_lengths"]
+
+	var member_transform: Transform3D = member["transform"]
+	var member_transform_inverse: Transform3D = member["transform_inverse"]
+	var half_extents: Vector3 = member["half_extents"]
+	var margined_half_extents: Vector3 = half_extents + Vector3.ONE * CROSSING_DETECTION_MARGIN_METERS
+
+	## ---- Tier 1: exact crossing, same margined/unmargined pattern as
+	## _first_exact_crossing_in_leg ----
+	for leg_i in range(polyline.size() - 1):
+		var leg_start_world: Vector3 = global_transform * polyline[leg_i]
+		var leg_end_world: Vector3 = global_transform * polyline[leg_i + 1]
+		var leg_length: float = maxf(float(leg_lengths[leg_i]), polyline[leg_i].distance_to(polyline[leg_i + 1]))
+		var result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, margined_half_extents)
+		if not result["crosses"]:
+			result = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, half_extents)
+			if not result["crosses"]:
+				continue
+		var exit_point_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
+		if member["is_plate_like"]:
+			var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
+			exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, half_extents, true, member["thin_axis"], dir_local)
+		var via_world: Vector3 = member_transform * exit_point_local
+		return {"inserted": true, "leg_i": leg_i, "via_point": global_transform.affine_inverse() * via_world}
+
+	## ---- Tier 2: no crossing anywhere (the expected case here) -- place
+	## against whichever leg endpoint sits closest to the member's raw
+	## box, same unmargined _point_to_box_clearance live_clearance_meters
+	## itself already uses ----
+	var best_leg_i: int = -1
+	var best_endpoint_local: Vector3 = Vector3.ZERO
+	var best_clearance: float = INF
+	var best_dir_local: Vector3 = Vector3.ZERO
+	for leg_i in range(polyline.size() - 1):
+		var leg_start_world: Vector3 = global_transform * polyline[leg_i]
+		var leg_end_world: Vector3 = global_transform * polyline[leg_i + 1]
+		var start_local: Vector3 = member_transform_inverse * leg_start_world
+		var end_local: Vector3 = member_transform_inverse * leg_end_world
+		var start_clearance: float = (_point_to_box_clearance(start_local, half_extents)["clearance"] as float)
+		var end_clearance: float = (_point_to_box_clearance(end_local, half_extents)["clearance"] as float)
+		var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
+		if start_clearance < best_clearance:
+			best_clearance = start_clearance
+			best_leg_i = leg_i
+			best_endpoint_local = start_local
+			best_dir_local = dir_local
+		if end_clearance < best_clearance:
+			best_clearance = end_clearance
+			best_leg_i = leg_i
+			best_endpoint_local = end_local
+			best_dir_local = dir_local
+
+	if best_leg_i < 0:
+		return {"inserted": false}
+
+	var refined_local: Vector3 = _closest_point_on_box_boundary_3d(best_endpoint_local, half_extents, member["is_plate_like"], member["thin_axis"], best_dir_local)
+	var refined_world: Vector3 = member_transform * refined_local
+	return {"inserted": true, "leg_i": best_leg_i, "via_point": global_transform.affine_inverse() * refined_world}
 
 
 ## Shared by the route-continuity hysteresis above -- tests whether the
