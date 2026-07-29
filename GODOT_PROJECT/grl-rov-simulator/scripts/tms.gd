@@ -927,6 +927,23 @@ var _has_prev_end_for_sweep: bool = false
 var _live_clearance_trigger_streak_member: String = ""
 var _live_clearance_trigger_streak_count: int = 0
 
+## PHASE_A_DROP_HYSTERESIS_METERS's own cross-call state (via-point-
+## flicker-fix task) -- NEW-SOLVER-ONLY, same "cross-frame, not local to
+## one call" reasoning as _live_clearance_trigger_streak_member/_count
+## above: Phase A's own crossing test needs to know what LAST call's
+## final via_point_members contained, and via_points/via_point_members
+## themselves are rebuilt from scratch every single call (see this
+## function's own top), so nothing local to one call can carry that
+## forward. Read only by _first_exact_crossing_in_leg's own hysteresis
+## widening, stacked onto both its margined and raw tiers (via the
+## represented_members-shaped Dictionary Phase A's loop passes it);
+## written ONLY at the very end of find_taut_via_points_
+## sag_aware, from that same call's own FINAL (post-Phase-C)
+## via_point_members -- so a member Phase C itself just inserted also
+## gets the drop-hysteresis benefit starting next call, not just members
+## Phase A found on its own.
+var _prev_sag_aware_represented_members: Dictionary = {}
+
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
 ## -- segment-based multi-point contact (2026-07-15, replaces the
 ## single hard-pinned via-point from the two prior attempts on this
@@ -3036,6 +3053,54 @@ const CROSSING_DETECTION_METERS_PER_SAMPLE: float = 1.5
 ## replacement for it).
 const CROSSING_DETECTION_MARGIN_METERS: float = 0.3
 ##
+## PHASE_A_DROP_HYSTERESIS_METERS (tether-taut-route-solver, via-point-
+## flicker-fix task) -- root-cause analysis of the new solver's own
+## via-point-list flicker (11de55d follow-up) traced it to
+## _first_exact_crossing_in_leg sitting right on a coin-flip for certain
+## borderline geometries (confirmed via a headless --rope-test-sweep
+## repro + temporary per-phase tracing: the SAME member's crossing result
+## toggled true/false call-to-call against an UNCHANGED reference_force
+## with only a few cm of ROV drift between calls, while the ACTUAL
+## physics-simulated rope's own clearance to that member stayed steady
+## around 0.22-0.44m the whole time -- the planning curve's own crossing
+## test is simply more sensitive to this exact geometry than either tier
+## below tolerates on its own).
+## FIRST ATTEMPT, FOUND INSUFFICIENT (disclosed rather than silently
+## replaced): only adding this margin as a THIRD tier after the margined-
+## then-raw fallback both failed measured ZERO improvement in the
+## repro (0/756 third-tier attempts ever succeeded, even tested up to
+## 0.29m -- flicker count unchanged at 29 events over the same 41s
+## window). Re-tracing confirmed the actual coin-flip for this repro's
+## geometry sits at the MARGINED tier's own boundary, not only the raw
+## one -- there's no single tier that's universally "the marginal one"
+## across different geometries. Fixed by stacking this margin on BOTH
+## tiers (hysteresis_extra below), not just as a third fallback -- this
+## dropped the same repro from 29 flicker events to 0.
+## Used ONLY for a member that was ALSO in the PREVIOUS call's final
+## via_point_members (_prev_sag_aware_represented_members below) -- a
+## member with no prior state still needs a real margined-or-raw-box
+## crossing to be inserted at all, same as before this fix (hysteresis_
+## extra is exactly 0.0 for it, both tiers literally unchanged). This
+## makes DROPPING a member measurably harder than GAINING one, which is
+## the asymmetry an anti-flicker hysteresis needs (see VIA_POINT_
+## HYSTERESIS_MARGIN_METERS's own comment, above _find_via_points, for
+## the same idea applied to DEFAULT's total-polyline-length tie-break --
+## this is the equivalent for the new solver's own per-member crossing
+## test, not a shared mechanism with that one).
+## 0.05m chosen: an order of magnitude smaller than CROSSING_DETECTION_
+## MARGIN_METERS (0.3m, the margin used to GAIN a member in the first
+## place) and smaller than VIA_POINT_HYSTERESIS_MARGIN_METERS (0.5m), so
+## it can only ever mask a coin-flip-scale geometry change, never a real
+## route transition -- a genuine member hand-off (the ROV actually moving
+## past/away from a post) changes the crossing result by multiple
+## centimeters to meters, not fractions of a centimeter, so this margin
+## cannot suppress that. Matches tether_tube_radius's own default (0.05m)
+## in order of magnitude -- not a coincidence, both exist to absorb "the
+## rope has some real physical thickness/slop," just applied to different
+## tests. Confirmed empirically sufficient at this value (repro's own
+## flicker count: 29 -> 0) without needing to go any larger.
+const PHASE_A_DROP_HYSTERESIS_METERS: float = 0.05
+##
 ## LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES (tether-taut-route-solver,
 ## live-clearance-trigger task) -- find_taut_via_points_sag_aware's own
 ## Phase C debounce: how many CONSECUTIVE _process() calls
@@ -3646,7 +3711,7 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			## here (see _first_exact_crossing_in_leg's own header comment
 			## for the full rationale/algorithm and the one deliberate,
 			## flagged behavioral difference from the old sampled version).
-			var exact_result: Dictionary = _first_exact_crossing_in_leg(leg_start, leg_end, leg_length, reference_force, represented_members)
+			var exact_result: Dictionary = _first_exact_crossing_in_leg(leg_start, leg_end, leg_length, reference_force, represented_members, _prev_sag_aware_represented_members)
 			if exact_result["hit_found"]:
 				## PLATE-MULTI-VIA-POINT (tether-taut-route-solver,
 				## plate-multi-via-point task) -- exact_result["via_points"]
@@ -3764,10 +3829,18 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 	## point) -- a member already present in the FINAL via_point_members
 	## list needs no help from this trigger regardless of how it got
 	## there.
+	##
+	## SOFTER-RESET FIX (via-point-flicker-fix task): whether the member is
+	## currently_represented no longer feeds _update_live_clearance_trigger_
+	## streak itself -- see that function's own comment for why. It's still
+	## used here, in THIS call's own fire condition, to decide whether
+	## Phase C actually needs to insert anything (no-op if some other path
+	## already represents the member) -- that half of the old behavior is
+	## unchanged, only the STREAK's own reset condition moved.
 	var currently_represented: Dictionary = {}
 	for existing_member_name in via_point_members:
 		currently_represented[existing_member_name] = true
-	_update_live_clearance_trigger_streak(currently_represented)
+	_update_live_clearance_trigger_streak()
 	if (
 		_live_clearance_trigger_streak_member != ""
 		and _live_clearance_trigger_streak_count >= LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES
@@ -3806,13 +3879,23 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 		## point existed on only 1 call out of every N instead of every
 		## qualifying call. _update_live_clearance_trigger_streak's own
 		## "not qualifies" branch already resets to ""/0 the moment the
-		## underlying condition genuinely stops holding (member changes,
-		## clearance recovers, or the member becomes represented some
-		## other way) -- that is the only reset this needs; once past the
-		## threshold, the streak count simply keeps climbing every
-		## qualifying call, and >= (not ==) above keeps firing on every
-		## one of them, giving continuous coverage for as long as the real
-		## close-approach persists instead of a 1-in-N flicker.
+		## underlying LIVE-CLEARANCE condition genuinely stops holding
+		## (member changes or clearance recovers -- see that function's own
+		## comment for why "becomes represented some other way" no longer
+		## belongs on this list, via-point-flicker-fix task) -- that is the
+		## only reset this needs; once past the threshold, the streak count
+		## simply keeps climbing every qualifying call, and >= (not ==)
+		## above keeps firing on every one of them, giving continuous
+		## coverage for as long as the real close-approach persists instead
+		## of a 1-in-N flicker.
+	## PHASE_A_DROP_HYSTERESIS_METERS's own cross-call state (via-point-
+	## flicker-fix task) -- updated from THIS call's own FINAL result
+	## (after Phase C), so the drop-hysteresis benefit covers a member
+	## regardless of whether Phase A, Phase C, or both put it there. See
+	## _prev_sag_aware_represented_members' own declaration comment.
+	_prev_sag_aware_represented_members = {}
+	for final_member_name in via_point_members:
+		_prev_sag_aware_represented_members[final_member_name] = true
 	return {
 		"found": via_points.size() > 0,
 		"via_points": via_points,
@@ -3834,16 +3917,34 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 ## clearance runs after _simulate_rope returns each _process(), same
 ## trailing-signal convention RovState.wrap_detour_length_meters and every
 ## other via-point-walk output already accepts) still names the SAME
-## not-yet-represented member under CROSSING_DETECTION_MARGIN_METERS,
-## resets to zero the moment either condition breaks (member changes,
-## clearance recovers, or the member becomes represented some other way
-## this same call -- represented_members is built fresh from the FINAL,
-## post-Phase-B via_point_members every call, not a stale Phase-A-time
-## copy, see Phase C's own comment on why that distinction matters).
-func _update_live_clearance_trigger_streak(represented_members: Dictionary) -> void:
+## member under CROSSING_DETECTION_MARGIN_METERS, resets to zero the
+## moment either condition breaks (member changes, or clearance recovers).
+##
+## SOFTER-RESET FIX (via-point-flicker-fix task) -- no longer takes a
+## represented_members param and no longer resets on "member becomes
+## represented some other way." Root-cause trace (headless --rope-test-
+## sweep repro + temporary per-phase tracing) confirmed Phase A's OWN
+## crossing test can flip a member in and out of representedness call-to-
+## call on its own, for borderline geometry, while live_clearance_member_
+## name/live_clearance_meters (the ACTUAL physics-simulated rope's own
+## reading -- a completely separate signal from Phase A's idealized
+## curve) stayed unchanged the whole time. The old "represented_members
+## resets the streak" rule meant every one of Phase A's own transient
+## flickers wiped this streak's progress too, forcing a full rebuild from
+## zero before Phase C could next cover the gap Phase A leaves -- Phase A
+## flickers, and Phase C never gets to steadily catch up, giving a worse
+## combined flicker than either alone. The underlying real-world signal
+## this streak tracks (is the ACTUAL rope still sitting close to this
+## member) is independent of whatever Phase A/B's idealized walk decides
+## on any given call, so this function now tracks ONLY that signal.
+## Represented-ness still matters for whether Phase C needs to fire at
+## all (see the caller's own fire condition, just below this function's
+## call site) -- if the member's already represented, there's nothing to
+## insert -- but that's a separate question from whether the STREAK
+## should keep counting, and conflating the two was the bug.
+func _update_live_clearance_trigger_streak() -> void:
 	var qualifies: bool = (
 		live_clearance_member_name != ""
-		and not represented_members.has(live_clearance_member_name)
 		and live_clearance_meters < CROSSING_DETECTION_MARGIN_METERS
 	)
 	if not qualifies:
@@ -4151,7 +4252,15 @@ func _first_crossing_in_segment(seg_a_world: Vector3, seg_b_world: Vector3, delt
 ## leg_length is this leg's own allocated visual length (from
 ## _compute_piecewise_split_multi's own leg_lengths, the same value the
 ## old sampled version fed to CatenarySolver.solve).
-func _first_exact_crossing_in_leg(leg_start_local: Vector3, leg_end_local: Vector3, leg_length: float, reference_force: Vector3, represented_members: Dictionary) -> Dictionary:
+## prev_represented_members (via-point-flicker-fix task, added alongside
+## PHASE_A_DROP_HYSTERESIS_METERS's own comment above): the PREVIOUS
+## call's final via_point_members, shaped identically to represented_
+## members (member name -> true) but never mutated here -- purely a
+## lookup for the hysteresis widening below, stacked onto BOTH the
+## margined and raw tiers. A member with no prior state (not in this
+## dict) is completely unaffected: it still needs the margined or raw
+## box test to pass at its ORIGINAL size, exactly as before this fix.
+func _first_exact_crossing_in_leg(leg_start_local: Vector3, leg_end_local: Vector3, leg_length: float, reference_force: Vector3, represented_members: Dictionary, prev_represented_members: Dictionary) -> Dictionary:
 	var leg_start_world: Vector3 = global_transform * leg_start_local
 	var leg_end_world: Vector3 = global_transform * leg_end_local
 	for member in _wrap_members:
@@ -4161,12 +4270,24 @@ func _first_exact_crossing_in_leg(leg_start_local: Vector3, leg_end_local: Vecto
 		var member_transform_inverse: Transform3D = member["transform_inverse"]
 		var half_extents: Vector3 = member["half_extents"]
 
-		var margined_half_extents: Vector3 = half_extents + Vector3.ONE * CROSSING_DETECTION_MARGIN_METERS
+		## HYSTERESIS (via-point-flicker-fix task) -- ONLY for a member the
+		## PREVIOUS call already represented: stacks PHASE_A_DROP_
+		## HYSTERESIS_METERS on top of EITHER tier below, not just the raw
+		## one -- empirically confirmed via a headless --rope-test-sweep
+		## repro (temporary per-tier tracing) that for some geometries the
+		## coin-flip this fix targets happens at the MARGINED tier's own
+		## boundary, not only the raw one, so a member with prior state
+		## needs the extra buffer wherever the flip actually occurs. Zero
+		## for a member with no prior state -- both tiers behave exactly
+		## as before this fix for that case.
+		var hysteresis_extra: float = PHASE_A_DROP_HYSTERESIS_METERS if prev_represented_members.has(member["name"]) else 0.0
+		var margined_half_extents: Vector3 = half_extents + Vector3.ONE * (CROSSING_DETECTION_MARGIN_METERS + hysteresis_extra)
 		var result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, margined_half_extents)
 		var used_half_extents: Vector3 = margined_half_extents
 		if not result["crosses"]:
-			result = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, half_extents)
-			used_half_extents = half_extents
+			var raw_test_half_extents: Vector3 = half_extents + Vector3.ONE * hysteresis_extra
+			result = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, raw_test_half_extents)
+			used_half_extents = raw_test_half_extents
 			if not result["crosses"]:
 				continue
 
