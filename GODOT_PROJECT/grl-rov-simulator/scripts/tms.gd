@@ -2109,10 +2109,15 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## everything below that reads it (detour_polyline, the reference-
 	## curve/wrap-aware-reseed blocks further down, and
 	## RovState.wrap_detour_length_meters). Both find_taut_via_points_
-	## sag_aware's return dict and _find_via_points' own share the two
-	## keys ("found", "via_points") anything downstream of this point
-	## actually reads (confirmed by grepping every `obstacle[` site in
-	## this file) -- a safe drop-in swap, not a partial/lossy one.
+	## sag_aware's return dict and _find_via_points' own share the three
+	## keys ("found", "via_points", "via_point_members") anything
+	## downstream of this point actually reads (confirmed by grepping
+	## every `obstacle[` site in this file) -- a safe drop-in swap, not a
+	## partial/lossy one. "via_point_members" was added (tether-taut-
+	## route-solver, stationary-payout-kink task) so the shared reference-
+	## curve/reseed length-allocation below (_compute_piecewise_split_
+	## multi_cluster_floored) can identify same-member via-point clusters
+	## regardless of which router actually produced them.
 	##
 	## BOTH-ROUTERS-ALWAYS-COMPUTED (both-routers-always-computed task):
 	## _update_default_taut_clearance/_update_parallel_taut_clearance
@@ -2234,7 +2239,12 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 		## still fires exactly as before; only what gets seeded, when a
 		## wrap happens to already be active, changes.
 		if obstacle["found"]:
-			var wrap_split: Dictionary = _compute_piecewise_split_multi(detour_polyline, visual_length)
+			## _cluster_floored -- see that function's own header comment
+			## (stationary-payout-kink task) for why the plain unweighted
+			## split starves this leg's real, long legs of sag-length
+			## whenever a single obstacle is represented by several
+			## closely-clustered same-member via-points.
+			var wrap_split: Dictionary = _compute_piecewise_split_multi_cluster_floored(detour_polyline, obstacle["via_point_members"], visual_length)
 			_rope_points = _solve_piecewise_catenary_multi(detour_polyline, visual_length, reference_force, wrap_split)
 		else:
 			## seed_sag -- peak parabola depth, sized from the actual chain
@@ -2370,7 +2380,28 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## via-points the walk found) instead of straight through it.
 	var reference_curve: PackedVector3Array
 	if obstacle["found"]:
-		var wrap_split: Dictionary = _compute_piecewise_split_multi(detour_polyline, visual_length)
+		## _cluster_floored -- see that function's own header comment
+		## (stationary-payout-kink task): the plain unweighted split
+		## dilutes the real, long legs' share of visual_length whenever a
+		## single obstacle (e.g. a wide plate like ManifoldStructure's
+		## TopFrameCollision) gets represented by several closely-
+		## clustered same-member via-points instead of one -- confirmed
+		## via a live headless repro (stationary ROV, current=0, tether
+		## length swept 55m->58m) that this starved the leg leaving the
+		## via-point cluster toward `end` of nearly all its own sag,
+		## producing a visible kink (sags normally, then goes almost dead
+		## straight) that grew worse the more slack was paid out. Tried
+		## _compute_piecewise_split_multi_local_weighted's own cosine-
+		## discount first (see its header comment); it barely moved this
+		## exact repro since the cluster's own via-points already progress
+		## in a near-straight line, so the cluster-floored version instead
+		## gives cluster-internal legs EXACTLY their own straight distance
+		## (removed from the competing pool entirely) rather than a
+		## direction-based discount. Keeps every leg outside a same-member
+		## cluster at its original, unweighted share (byte-for-byte
+		## identical to today whenever only ONE via-point per member gets
+		## placed, the common case).
+		var wrap_split: Dictionary = _compute_piecewise_split_multi_cluster_floored(detour_polyline, obstacle["via_point_members"], visual_length)
 		reference_curve = _solve_piecewise_catenary_multi(detour_polyline, visual_length, reference_force, wrap_split)
 		if _tether_debug_logging:
 			print("[LEG_SPLIT_DEBUG] visual_length=%.4f leg_n=%s leg_lengths=%s via_points=%s" % [visual_length, wrap_split["leg_n"], wrap_split["leg_lengths"], obstacle["via_points"]])
@@ -3265,7 +3296,15 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 		var trial_polyline: Array[Vector3] = [anchor]
 		trial_polyline.append_array(via_points)
 		trial_polyline.append(end)
-		var trial_split: Dictionary = _compute_piecewise_split_multi(trial_polyline, total_length)
+		## _cluster_floored (not the plain unweighted split) -- see this
+		## file's own _compute_piecewise_split_multi_cluster_floored header
+		## comment (stationary-payout-kink task) for why: keeps this trial
+		## sizing consistent with the real reference curve below, which
+		## uses the same cluster-floored split for exactly this reason
+		## (this function's own comment two lines up already requires
+		## detection and the real curve to never disagree about leg
+		## length).
+		var trial_split: Dictionary = _compute_piecewise_split_multi_cluster_floored(trial_polyline, via_point_members, total_length)
 		var trial_leg_lengths: Array = trial_split["leg_lengths"]
 		var remaining_length: float = maxf(trial_leg_lengths[trial_leg_lengths.size() - 1], remaining_straight_dist)
 		## See CROSSING_DETECTION_SAMPLE_COUNT_MIN's own comment for why
@@ -3338,6 +3377,39 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 
 		if not hit_found:
 			break
+		## TRIED AND REVERTED (tether-taut-route-solver, stationary-
+		## payout-kink task): collapsing consecutive same-member via-
+		## points down to just the latest one (rather than appending each
+		## refinement step _find_via_points' own walk produces -- already
+		## disclosed behavior, see _first_exact_crossing_in_leg's own
+		## comment: "unlike default's own _find_via_points, whose leg-by-
+		## leg walk incidentally re-discovers and re-inserts the same
+		## member up to 4 times"). Confirmed via a live headless repro
+		## (stationary ROV, current=0, tether length swept 55m->58m
+		## against ManifoldStructure's TopFrameCollision) that this
+		## reduced the route's own detour_length and via-point count as
+		## intended, but did NOT reliably reduce max_kink_angle_deg across
+		## the sweep -- and made it measurably WORSE at some lengths
+		## (e.g. 55.6m: 15.8deg baseline/cluster-floored-only -> 26.3deg
+		## with this change), a real, confirmed regression at those
+		## points, not noise. Root cause traced further (via --tether-
+		## debug on the live _apply_segment_wrap_correction pass, not just
+		## the reference curve): the actual kink comes from adjacent
+		## LIVE rope segments settling on DIFFERENT escape axes against
+		## the SAME plate ([EASED_PASS_DEBUG] showed seg=20 persistently
+		## correcting along Z while adjacent seg=21 persistently corrected
+		## along X, both stable, neither converging toward the other) --
+		## a per-point/per-segment "nearest edge" plate-escape choice
+		## (_closest_point_on_box_boundary_3d's own margin-based branch)
+		## that can legitimately differ between two points straddling a
+		## plate's CORNER region, independent of via-point count entirely
+		## -- confirmed still present with only ONE via-point via this
+		## same repro. Reverted rather than kept as a partial, net-mixed
+		## change; see this file's own report for why the real fix
+		## belongs in that per-point escape-axis choice (a single,
+		## consistent escape-edge decision for the whole crossing, not
+		## independently per point), left as documented follow-up rather
+		## than attempted here without full regression re-validation.
 		via_points.append(hit_via_point)
 		via_point_members.append(hit_member_name)
 		remaining_start = hit_via_point
@@ -3404,7 +3476,7 @@ func _find_via_points(anchor: Vector3, end: Vector3, total_length: float, refere
 	_prev_via_point_members = chosen_via_point_members
 	_prev_via_points_local = chosen_via_points
 
-	return {"found": chosen_via_points.size() > 0, "via_points": chosen_via_points}
+	return {"found": chosen_via_points.size() > 0, "via_points": chosen_via_points, "via_point_members": chosen_via_point_members}
 
 
 ## ============================================================
@@ -6017,6 +6089,119 @@ static func _compute_piecewise_split_multi_local_weighted(polyline: Array[Vector
 		leg_n.append(n_i)
 		n_allocated += n_i
 	return {"leg_n": leg_n, "leg_lengths": leg_lengths, "leg_weights": leg_weights}
+
+
+## Cluster-FLOORED split (tether-taut-route-solver, stationary-payout-
+## kink task) -- supersedes _compute_piecewise_split_multi_local_weighted
+## as this file's LIVE allocation (see that function's own via_point_
+## members-cluster-scan, reused verbatim below): cosine-alignment
+## discounting turned out to be the wrong lever for the specific bug this
+## task investigated. Confirmed via a live headless repro (stationary
+## ROV, current=0, REL TMS -0.8,-15.5,-46.0, tether length swept
+## 55m->58m against ManifoldStructure's TopFrameCollision, both routers):
+## _find_via_points placed FOUR via-points against this single member
+## (0.14-0.29m apart, a near-straight progression along the plate's own
+## near-tangent crossing, not a zigzag), and the local-weighted split's
+## own cosine discount barely moved anything (max_kink_angle_deg
+## 60.4->60.9 at the exact peak) because those internal legs already
+## point almost exactly along their own cluster's entry->exit chord --
+## the "zero effect... cluster's own internal legs already aligned well"
+## case that function's own header comment already disclosed as a known,
+## observed outcome, not a new discovery. A near-straight progression is
+## the COMMON case for a shallow crossing of one wide, flat member, not a
+## rare edge case, so this isn't a corner this task can leave unaddressed.
+##
+## Root cause (confirmed via [LEG_SPLIT_DEBUG] point dumps at the exact
+## repro): _compute_piecewise_split_multi's plain formula treats every
+## leg -- including these tiny, same-member cluster-internal ones -- as
+## an equally real, independently-sagging span competing for a share of
+## the SAME fixed visual_length pool. A same-member cluster's internal
+## legs aren't that at all: they exist only because the walker needed
+## more than one straight-line step to fully clear ONE obstacle, and
+## physically represent the rope tracking that SAME surface across the
+## whole cluster, not a free hang between two unrelated points. Letting
+## them compete for slack by raw distance (or a direction-discounted
+## version of it) dilutes the pool available to the REAL legs on either
+## side of the cluster -- confirmed directly: leg 5 (last via-point to
+## `end`, the ROV, 11.14m straight) was allocated only 11.70m under the
+## plain formula, ~5% slack over an 11.14m span, visibly reading as
+## "sags normally, then goes almost dead straight" exactly where the
+## screenshots showed the kink flattening out past the table edge.
+##
+## Fix: a same-member cluster's own internal legs get EXACTLY their own
+## straight-line distance (zero extra slack -- CatenarySolver draws a
+## zero-slack leg dead straight, which is the physically correct shape
+## for a short hop tracking one obstacle's own surface) and are removed
+## from the competing pool entirely, rather than merely discounted. The
+## REMAINING slack (visual_length minus the sum of every cluster-
+## internal leg's own straight distance) is then split among every OTHER
+## leg -- anchor to the route's first via-point, between via-points of
+## DIFFERENT members, and the last via-point to `end` -- proportional to
+## THEIR OWN raw distance only, exactly _compute_piecewise_split_multi's
+## original formula but with the cluster-internal legs excluded from
+## total_dist instead of counted in it. Reduces to that original,
+## unweighted formula byte-for-byte whenever no cluster exists (a single
+## via-point per member, or none at all) -- the overwhelmingly common
+## case across this project's own regression battery -- since there is
+## nothing to floor or exclude then.
+static func _compute_piecewise_split_multi_cluster_floored(polyline: Array[Vector3], via_point_members: Array, visual_length: float) -> Dictionary:
+	var leg_count: int = polyline.size() - 1
+	var leg_dists: Array[float] = []
+	for i in range(leg_count):
+		leg_dists.append(polyline[i].distance_to(polyline[i + 1]))
+
+	## Cluster scan -- identical convention to _compute_piecewise_split_
+	## multi_local_weighted's own (via_point_members[k] corresponds to
+	## polyline[k+1]); only marks INTERNAL legs (cluster_start+1 through
+	## cluster_end inclusive), never the leg carrying the route INTO a
+	## cluster's first via-point nor OUT of its last one, so those two
+	## boundary legs always stay in the normal competing pool.
+	var is_cluster_internal: Array[bool] = []
+	for i in range(leg_count):
+		is_cluster_internal.append(false)
+	var vp_count: int = via_point_members.size()
+	var cluster_start: int = 0
+	while cluster_start < vp_count:
+		var cluster_end: int = cluster_start
+		while cluster_end + 1 < vp_count and via_point_members[cluster_end + 1] == via_point_members[cluster_start]:
+			cluster_end += 1
+		if cluster_end > cluster_start:
+			for leg_idx in range(cluster_start + 1, cluster_end + 1):
+				is_cluster_internal[leg_idx] = true
+		cluster_start = cluster_end + 1
+
+	var floored_length_sum: float = 0.0
+	var competing_dist_sum: float = 0.0
+	for i in range(leg_count):
+		if is_cluster_internal[i]:
+			floored_length_sum += leg_dists[i]
+		else:
+			competing_dist_sum += leg_dists[i]
+	## Clamped to 0 (not left negative) for the pathological case where
+	## the cluster legs' own combined straight distance somehow exceeds
+	## visual_length outright (would require negative slack overall,
+	## already nonsensical upstream of this function) -- every competing
+	## leg then falls back to a bare straight line too, the same safe
+	## degenerate behavior CatenarySolver's own TAUT_RELATIVE_SLACK_
+	## EPSILON already gives a zero-slack leg, not a crash.
+	var remaining_length: float = maxf(visual_length - floored_length_sum, 0.0)
+	competing_dist_sum = maxf(competing_dist_sum, 0.0001)
+
+	var n_target_total: int = ROPE_POINT_COUNT + leg_count - 1
+	var leg_lengths: Array[float] = []
+	var leg_n: Array[int] = []
+	var n_allocated: int = 0
+	for i in range(leg_count):
+		var length_i: float = leg_dists[i] if is_cluster_internal[i] else remaining_length * leg_dists[i] / competing_dist_sum
+		leg_lengths.append(length_i)
+		var n_i: int
+		if i == leg_count - 1:
+			n_i = clampi(n_target_total - n_allocated, 2, ROPE_POINT_COUNT - 1)
+		else:
+			n_i = clampi(roundi(float(n_target_total) * length_i / visual_length), 2, ROPE_POINT_COUNT - 1)
+		leg_n.append(n_i)
+		n_allocated += n_i
+	return {"leg_n": leg_n, "leg_lengths": leg_lengths}
 
 
 ## DENSE_SAMPLES_PER_LEG -- internal resolution each leg's own catenary
