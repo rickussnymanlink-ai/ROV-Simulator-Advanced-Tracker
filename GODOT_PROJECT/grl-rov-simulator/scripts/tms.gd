@@ -4666,7 +4666,21 @@ func _build_wrap_candidates() -> Array[Dictionary]:
 ## whatever the hit test itself was expanded by. ease=true reproduces
 ## segment_correction_ease_by_depth's own depth-scaled ramp; ease=false
 ## (the safety pass) returns the full correction regardless of depth.
-static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: Vector3, hit_test_half_extents: Vector3, target_half_extents: Vector3, tube_radius: float, ease: bool, ease_depth_meters: float, is_plate_like: bool, thin_axis: int) -> Dictionary:
+## escape_tie_break_direction_local (escape-axis-consistency task) --
+## the STABLE, per-member, per-frame direction (the tether's own overall
+## anchor->end vector, transformed into this member's own local space by
+## the caller) used ONLY for _closest_point_on_box_boundary_3d's wide-
+## axis tie-break below -- deliberately NOT the same as dir_local (this
+## SEGMENT's own local direction), which is still used for t_closest/
+## closest_on_segment_local exactly as before (that's genuinely
+## per-segment math, finding where along THIS segment the box sits
+## closest, unrelated to which edge the whole crossing should escape
+## toward). Defaults to Vector3.ZERO, which _closest_point_on_box_
+## boundary_3d already treats as "no direction supplied" -- see this
+## function's own call site for why passing the segment's own dir_local
+## here (the pre-fix behavior) let adjacent segments disagree on escape
+## axis.
+static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: Vector3, hit_test_half_extents: Vector3, target_half_extents: Vector3, tube_radius: float, ease: bool, ease_depth_meters: float, is_plate_like: bool, thin_axis: int, escape_tie_break_direction_local: Vector3 = Vector3.ZERO) -> Dictionary:
 	var hit: Dictionary = _segment_intersects_box(seg_a_local, seg_b_local, -hit_test_half_extents, hit_test_half_extents)
 	if not hit["hit"]:
 		return {"hit": false}
@@ -4690,7 +4704,7 @@ static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: 
 	var t_closest: float = clampf((-seg_a_local).dot(dir_local) / maxf(dir_local.length_squared(), 0.000001), t_min, t_max)
 	var closest_on_segment_local: Vector3 = seg_a_local + dir_local * t_closest
 	var margined_half_extents: Vector3 = target_half_extents + Vector3.ONE * tube_radius
-	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, dir_local)
+	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, escape_tie_break_direction_local)
 	var correction_local: Vector3 = via_local - closest_on_segment_local
 
 	if ease and correction_local.length() > 0.00001:
@@ -4704,6 +4718,17 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 	if candidates.is_empty():
 		return
 
+	## STABLE per-frame escape-tie-break direction (escape-axis-
+	## consistency task) -- the tether's own overall anchor->end vector,
+	## computed ONCE here (anchor/end are re-pinned every iteration, see
+	## _apply_distance_constraint_sweep, so this is genuinely constant
+	## for the whole call), NOT per-segment -- see _compute_segment_wrap_
+	## correction's own escape_tie_break_direction_local comment for why
+	## this (not each segment's own local dir_local) is what gets passed
+	## to the box-escape tie-break, and _closest_point_on_box_boundary_3d's
+	## own header comment for the confirmed bug this closes.
+	var overall_dir_world: Vector3 = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])
+
 	for i in range(0, ROPE_POINT_COUNT - 1):
 		var seg_a_local_tms: Vector3 = _rope_points[i]
 		var seg_b_local_tms: Vector3 = _rope_points[i + 1]
@@ -4716,6 +4741,7 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			var member_transform: Transform3D = member["transform"]
 			var member_transform_inverse: Transform3D = member["transform_inverse"]
 			var half_extents: Vector3 = member["half_extents"]
+			var escape_tie_break_direction_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 
 			var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
 			var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
@@ -4747,7 +4773,7 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			## tether_tube_radius -- see that constant's own comment for
 			## why (a bare-tube-radius target reads as visible contact,
 			## not clipping, but contact all the same).
-			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"])
+			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], escape_tie_break_direction_local)
 			if not result["hit"]:
 				continue
 
@@ -4982,6 +5008,17 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 	if candidates.is_empty():
 		return
 
+	## STABLE per-frame escape-tie-break direction (escape-axis-
+	## consistency task), shared by all three loops below (point, margined
+	## segment, raw-surface segment) -- see _apply_segment_wrap_
+	## correction's own comment on the identical local and
+	## _closest_point_on_box_boundary_3d's own header comment for the
+	## confirmed adjacent-point/segment escape-axis disagreement this
+	## replaces. Anchor/end (_rope_points[0]/_rope_points[ROPE_POINT_COUNT-1])
+	## are re-pinned every iteration, so this is genuinely constant for
+	## this whole call, not just an approximation.
+	var overall_dir_world: Vector3 = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])
+
 	var engaged_this_call: bool = false
 	## Tug-of-war fix (tether-hard-pivot, 2026-07-21, "PostBackLeft/
 	## PostBackRight breach stuck at 0.1277m clearance indefinitely"
@@ -5029,14 +5066,6 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 		## check in this codebase already uses for exactly that reason.
 		for i in range(1, ROPE_POINT_COUNT - 1):
 			var point_world: Vector3 = global_transform * _rope_points[i]
-			## Local tangent direction (path-direction-aware axis tie-break,
-			## see _closest_point_on_box_boundary_3d's own header comment)
-			## -- a central difference off this point's own two immediate
-			## neighbors, the cheapest available estimate of which way the
-			## rope is actually traveling through this point, converted to
-			## WORLD space here (once per point, not per-candidate-member)
-			## since each candidate below needs it in its OWN local space.
-			var tangent_world: Vector3 = global_transform.basis * (_rope_points[i + 1] - _rope_points[i - 1])
 
 			for member in candidates:
 				var member_transform: Transform3D = member["transform"]
@@ -5055,7 +5084,14 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if not clearance_result["penetrating"]:
 					continue
 
-				var tangent_local: Vector3 = member_transform.basis.inverse() * tangent_world
+				## STABLE per-member escape-tie-break direction (escape-
+				## axis-consistency task) -- see this function's own header
+				## comment (overall_dir_world) for why this replaces the
+				## former per-point central-difference tangent: every point
+				## on the SAME member this frame now gets the identical
+				## tie-break direction, so they can no longer independently
+				## pick different wide-axis escapes for the same box.
+				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
@@ -5173,7 +5209,12 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var t_closest: float = clampf((-seg_a_local).dot(seg_dir_local) / maxf(seg_dir_local.length_squared(), 0.000001), t_min, t_max)
 				var closest_on_segment_local: Vector3 = seg_a_local + seg_dir_local * t_closest
 
-				var seg_tangent_local: Vector3 = seg_dir_local
+				## STABLE per-member escape-tie-break direction (escape-
+				## axis-consistency task), same rationale as the point-loop
+				## above -- NOT seg_dir_local (this segment's own direction,
+				## still used above for t_closest, which is genuinely
+				## per-segment math).
+				var seg_tangent_local: Vector3 = seg_member_transform.basis.inverse() * overall_dir_world
 				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], seg_tangent_local)
 				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
 				if seg_correction_local.length() < 0.00001:
@@ -5393,7 +5434,13 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var raw_t_closest: float = (raw_t_min + raw_t_max) * 0.5
 				var raw_closest_on_segment_local: Vector3 = raw_seg_a_local + raw_dir_local * raw_t_closest
 
-				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_dir_local)
+				## STABLE per-member escape-tie-break direction (escape-
+				## axis-consistency task) -- raw_dir_local itself (this
+				## segment's own direction) is still used above for
+				## raw_t_closest, genuinely per-segment math; only the
+				## tie-break argument changes.
+				var raw_escape_tie_break_direction_local: Vector3 = raw_member_transform.basis.inverse() * overall_dir_world
+				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_escape_tie_break_direction_local)
 				var raw_correction_local: Vector3 = raw_via_local - raw_closest_on_segment_local
 				if raw_correction_local.length() < 0.00001:
 					continue
@@ -5454,13 +5501,21 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 	if candidates.is_empty():
 		return curve
 
+	## STABLE per-frame escape-tie-break direction (escape-axis-
+	## consistency task) -- same rationale as _apply_segment_wrap_
+	## correction/_apply_wrap_safety_pass's own identical local: curve[0]/
+	## curve[curve.size()-1] are this reference curve's own pinned anchor/
+	## end, unchanged for the whole call, so every point on the SAME
+	## member gets the identical tie-break direction instead of its own
+	## local neighbor-delta.
+	var overall_dir_world: Vector3 = global_transform.basis * (curve[curve.size() - 1] - curve[0])
+
 	for correction_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
 		var corrected_this_iteration: bool = false
 		## Anchor (0) and end (curve.size()-1) excluded -- pinned, same
 		## convention every clearance check in this file already uses.
 		for i in range(1, curve.size() - 1):
 			var point_world: Vector3 = global_transform * curve[i]
-			var tangent_world: Vector3 = global_transform.basis * (curve[i + 1] - curve[i - 1])
 
 			for member in candidates:
 				var member_transform: Transform3D = member["transform"]
@@ -5473,7 +5528,7 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 				if not clearance_result["penetrating"]:
 					continue
 
-				var tangent_local: Vector3 = member_transform.basis.inverse() * tangent_world
+				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
@@ -5757,7 +5812,54 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		var half_extent_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
 		var margin_by_axis: PackedFloat32Array = PackedFloat32Array([margin_x, margin_y, margin_z])
 
-		var chosen_wide_axis: int = wide_axis_a if margin_by_axis[wide_axis_a] <= margin_by_axis[wide_axis_b] else wide_axis_b
+		## PER-MEMBER-CONSISTENT ESCAPE AXIS (tether-taut-route-solver,
+		## escape-axis-consistency task) -- see this function's own
+		## path_direction_local comment above for the ORIGINAL fix this
+		## extends (that one only ever reached the "too centered" fallback
+		## below, never this decisive-edge branch). Root cause, confirmed
+		## via a live --tether-debug repro (stationary ROV, current=0,
+		## tether swept 55m->58m over ManifoldStructure's TopFrameCollision,
+		## the same stationary-payout-kink investigation this task
+		## continues): margin_by_axis is computed from THIS ONE POINT's own
+		## local position, so two adjacent rope points/segments straddling
+		## the SAME plate's CORNER region -- one a hair closer to the wide-
+		## A edge, its immediate neighbor a hair closer to wide-B -- pick
+		## DIFFERENT chosen_wide_axis values independently, even though
+		## both are being corrected against the exact same box in the same
+		## frame. Confirmed directly: [EASED_PASS_DEBUG] showed segment 20
+		## correcting steadily along Z while adjacent segment 21 corrected
+		## steadily along X, neither ever converging toward the other --
+		## a persistent, non-oscillating disagreement between two points
+		## that should be routing around the SAME corner the SAME way.
+		##
+		## Fix: when a caller supplies path_direction_local, use the exact
+		## same "smaller absolute component along the path" tie-break the
+		## fallback branch below already uses (whichever wide axis the
+		## tether travels LESS along is the one that actually separates it
+		## from the obstacle) -- but reused HERE too, for the decisive-edge
+		## branch. Every call site on this branch's own live correction
+		## path (_apply_segment_wrap_correction, _apply_wrap_safety_pass,
+		## _apply_wrap_correction_to_curve) now passes the SAME per-member,
+		## per-frame direction (the tether's own overall anchor->end
+		## vector transformed into that member's local space, not any one
+		## point's own local neighbor-delta) for every point/segment
+		## touching that member this frame -- so this tie-break, and
+		## therefore chosen_wide_axis, comes out IDENTICAL for all of them
+		## regardless of which specific point is being corrected, closing
+		## the disagreement at its source rather than patching its
+		## symptom. Falls back to the ORIGINAL per-point-margin tie-break
+		## whenever path_direction_local is Vector3.ZERO (the default),
+		## preserving exact prior behavior for any caller not part of this
+		## fix (there are none left on the live path after this task, but
+		## the safe fallback costs nothing to keep).
+		var chosen_wide_axis: int
+		if path_direction_local != Vector3.ZERO:
+			var path_by_axis: PackedFloat32Array = PackedFloat32Array([path_direction_local.x, path_direction_local.y, path_direction_local.z])
+			var along_a: float = absf(path_by_axis[wide_axis_a])
+			var along_b: float = absf(path_by_axis[wide_axis_b])
+			chosen_wide_axis = wide_axis_a if along_a <= along_b else wide_axis_b
+		else:
+			chosen_wide_axis = wide_axis_a if margin_by_axis[wide_axis_a] <= margin_by_axis[wide_axis_b] else wide_axis_b
 		var chosen_wide_margin: float = minf(margin_by_axis[wide_axis_a], margin_by_axis[wide_axis_b])
 		var thin_half_extent: float = half_extent_by_axis[thin_axis]
 
