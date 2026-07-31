@@ -4123,6 +4123,21 @@ func _try_live_clearance_triggered_insertion(anchor: Vector3, via_points: Array[
 	var member_transform_inverse: Transform3D = member["transform_inverse"]
 	var half_extents: Vector3 = member["half_extents"]
 	var margined_half_extents: Vector3 = half_extents + Vector3.ONE * CROSSING_DETECTION_MARGIN_METERS
+	## PLACEMENT margin (escape-margin-consistency task) -- see
+	## _first_exact_crossing_in_leg's own identical local for the full
+	## rationale: default's own placement margin (tether_tube_radius +
+	## CROSSING_DETECTION_MARGIN_METERS), applied here regardless of
+	## which detection tier below fires, instead of the bare (zero-
+	## margin) half_extents this function used for BOTH tiers' own
+	## placement before this fix -- confirmed via live headless repro
+	## (--rope-test-taut-solver-parallel, sweep-based settling-transient
+	## reproduction of the exact live-flight-log flicker) that this
+	## function is where "ManifoldStructure Valve6GuardCollision" -- the
+	## specific member cycling in and out of the observed flicker --
+	## actually gets placed, a call site the earlier pass of this same
+	## task's fix (_first_exact_crossing_in_leg/_bounded_plate_via_point_
+	## insertion) missed entirely.
+	var placement_half_extents: Vector3 = half_extents + Vector3.ONE * (tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS)
 
 	## ---- Tier 1: exact crossing, same margined/unmargined pattern as
 	## _first_exact_crossing_in_leg ----
@@ -4136,9 +4151,13 @@ func _try_live_clearance_triggered_insertion(anchor: Vector3, via_points: Array[
 			if not result["crosses"]:
 				continue
 		var exit_point_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
-		if member["is_plate_like"]:
-			var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
-			exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, half_extents, true, member["thin_axis"], dir_local)
+		var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
+		## Unconditional now (previously only plate-like members got any
+		## clamp at all here -- a non-plate/post member fell through to
+		## the raw, un-clamped entry_point, an even narrower margin gap
+		## than the plate case, same fix already applied in _first_exact_
+		## crossing_in_leg).
+		exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, placement_half_extents, member["is_plate_like"], member["thin_axis"], dir_local)
 		var via_world: Vector3 = member_transform * exit_point_local
 		return {"inserted": true, "leg_i": leg_i, "via_point": global_transform.affine_inverse() * via_world}
 
@@ -4172,7 +4191,7 @@ func _try_live_clearance_triggered_insertion(anchor: Vector3, via_points: Array[
 	if best_leg_i < 0:
 		return {"inserted": false}
 
-	var refined_local: Vector3 = _closest_point_on_box_boundary_3d(best_endpoint_local, half_extents, member["is_plate_like"], member["thin_axis"], best_dir_local)
+	var refined_local: Vector3 = _closest_point_on_box_boundary_3d(best_endpoint_local, placement_half_extents, member["is_plate_like"], member["thin_axis"], best_dir_local)
 	var refined_world: Vector3 = member_transform * refined_local
 	return {"inserted": true, "leg_i": best_leg_i, "via_point": global_transform.affine_inverse() * refined_world}
 
@@ -4370,19 +4389,50 @@ func _first_exact_crossing_in_leg(leg_start_local: Vector3, leg_end_local: Vecto
 		var hysteresis_extra: float = PHASE_A_DROP_HYSTERESIS_METERS if prev_represented_members.has(member["name"]) else 0.0
 		var margined_half_extents: Vector3 = half_extents + Vector3.ONE * (CROSSING_DETECTION_MARGIN_METERS + hysteresis_extra)
 		var result: Dictionary = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, margined_half_extents)
-		var used_half_extents: Vector3 = margined_half_extents
 		if not result["crosses"]:
 			var raw_test_half_extents: Vector3 = half_extents + Vector3.ONE * hysteresis_extra
 			result = CatenarySolver.leg_crosses_box_exact(leg_start_world, leg_end_world, leg_length, reference_force, member_transform_inverse, raw_test_half_extents)
-			used_half_extents = raw_test_half_extents
 			if not result["crosses"]:
 				continue
 
+		## PLACEMENT margin (escape-margin-consistency task) -- ALWAYS
+		## tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS, matching
+		## _compute_exit_point_3d/_first_crossing_in_segment's own placement
+		## margin for the DEFAULT router exactly, regardless of which
+		## DETECTION tier above (margined or raw) actually caught this
+		## crossing. Root cause this fixes (confirmed via live-flight-log
+		## analysis, stationary-payout-flicker-diagnostic task): this used
+		## to reuse whichever box the detection tier happened to test
+		## against (used_half_extents) as the PLACEMENT target too --
+		## CROSSING_DETECTION_MARGIN_METERS alone (0.3m, missing
+		## tether_tube_radius) on the margined tier, or effectively the RAW
+		## box (0.0m + hysteresis_extra, usually 0) on the raw-fallback
+		## tier -- both smaller, and inconsistent with each other, compared
+		## to default's own single, always-0.35m placement margin.
+		## Confirmed via live-flight-log statistics this produced
+		## new_solver_clearance readings sitting within 2cm of zero in 68%
+		## of sampled frames (vs 3% for default), and was implicated in a
+		## live-observed via-point-membership flicker at a held-constant
+		## tether length. Detection tiers themselves are UNCHANGED --
+		## CROSSING_DETECTION_MARGIN_METERS/hysteresis_extra sizing there is
+		## a SENSITIVITY/hysteresis decision (whether a crossing exists at
+		## all), unrelated to how far out the resulting via-point should
+		## sit once one is found -- default's own detection (_first_
+		## crossing_in_segment's expanded_half_extents) and placement
+		## (_compute_exit_point_3d's margin) are likewise two separate
+		## values today, not one reused for both.
+		var placement_half_extents: Vector3 = half_extents + Vector3.ONE * (tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS)
 		var exit_point_local: Vector3 = member_transform_inverse * (result["entry_point"] as Vector3)
+		var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
+		## Unconditional now (previously only plate-like members got this
+		## clamp at all -- a non-plate/post member fell through to the raw,
+		## un-clamped entry_point untouched, an even narrower margin gap
+		## than the plate case). _closest_point_on_box_boundary_3d already
+		## has its own non-plate ("original 3-way smallest-absolute-margin
+		## face push") branch, so this is safe and correct for both shapes.
+		exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, placement_half_extents, member["is_plate_like"], member["thin_axis"], dir_local)
 		var via_points_world: Array[Vector3]
 		if member["is_plate_like"]:
-			var dir_local: Vector3 = member_transform.basis.inverse() * (leg_end_world - leg_start_world)
-			exit_point_local = _closest_point_on_box_boundary_3d(exit_point_local, used_half_extents, true, member["thin_axis"], dir_local)
 			via_points_world = _bounded_plate_via_point_insertion(leg_start_world, leg_end_world, leg_length, reference_force, member, member_transform * exit_point_local)
 		else:
 			via_points_world = [member_transform * exit_point_local]
@@ -4445,6 +4495,18 @@ func _bounded_plate_via_point_insertion(leg_start_world: Vector3, leg_end_world:
 	var member_transform_inverse: Transform3D = member["transform_inverse"]
 	var half_extents: Vector3 = member["half_extents"]
 	var thin_axis: int = member["thin_axis"]
+	## PLACEMENT margin (escape-margin-consistency task) -- see
+	## _first_exact_crossing_in_leg's own identical local for the full
+	## rationale. The RAW half_extents (bare, no margin at all) stays as
+	## the DETECTION test just below (deliberately -- this function's own
+	## header comment: "Re-tests BOTH resulting sub-legs... against the
+	## RAW (unmargined) box" is the genuine "is another via-point still
+	## needed at all" question, unrelated to placement); only the
+	## PLACEMENT call further down switches to this margined box, so an
+	## inserted via-point lands with the same comfortable clearance
+	## default's own placement always has, not flush against the raw
+	## surface.
+	var placement_half_extents: Vector3 = half_extents + Vector3.ONE * (tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS)
 
 	var via_points: Array[Vector3] = [first_via_point_world]
 
@@ -4476,7 +4538,7 @@ func _bounded_plate_via_point_insertion(leg_start_world: Vector3, leg_end_world:
 		var sub_end: Vector3 = sub_leg_points[worst_sub_leg_i + 1]
 		var new_point_local: Vector3 = member_transform_inverse * worst_entry_point
 		var dir_local: Vector3 = member_transform.basis.inverse() * (sub_end - sub_start)
-		new_point_local = _closest_point_on_box_boundary_3d(new_point_local, half_extents, true, thin_axis, dir_local)
+		new_point_local = _closest_point_on_box_boundary_3d(new_point_local, placement_half_extents, true, thin_axis, dir_local)
 		via_points.insert(worst_sub_leg_i, member_transform * new_point_local)
 
 	return via_points
