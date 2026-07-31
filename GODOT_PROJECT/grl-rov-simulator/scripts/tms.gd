@@ -2957,6 +2957,21 @@ const STRUCTURE_COLLISION_SUB_ITERATIONS: int = 1
 ## STRUCTURE_COLLISION_SUB_ITERATIONS above.
 const STRUCTURE_COLLISION_MARGIN_METERS: float = 0.0
 
+## Deliberately left as an unconditional, un-eased full correction
+## (tether-taut-route-solver, 2026-07-31 shared-snap-pop investigation,
+## same task that added easing to _apply_wrap_safety_pass's margined-
+## tier case above) -- checked and confirmed this function has NO
+## margined-vs-raw distinction to ease across in the first place.
+## STRUCTURE_COLLISION_MARGIN_METERS is 0.0 (a no-op left over from an
+## already-tested-and-reverted tuning attempt, see its own comment
+## above), and the query itself is a real PhysicsDirectSpaceState3D
+## get_rest_info() call against the actual collision shape -- it only
+## ever returns a result on genuine contact with real geometry, not a
+## buffer zone the way _apply_wrap_safety_pass's margined-box tests
+## are. There is no "penetrating the margin but not the real surface"
+## case here to ease; every correction this function ever applies is
+## already the raw-surface hard-safety-net case, so it stays exactly as
+## it was: full, immediate, unconditional.
 func _apply_structure_collision() -> void:
 	if not tether_structure_collision_enabled:
 		return
@@ -4810,6 +4825,52 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 ## need them, once per frame, not per substep.
 const WRAP_SAFETY_PASS_MAX_ITERATIONS: int = 50
 
+## Frame-easing for the margined-tier-only case (tether-taut-route-
+## solver, 2026-07-31 shared-snap-pop investigation) -- prior diagnostic
+## work (no code changed) confirmed the visible "pull to a side, jump
+## into structure, re-align" pattern reported live is SHARED by both
+## routers (identical whether NEW SOLVER -- LIVE or DEFAULT drives),
+## because both feed the same _simulate_rope pipeline. Root cause:
+## this pass's point-loop and segment-loop below (and
+## _apply_structure_collision, separately -- see that function's own
+## STRUCTURE_COLLISION_MARGIN_METERS comment for why it does NOT get
+## the same treatment) applied their full correction unconditionally,
+## in ONE step, the instant a point/segment was found penetrating the
+## MARGINED box (half_extents + tether_tube_radius +
+## ROPE_VISUAL_STANDOFF_METERS) -- correct (never lets the rope actually
+## penetrate) but visible as a snap, since only the end-of-frame result
+## is ever rendered.
+##
+## Fix: when a point/segment penetrates the MARGINED box but NOT the
+## RAW box (half_extents + tether_tube_radius alone, no standoff -- the
+## same distinction the raw-surface hard-safety-net pass below already
+## draws), only this fraction of the correction is applied per real
+## _simulate_rope() FRAME, not per safety_iteration -- easing is gated
+## to at most once per point/segment per CALL (see
+## margin_eased_points_this_call/margin_eased_segments_this_call below),
+## otherwise the up-to-WRAP_SAFETY_PASS_MAX_ITERATIONS inner loop would
+## simply re-apply the same eased step enough times to converge to the
+## exact same one-frame snap this fix removes. The remaining distance
+## carries over to next frame's call via _rope_points itself (a live
+## instance field), producing a per-frame geometric decay instead of an
+## instant jump.
+##
+## HARD SAFETY FLOOR, unconditional, never eased: any point/segment ALSO
+## found penetrating the RAW box gets the FULL, immediate correction
+## exactly as before this fix -- easing only ever applies to the buffer
+## zone between the margined and raw box, never to a real crossing. The
+## separate raw-surface pass at the true end of this function was
+## already unconditional every frame and is left completely untouched,
+## so it remains an independent backstop regardless of anything above.
+##
+## 0.35 chosen against ROPE_VISUAL_STANDOFF_METERS (0.15m, the entire
+## width of the buffer this eases across): remaining penetration decays
+## as (1-0.35)^n -- ~13% left after 5 frames, ~2% after 9 (roughly
+## 80-150ms at 60Hz) -- a handful of frames rather than a perceptible
+## multi-frame lag, while still small enough per step that no single
+## frame's own motion reads as a snap.
+const WRAP_SAFETY_MARGIN_EASE_FRACTION: float = 0.35
+
 ## BUG FOUND AND FIXED (tether-hard-pivot-autofix, 2026-07-20, TMS
 ## TopFrameCollision playtest-penetration investigation): this used to
 ## test each SEGMENT (the closest point ALONG the line between rope
@@ -4879,6 +4940,16 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 	point_corrections_this_iteration.resize(ROPE_POINT_COUNT)
 	for i in range(ROPE_POINT_COUNT):
 		point_corrections_this_iteration[i] = {}
+	## WRAP_SAFETY_MARGIN_EASE_FRACTION's own comment (above this
+	## function): gates margin-only easing to at most once per
+	## point/segment per CALL (i.e. per real frame), keyed by point
+	## index / segment start-index respectively -- reset once here, NOT
+	## per-safety_iteration, same "persist for the whole pass" reasoning
+	## point_corrections_this_iteration already uses above, just for a
+	## different purpose (rate-limiting the ease, not conflict
+	## direction).
+	var margin_eased_points_this_call: Dictionary = {}
+	var margin_eased_segments_this_call: Dictionary = {}
 	for safety_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
 		var corrected_this_iteration: bool = false
 		## Anchor (0) and end (ROPE_POINT_COUNT-1) excluded -- pinned,
@@ -4917,6 +4988,24 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
+
+				## WRAP_SAFETY_MARGIN_EASE_FRACTION's own comment: only
+				## ease when this point is NOT also inside the RAW box
+				## (half_extents + tether_tube_radius, no standoff) --
+				## a genuine raw-surface penetration still gets the FULL,
+				## unconditional correction below, exactly as before this
+				## fix. Margin-only case is further gated to at most one
+				## eased step per point per CALL (this pass runs once per
+				## real frame; letting the up-to-50-iteration inner loop
+				## re-ease the same point repeatedly would just reconverge
+				## to the same one-frame snap).
+				var raw_half_extents: Vector3 = half_extents + Vector3.ONE * tether_tube_radius
+				var point_in_raw_box: bool = _point_to_box_clearance(point_local, raw_half_extents)["penetrating"]
+				if not point_in_raw_box:
+					if margin_eased_points_this_call.has(i):
+						continue
+					correction_local *= WRAP_SAFETY_MARGIN_EASE_FRACTION
+					margin_eased_points_this_call[i] = true
 
 				if _tether_debug_logging:
 					print("[SAFETY_PASS_DEBUG] safety_iter=%d point=%d member_origin=%s correction_local=%s is_plate_like=%s" % [safety_iteration, i, member_transform.origin, correction_local, member["is_plate_like"]])
@@ -5017,6 +5106,23 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
 				if seg_correction_local.length() < 0.00001:
 					continue
+
+				## WRAP_SAFETY_MARGIN_EASE_FRACTION's own comment (point-
+				## loop above): same margined-vs-raw distinction, applied
+				## to this segment instead of a discrete point. A segment
+				## also crossing the RAW box (seg_half_extents +
+				## tether_tube_radius, no standoff) still gets the FULL
+				## correction below, unconditional, exactly as before this
+				## fix -- easing only ever covers the margin-only case,
+				## gated to one eased step per segment (keyed by i) per
+				## CALL.
+				var seg_raw_half_extents: Vector3 = seg_half_extents + Vector3.ONE * tether_tube_radius
+				var seg_in_raw_box: bool = _segment_intersects_box(seg_a_local, seg_b_local, -seg_raw_half_extents, seg_raw_half_extents)["hit"]
+				if not seg_in_raw_box:
+					if margin_eased_segments_this_call.has(i):
+						continue
+					seg_correction_local *= WRAP_SAFETY_MARGIN_EASE_FRACTION
+					margin_eased_segments_this_call[i] = true
 
 				## Same-member direction-conflict guard (tether-hard-pivot,
 				## 2026-07-21, "PostBackLeft/PostBackRight breach stuck at
