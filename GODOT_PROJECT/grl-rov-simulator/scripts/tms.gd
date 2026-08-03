@@ -944,6 +944,34 @@ var _live_clearance_trigger_streak_count: int = 0
 ## Phase A found on its own.
 var _prev_sag_aware_represented_members: Dictionary = {}
 
+## PHASE_A_DROP_GRACE_MILLISECONDS's own cross-call state (via-point-
+## flicker-settling-investigation task) -- member_name -> Time.get_ticks_
+## msec() of the FIRST call at which that member (previously in the
+## PREVIOUS call's FINAL via_point_members) failed Phase A's own crossing
+## test (margined-or-raw, WITH PHASE_A_DROP_HYSTERESIS_METERS already
+## applied). A TIMESTAMP, not a call count -- see PHASE_A_DROP_GRACE_
+## MILLISECONDS' own comment for why a call-count version was tried FIRST
+## and confirmed, via a live headless --rope-test-sweep-oscillate repro, to
+## give an unpredictable and often near-zero real bridging window (idle
+## _process() rate swings with CPU load -- observed as low as ~8 calls/sec
+## during a geometrically busy window in the ORIGINAL confirming repro,
+## where a member (ManifoldStructure PostBackLeftCollision) whose idealized
+## curve grazed its margined-plus-hysteresis box for exactly ONE call was
+## dropped again the VERY NEXT call, cascading into the reported multi-
+## config via-point-list churn). This dict lets a recently-represented
+## member survive a bounded REAL-TIME window of consecutive failures (see
+## PHASE_A_DROP_GRACE_MILLISECONDS) before Phase A actually lets it go, on
+## top of (not instead of) the existing distance-based margin -- a genuine,
+## long-sustained hand-off (the ROV actually flying past a member for
+## good) still clears the grace window and drops normally; only a brief
+## graze gets bridged. Read/written by Phase A2 (find_taut_via_points_
+## sag_aware, immediately after Phase A's own insertion loop, before Phase
+## B) -- entries are removed the moment a member is genuinely represented
+## again (grace reset) or once its grace window is exhausted (real drop),
+## so this dict only ever holds members currently mid-grace, never a
+## stale/unbounded history.
+var _phase_a_drop_grace_streak: Dictionary = {}
+
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
 ## -- segment-based multi-point contact (2026-07-15, replaces the
 ## single hard-pinned via-point from the two prior attempts on this
@@ -1265,6 +1293,18 @@ var _default_taut_clearance_member_name: String = ""
 ## "the rope data is fine but rendering is still broken" the next
 ## time this gets reported.
 var _tether_debug_logging: bool = false
+## --flicker-trace (via-point-flicker-settling-investigation task) --
+## dedicated, lean trace flag for find_taut_via_points_sag_aware's own
+## Phase A/A2/B/C decision points, separate from _tether_debug_logging
+## (which also gates many unrelated, extremely verbose per-segment prints
+## like CROSSING_DEBUG/EASED_PASS_DEBUG/SEGMENT_SAFETY_DEBUG -- sharing
+## that flag made a 150s repro run produce tens of megabytes of unrelated
+## output). Same "permanent, silent-unless-flagged diagnostic" convention
+## _tether_debug_logging itself already established (see that var's own
+## CROSSING_DEBUG call site comment) -- kept in rather than stripped out,
+## for the next time this specific via-point-membership-churn class of
+## issue needs re-diagnosing.
+var _flicker_trace_logging: bool = false
 var _next_sag_log: float = 0.0
 ## Snapshot of _simulate_rope()'s own local gravity_multiplier/seed_sag/
 ## current-reading each call -- captured here purely so _log_sag_spread
@@ -1294,6 +1334,7 @@ func _ready() -> void:
 	_tether_mesh = ImmediateMesh.new()
 	_tether_line.mesh = _tether_mesh
 	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
+	_flicker_trace_logging = "--flicker-trace" in OS.get_cmdline_user_args()
 	_base_platform_collision = get_node("BasePlatformCollision")
 	_rov_rid = (_rov as CollisionObject3D).get_rid()
 	_seabed_rid = (get_node(seabed_path) as CollisionObject3D).get_rid()
@@ -3147,6 +3188,37 @@ const CROSSING_DETECTION_MARGIN_METERS: float = 0.3
 ## flicker count: 29 -> 0) without needing to go any larger.
 const PHASE_A_DROP_HYSTERESIS_METERS: float = 0.05
 ##
+## PHASE_A_DROP_GRACE_MILLISECONDS (via-point-flicker-settling-
+## investigation task) -- see _phase_a_drop_grace_streak's own declaration
+## comment for the full root-cause trace this fixes (PHASE_A_DROP_
+## HYSTERESIS_METERS above, a pure distance margin, confirmed insufficient
+## against genuine per-call ROV displacement during realistic-speed
+## transit). A companion, not a replacement -- both stack: a member still
+## gets the distance margin's benefit on every individual test, AND (new)
+## survives failing that test for up to this many REAL milliseconds
+## (Time.get_ticks_msec(), not a call count) before Phase A2 actually lets
+## it drop. MEASURED IN TIME, not calls, deliberately -- a first version of
+## this fix used a fixed CONSECUTIVE-CALLS count instead, and a live
+## headless --rope-test-sweep-oscillate repro (60s, a scripted 3s-per-leg
+## oscillation directly through a confirmed graze zone, 40 via-point-set
+## transitions measured) showed ZERO reduction with that version: idle
+## _process() rate during a geometrically busy window was confirmed (same
+## repro family) to run as low as ~8 calls/sec, so even a generous few-call
+## threshold amounted to well under a second of real bridging time --
+## nowhere near enough to survive a multi-second oscillation, while at a
+## quieter, higher frame rate the SAME call count would cover a much
+## SHORTER real time, making the call-count version's actual protection
+## window swing unpredictably with unrelated CPU load. A real-time
+## threshold is immune to that. 1500ms chosen: comfortably longer than the
+## confirmed one-call graze this fix was built for (well under 200ms even
+## at the observed slow ~8 calls/sec busy rate), while staying well short
+## of the multi-second-to-many-second absence a genuine hand-off leaves
+## once the ROV has actually moved past a member for good -- same "smaller
+## than a real transition, large enough to bridge a coin-flip" design
+## intent PHASE_A_DROP_HYSTERESIS_METERS's own comment states for its
+## distance margin, just measured in time instead of meters.
+const PHASE_A_DROP_GRACE_MILLISECONDS: int = 1500
+##
 ## LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES (tether-taut-route-solver,
 ## live-clearance-trigger task) -- find_taut_via_points_sag_aware's own
 ## Phase C debounce: how many CONSECUTIVE _process() calls
@@ -3822,6 +3894,55 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			insert_converged = true
 			break
 
+	if _flicker_trace_logging:
+		print("[FLICKER_TRACE] PhaseA_end members=%s" % [via_point_members])
+
+	## ---- Phase A2: drop-grace (real-time hysteresis on TOP of Phase A's
+	## own distance-based PHASE_A_DROP_HYSTERESIS_METERS) -- see
+	## PHASE_A_DROP_GRACE_MILLISECONDS' own comment for the confirmed root
+	## cause this fixes (a live headless --rope-test-sweep-fixed-length
+	## repro at a realistic transit speed showed the distance margin alone
+	## is too small to survive genuine per-call ROV displacement, letting a
+	## member Phase A's walk grazed for a single call get silently dropped
+	## the very next one). Runs once per call, AFTER Phase A's own
+	## insertion loop (never fights that loop's own represented_members-
+	## guards-against-re-testing invariant -- this only considers members
+	## Phase A's fresh walk did NOT re-find) and BEFORE Phase B, so Phase
+	## B's own, already-proven _polyline_curve_clear criterion (a fuller
+	## test against the real sagging piecewise curve, not just one
+	## idealized leg) still gets the final say on whether a grace-bridged
+	## via-point is genuinely still needed -- this block does not force a
+	## via-point to stick around regardless of geometry, it only stops
+	## Phase A's OWN single-leg test from being treated as the final word
+	## after just one marginal call.
+	var phase_a2_now_msec: int = Time.get_ticks_msec()
+	for prev_member_name in _prev_sag_aware_represented_members:
+		if represented_members.has(prev_member_name):
+			## Phase A found it again on its own this round -- fully
+			## recovered, no grace owed.
+			_phase_a_drop_grace_streak.erase(prev_member_name)
+			continue
+		var grace_start_msec: int = int(_phase_a_drop_grace_streak.get(prev_member_name, -1))
+		if grace_start_msec < 0:
+			grace_start_msec = phase_a2_now_msec
+		if phase_a2_now_msec - grace_start_msec > PHASE_A_DROP_GRACE_MILLISECONDS:
+			## Grace window exhausted -- a genuine, long-sustained hand-off,
+			## not a graze. Let it drop for real.
+			_phase_a_drop_grace_streak.erase(prev_member_name)
+			continue
+		_phase_a_drop_grace_streak[prev_member_name] = grace_start_msec
+		## Same placement fallback Phase C below already uses for exactly
+		## this "member known but this round's own crossing walk didn't
+		## (re-)place it" situation -- no new placement method invented.
+		var grace_result: Dictionary = _try_live_clearance_triggered_insertion(anchor, via_points, end, total_length, reference_force, prev_member_name)
+		if grace_result["inserted"]:
+			via_points.insert(grace_result["leg_i"], grace_result["via_point"])
+			via_point_members.insert(grace_result["leg_i"], prev_member_name)
+			represented_members[prev_member_name] = true
+
+	if _flicker_trace_logging:
+		print("[FLICKER_TRACE] PhaseA2_end members=%s" % [via_point_members])
+
 	## ---- Phase B: removal-to-fixed-point (once, sag-aware acceptance) ----
 	var remove_rounds: int = 0
 	var visited_removal_signatures: Dictionary = {}
@@ -3859,6 +3980,9 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			oscillation_detected = true
 			break
 		visited_removal_signatures[signature] = true
+
+	if _flicker_trace_logging:
+		print("[FLICKER_TRACE] PhaseB_end members=%s live_clearance_member=%s live_clearance_meters=%.4f streak_member=%s streak_count=%d" % [via_point_members, live_clearance_member_name, live_clearance_meters, _live_clearance_trigger_streak_member, _live_clearance_trigger_streak_count])
 
 	## ---- Phase C: live-clearance-driven trigger (tether-taut-route-
 	## solver, live-clearance-trigger task) -- NEW-SOLVER-ONLY (this whole
@@ -3948,6 +4072,8 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 			via_point_members.insert(triggered["leg_i"], _live_clearance_trigger_streak_member)
 			insertions_this_call += 1
 		assert(insertions_this_call <= LIVE_CLEARANCE_TRIGGER_MAX_INSERTIONS_PER_CALL)
+		if _flicker_trace_logging:
+			print("[FLICKER_TRACE] PhaseC_FIRE member=%s inserted=%s members_now=%s" % [_live_clearance_trigger_streak_member, triggered["inserted"], via_point_members])
 		## Deliberately does NOT reset the streak here -- BUG FOUND AND
 		## FIXED during this task's own validation: an earlier version
 		## reset _live_clearance_trigger_streak_member/_count to ""/0
@@ -3983,6 +4109,8 @@ func find_taut_via_points_sag_aware(anchor: Vector3, end: Vector3, total_length:
 	_prev_sag_aware_represented_members = {}
 	for final_member_name in via_point_members:
 		_prev_sag_aware_represented_members[final_member_name] = true
+	if _flicker_trace_logging:
+		print("[FLICKER_TRACE] FINAL members=%s" % [via_point_members])
 	return {
 		"found": via_points.size() > 0,
 		"via_points": via_points,
@@ -4034,6 +4162,8 @@ func _update_live_clearance_trigger_streak() -> void:
 		live_clearance_member_name != ""
 		and live_clearance_meters < CROSSING_DETECTION_MARGIN_METERS
 	)
+	if _flicker_trace_logging:
+		print("[FLICKER_TRACE] streak_update qualifies=%s live_member=%s live_clearance=%.4f" % [qualifies, live_clearance_member_name, live_clearance_meters])
 	if not qualifies:
 		_live_clearance_trigger_streak_member = ""
 		_live_clearance_trigger_streak_count = 0
