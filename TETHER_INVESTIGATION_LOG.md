@@ -1,0 +1,662 @@
+# Tether Taut-Route-Solver Investigation Log
+
+Durable, git-committed reference for the `tether-taut-route-solver` branch's
+via-point routing / tether-visual investigation history. Written so a future
+session (or future chat, with no memory of this conversation) can read full
+context directly from disk instead of depending on conversation history.
+
+Scope: `GODOT_PROJECT/grl-rov-simulator/scripts/tms.gd` (and its debug
+harness, `scripts/_debug_rope_test.gd`) — the tether/rope simulation, via-
+point routing (both the DEFAULT router `_find_via_points` and the NEW
+solver `find_taut_via_points_sag_aware`), and the shared safety-pass
+correction code both routers drive through.
+
+Each section below covers one commit (or, for the latest entry, one
+diagnostic-only session), in chronological order.
+
+---
+
+## c627a7c — Bounded plate multi-via-point insertion (2026-07-28)
+
+**Found:** `find_taut_via_points_sag_aware` places exactly one via-point per
+member by design. For large plate-like members (TopFrameCollision /
+BasePlatformCollision), a single via-point is sometimes architecturally
+insufficient — DEFAULT's own leg-by-leg walk incidentally compensates by
+re-discovering and inserting the same member up to 4 times across its own
+outer rounds; the new solver's `represented_members` gate deliberately
+prevents that same re-discovery, so a residual crossing (confirmed real via
+exact-intersection math, not a sampling artifact) could never get a second
+via-point.
+
+**Fixed:** `_first_exact_crossing_in_leg` now returns `via_points` (plural)
+instead of a single point. New `_bounded_plate_via_point_insertion`:
+re-tests both resulting sub-legs against the raw (unmargined) box after the
+first via-point is placed; if still crossing, inserts one more via-point on
+the worst sub-leg using the same two-step mechanism (exact crossing point +
+`_closest_point_on_box_boundary_3d` refinement). Capped at
+`PLATE_VIA_POINT_INSERTION_CAP` (3) total via-points per member — a fixed
+loop-count bound, not a while-loop chasing full convergence. For
+posts/edges (non-plate), still always exactly one point, byte-identical to
+prior behavior.
+
+**Before/after numbers:** All 5 characterized regression scenarios
+(TMS post default/off-center, TMS topframe, Manifold topframe, Manifold
+baseplate) — clearance values **bit-for-bit identical** before/after
+(e.g. TMS post default `0.00000049173832m` both ways), confirmed via git
+stash. Confirmed strict no-op for the existing regression battery.
+
+**NOT fixed / still open:** Attempted to reproduce the actual worst
+recorded negative reading from that session's own flight log
+(`-0.0005m`, ManifoldStructure TopFrameCollision) using the real logged
+position/tether length — every reconstruction, including additional
+off-center/corner/edge-grazing variants, produced `new_solver_via_points=1`
+— **this fix's insertion loop did not trigger for any of them.** The
+actual bad readings were sub-millimeter, right at this check's own
+numerical precision, not a large enough residual crossing to register.
+**This fix likely does not resolve that specific session's own bad
+readings** — disclosed honestly rather than claimed as a fix. Separately
+confirmed (via hand-constructed adversarial test legs, not part of the
+deliverable) that the insertion mechanism itself is correct and can be
+exhausted (3-cap reached, still crossing on a sub-leg) without falsely
+claiming success.
+
+**Testing gotchas:** `--rope-test-obstacle` hung (0 output, killed via
+timeout) — a pre-existing, not-this-branch's-fault environment issue.
+Workaround used throughout this era of the branch: reproduce the same 5
+scenarios manually via plain `--rope-test` with the exact
+`--rope-test-offset`/`--rope-test-slack` values `--rope-test-obstacle`
+computes internally.
+
+---
+
+## 11de55d — Live-clearance-driven via-point trigger (2026-07-29)
+
+**Found:** `find_taut_via_points_sag_aware`'s Phase A tests an IDEALIZED,
+quasi-static reference catenary (`CatenarySolver.leg_crosses_box_exact`)
+for crossings. That idealized curve is a different geometric object from
+the actual, physics-simulated, already-rendered rope
+(`live_clearance_meters`/`live_clearance_member_name`, measured against the
+real `_rope_points`) — confirmed the two can disagree by more than
+`CROSSING_DETECTION_MARGIN_METERS` (0.3m): the live rope sat 0.21–0.27m
+from ManifoldStructure PostBackLeftCollision for **19 continuous seconds**
+(`manual_flight_log_20260728_210439.txt`, t=502.6–521.6s) while Phase A's
+own crossing test never once fired, because the idealized curve genuinely
+never entered the margined box on its own terms.
+
+**Fixed:** New Phase C (runs after Phase B, not between A and B — see bug
+#1 below): if `live_clearance_member_name` names a member not in the FINAL
+via-point list, and `live_clearance_meters` has stayed under the crossing
+margin for `LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES` (5, ~80ms at 60fps)
+consecutive calls, forces a via-point for it via
+`_try_live_clearance_triggered_insertion` (two-tier placement reusing
+existing helpers, no new geometry).
+
+**Two bugs found and fixed during this task's own validation:**
+1. Phase C originally ran between Phase A and Phase B — Phase B's own
+   removal criterion (`_polyline_curve_clear`, the same idealized-curve
+   test as Phase A) necessarily judged the fresh insertion "safe to
+   remove" for the exact same reason Phase A never found it, silently
+   undoing Phase C's work before the caller ever saw it. Fixed by moving
+   Phase C to run strictly after Phase B.
+2. Phase C originally reset its debounce streak to 0 immediately after
+   every firing, forcing a fresh 5-call wait before the next insertion —
+   since every call rebuilds `via_points` from scratch, this made the
+   post via-point flicker in/out on a 1-in-5 duty cycle. Fixed by only
+   resetting when the underlying live-clearance condition itself stops
+   qualifying.
+
+**Before/after numbers:** Reconstructed the exact 19s-stagnant repro
+(offset `-1.25,-13.88,-50.55`, slack `8.73`, TMS world origin `(0,-25,20)`).
+BEFORE: `via_point_members` stayed `["ManifoldStructure TopFrameCollision"]`
+for the entire 25s test — the post never got a via-point, reproducing the
+bug exactly. AFTER: `via_point_members` becomes `["ManifoldStructure
+PostBackLeftCollision", "ManifoldStructure TopFrameCollision"]` from t=1.0s
+onward and holds for the full run (20s / 15s), checked at every logged
+tick. All 5 c627a7c-characterized scenarios: `diff_ticks=0`, bit-for-bit
+identical to pre-fix baseline via git stash.
+
+**Scope confirmed:** `git diff --numstat` = 310 insertions / 0 deletions;
+every hunk confirmed (by location, not just intent) to be new state or
+inside `find_taut_via_points_sag_aware` — `_find_via_points`/
+`_first_crossing_in_segment` (DEFAULT's own path) untouched.
+
+**Testing gotchas:** `--rope-test-obstacle` still hung (same pre-existing
+issue as c627a7c). Test-only instrumentation added to
+`_debug_rope_test.gd` during debugging was reverted before commit — not
+part of the diff.
+
+---
+
+## 27fdb6d — Via-point flicker fix: Phase A hysteresis + softer Phase C reset (2026-07-29)
+
+**Found:** A hybrid flicker mechanism, entirely on the new solver's own
+path:
+1. Phase A's own exact/bisection crossing test sits right on a coin-flip
+   for certain borderline geometries — confirmed via headless
+   `--rope-test-sweep` repro + temporary per-phase tracing: the SAME
+   member's crossing result toggled true/false call-to-call against an
+   UNCHANGED `reference_force` with only a few cm of ROV drift, while the
+   actual physics-simulated rope's own clearance to that member stayed
+   steady. Pre-existing behavior, not introduced by 11de55d — previously
+   invisible since nothing depended on Phase A holding steady frame-to-
+   frame.
+2. Phase C's streak-reset rule reset a member's progress to 0 any time
+   that member was ALSO represented by Phase A/B that same call —
+   including a single-call, transient Phase A flicker — forcing a full
+   5-call rebuild before Phase C could next cover the gap Phase A leaves.
+   Phase A's churn repeatedly wiped Phase C's progress, giving a WORSE
+   combined flicker than either alone.
+
+**Fixed (both together — either alone left residual flicker, confirmed
+empirically):**
+- `PHASE_A_DROP_HYSTERESIS_METERS` (0.05m): for a member the PREVIOUS
+  call's final via-point list already contained, stacks this margin onto
+  BOTH the margined and raw box tests (not just as a third fallback tier —
+  first attempt, third-tier-only, measured **zero improvement**, 0/756
+  attempts, because the actual coin-flip for the confirmed repro's
+  geometry sits at the MARGINED tier's own boundary, not the raw one).
+- `_update_live_clearance_trigger_streak` no longer resets on "member
+  becomes represented some other way" — only when the underlying live-
+  clearance condition itself stops qualifying.
+
+**Before/after numbers:** Flicker repro (offset `-1.36,-17.5,-48.73`
+slack `7.465`, sweep to `-1.24,-17.5,-44.95` over 41.2s): **71 flicker
+events before → 0 after**, on the exact same repro. `live_clearance_meters`
+minimum identical before/after (0.1958m), never penetrated either way —
+this fix changes via-point-LIST stability only, not rope physics. All 5
+c627a7c-characterized scenarios: PASS, `diff_ticks=0`. 19s-stagnant repro
+still resolves, now even faster (t=0.2s vs t=1.0s). A same-day 0.12m-dip
+repro: engages at t=0.073s, zero flicker for 20s.
+
+**Scope confirmed:** Every hunk confirmed by location to be new state or
+inside `find_taut_via_points_sag_aware`/`_first_exact_crossing_in_leg` —
+DEFAULT's own path untouched.
+
+---
+
+## 7ae1830 — Ease margined-tier safety-pass corrections (2026-07-31)
+
+**⚠ SHARED CODE:** `_apply_wrap_safety_pass` is used by BOTH routers
+(DEFAULT and NEW SOLVER, whichever is driving) — unlike the three prior
+commits, this is **not** new-solver-only.
+
+**Found:** Prior diagnostic work (no code changed) found the reported
+"pull to a side, jump into structure, re-align" visual pattern is identical
+under both routers, because both drive the same `_simulate_rope` pipeline.
+Root cause: `_apply_wrap_safety_pass`'s per-point/per-segment loops applied
+their full correction unconditionally, in one step, the instant a
+point/segment was found penetrating the MARGINED box — correct (never lets
+the rope penetrate) but visible as a snap, since only the end-of-frame
+result is rendered.
+
+**Fixed:** When a point/segment penetrates the MARGINED box but NOT the
+RAW box, only `WRAP_SAFETY_MARGIN_EASE_FRACTION` (0.35) of the correction
+is applied per real frame, gated to at most one eased step per point/
+segment per call. The remaining distance carries over via `_rope_points`
+itself, producing a per-frame geometric decay instead of an instant jump.
+**Hard safety floor unchanged:** anything ALSO penetrating the RAW box
+still gets the full, immediate, unconditional correction; the independent
+raw-surface hard-safety-net pass at the end of the function is completely
+untouched. `_apply_structure_collision` deliberately left unconditional
+(confirmed no margined-vs-raw distinction to ease there).
+
+**Before/after numbers (both routers, driving=NO/YES):** Reconstructed
+sawtooth repro (offset `-1.3,-13.9,-50.5`, slack=10, current 2 m/s flipping
+every 3s): peak single-frame point jitter `1.3507m → 1.0476m` (driving=NO,
+−22%) and `1.5766m → 0.7960m` (driving=YES, −50%); the pre-fix run also
+briefly registered the WRONG member mid-transition, which the eased run no
+longer does. `min_clearance_seen` never regresses (`0.2451→0.2448` /
+`0.2410→0.2408`, unchanged within noise, never negative). Manifold-topframe
+current-approach: max jitter `1.4040m → 1.0794m`, `min_clearance_seen`
+improves `1.0560m → 1.1486m`. Full 5-scenario battery: no negative
+clearance in any run; the current-flip scenario's own
+`max_jitter_seen=15.4914` is bit-for-bit identical before/after (a
+pre-existing full-reroute reconfiguration on 180° current reversal,
+unrelated to this change).
+
+**Testing gotchas:** `safety_pass_engaged_count` rises as expected (more,
+smaller corrections instead of fewer, larger ones) — not a regression.
+
+---
+
+## f41775c — Cluster-floored piecewise-catenary split (2026-07-31)
+
+**⚠ SHARED CODE:** `_compute_piecewise_split_multi` is used by
+`_simulate_rope`'s reference-curve/reseed blocks (both routers) and by
+`_find_via_points`' own trial-sizing (DEFAULT router). Does **not** touch
+the new solver's own internal insertion/removal machinery.
+
+**Found (different mechanism from 7ae1830):** Investigated a reported
+stationary-payout scenario (Position+Depth Hold, current=0, tether
+slack-only payout ~56m→58m) where a smooth catenary over
+ManifoldStructure's TopFrameCollision developed a growing kink as slack
+increased, in both routers identically. Root cause traced and confirmed
+(not guessed): `_find_via_points`' own leg-by-leg walk can legitimately
+re-discover and re-insert the SAME member several times while converging
+on a full escape from one wide plate crossing — confirmed via
+`[LEG_SPLIT_DEBUG]` that this repro produced FOUR via-points against
+TopFrameCollision, 0.14–0.29m apart. `_compute_piecewise_split_multi`'s
+plain formula treats every leg (including these tiny same-member ones) as
+an equally real, independently-sagging span competing for the same fixed
+slack pool — confirmed this measurably starves the real legs on either
+side of the cluster.
+
+**Fixed:** New `_compute_piecewise_split_multi_cluster_floored` gives every
+same-member cluster's own internal legs exactly their own straight-line
+distance (zero extra slack), allocates 100% of remaining slack to the real
+legs proportionally. Reduces to the original formula byte-for-byte when no
+cluster exists. Wired into the 2 live call sites in `_simulate_rope` plus
+`_find_via_points`' own trial-sizing call. An existing but previously-
+unwired cosine-based alternative (`_compute_piecewise_split_multi_local_
+weighted`) was tried first and confirmed to do nothing here, which
+motivated building the floored version instead.
+
+**HONEST RESULT — NOT a full fix:** Verified via
+`--rope-test-incremental-payout` that this fix does **not** eliminate the
+reported kink (`max_kink_angle_deg` materially unchanged, peak still
+~60–61° at tether_length=57.4m). Traced further via `--tether-debug`
+directly on the LIVE `_apply_segment_wrap_correction` pass: the actual
+dominant mechanism is that adjacent LIVE rope segments can settle into a
+STABLE equilibrium on DIFFERENT escape axes against the same wide plate
+(segment 20 persistently correcting along Z, adjacent segment 21 along X,
+both steady, never converging) — a per-point/per-segment "nearest edge"
+choice independent of via-point count or reference-curve quality entirely
+(confirmed still present with only ONE via-point). This became the target
+of the NEXT commit, ce12bad.
+
+**Tried and reverted:** Collapsing `_find_via_points`' own consecutive
+same-member via-points down to the latest one reduced route length as
+intended but did NOT reliably reduce kink angle, and measurably regressed
+it at some tether lengths (e.g. 55.6m: 15.8→26.3°) — reverted rather than
+kept as a net-mixed change.
+
+**Correction to a prior report (disclosed honestly):** Re-verifying the
+current-flip scenario for this task turned up a labeling error in
+7ae1830's own report — the peak-jitter numbers quoted there actually came
+from the SEPARATE `--rope-test-jitter` repro at the same offset, not the
+current-flip test described in the surrounding prose. Re-measured directly:
+current-flip `max_jitter_seen` is `2.0842/2.0933/2.0933` across
+27fdb6d/7ae1830/this commit — essentially unchanged by either fix. The
+underlying jitter-mode numbers were measured correctly; only their prose
+description was mislabeled.
+
+---
+
+## ce12bad — Plate-edge escape-axis consistency per member per frame (2026-07-31)
+
+**⚠ SHARED CODE:** Every touched function (`_compute_segment_wrap_
+correction`, `_apply_segment_wrap_correction`, `_apply_wrap_safety_pass`'s
+3 internal loops, `_apply_wrap_correction_to_curve`, `_closest_point_on_
+box_boundary_3d`) runs unconditionally every frame regardless of which
+router is driving. Does NOT touch `find_taut_via_points_sag_aware`.
+
+**Found (root cause confirmed in f41775c):**
+`_closest_point_on_box_boundary_3d`'s decisive wide-axis-escape branch
+chose which edge of a plate to route toward using THIS POINT's own local
+distance to each edge. Two adjacent rope points/segments straddling the
+same plate's CORNER region can each have a different nearer edge purely by
+their own local position, so they'd pick DIFFERENT escape axes
+independently even though both are being corrected against the exact same
+box in the same frame.
+
+**Fixed:** Reused the file's own existing tie-break principle (prefer
+whichever wide axis the tether's actual path travels LESS along, from the
+2026-07-21 Manifold "too centered" fallback) and applied it to the
+decisive-edge branch too, gated on receiving a real `path_direction_local`
+(falls back to the original per-point tie-break otherwise, so untouched
+callers keep their exact prior behavior). Made every live correction
+function supply the SAME direction for every point/segment touching a
+given member THIS FRAME (the tether's own overall anchor→end vector,
+computed once per call, not any one point's local neighbor-delta).
+
+**Before/after numbers (`--rope-test-incremental-payout`, offset
+`-0.8,-15.5,-46.0`, tether 55m→58m→55m):** Confirmed via `--tether-debug`
+that the previously-disagreeing segments now ALL correct along the same
+axis every iteration. driving=NO: peak `max_kink_angle_deg` `61.5° (at
+57.4m) → 51.7° (at 55.8m)`, ~16% peak reduction, and **at the exact
+diagnosed location (57.4m) the kink dropped 61.5° → 29.6°, a ~52%
+reduction there specifically**. driving=YES: peak `59.2° → 54.0°`, ~9%
+reduction.
+
+**HONEST RESULT — substantially reduced, NOT eliminated:** The targeted
+mechanism (adjacent-point axis disagreement) is confirmed fully resolved
+by direct debug inspection, and segment-length uniformity is visibly
+better. But a DIFFERENT, related mechanism now dominates the remaining
+kink: a discontinuity at the "decisive edge escape vs. too-centered"
+threshold (`PLATE_EDGE_ROUTE_MAX_RATIO`) — a point just inside that
+threshold gets a full edge push while its immediate neighbor just outside
+it doesn't, producing its own sharp bend independent of axis choice. **A
+genuinely separate root cause, flagged as follow-up, not yet fixed** —
+see OPEN ITEMS below.
+
+**Testing gotcha (important, confirmed this task):** **The current-flip
+scenario at offset `-1.3,-13.9,-50.5` is NON-DETERMINISTIC** — 4 fresh
+back-to-back runs of UNCHANGED code produced `max_jitter_seen`
+`2.09/2.63/3.01/2.20`, a ~44% spread. Isolated by testing the calm
+baseline (bit-for-bit identical ×3) and the incremental-payout repro
+(bit-for-bit identical ×6) fresh this task — both fully deterministic,
+confirming the non-determinism is specific to that one unfrozen,
+continuously-driven, near-bifurcation scenario, not a general
+engine/harness property. **Do not use that specific scenario for
+single-run before/after claims.**
+
+**Regression battery:** Calm baseline and TMS-post current-approach
+bit-for-bit unchanged. Manifold-topframe current-approach shifted as
+expected (this scenario directly exercises plate-escape routing),
+comfortably positive throughout. Current-flip stability (the standard
+25,-2,0 battery offset, distinct from the non-deterministic one above):
+bit-for-bit identical across 5 fresh repeat runs. No negative clearance,
+no penetration, anywhere.
+
+---
+
+## 7e8dfad — Give new solver's via-point placement the same margin default's has (2026-07-31)
+
+**NEW-SOLVER-ONLY**, confirmed by hunk inspection: every touched function
+(`_try_live_clearance_triggered_insertion`, `_first_exact_crossing_in_leg`,
+`_bounded_plate_via_point_insertion`) is reachable only from
+`find_taut_via_points_sag_aware`.
+
+**Found (confirmed in a prior diagnostic-only task):** DEFAULT's own
+`_first_crossing_in_segment` always places its via-point with margin =
+`tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS` (0.35m). New
+solver's own placement used a smaller, INCONSISTENT margin across three
+call sites — `_first_exact_crossing_in_leg` used whichever detection tier
+caught the crossing (0.3m or ~0m) as the placement target too;
+`_bounded_plate_via_point_insertion` used bare raw half_extents (0m);
+`_try_live_clearance_triggered_insertion` used bare raw half_extents in
+BOTH its own tiers. All three also had a non-plate-member gap: the
+boundary-clamp helper was only ever called for plate members, so a
+post-like member fell through to a completely un-clamped point.
+
+**Fixed:** One `placement_half_extents` local per function (half_extents +
+tether_tube_radius + CROSSING_DETECTION_MARGIN_METERS, matching DEFAULT's
+own combination exactly), used unconditionally (not gated on
+`is_plate_like`) for every placement call. Detection tiers left
+UNCHANGED — a separate concern (whether a crossing exists) from where the
+resulting via-point sits.
+
+**HONEST RESULT — fix is correct, does NOT resolve the reported flicker:**
+Reproduced the exact live-flight-log flicker (previously only seen in an
+archived log) via a headless settling-transient repro
+(`--rope-test-sweep-to`/`--rope-test-sweep-fixed-length`, tether fixed at
+56.17m, ROV sweeping along the same depth-only path the log showed, over
+~18s). Confirmed a purely static/frozen position at this offset/tether
+NEVER flickered before or after — the flicker is tied to the position
+still actively settling, not the final resting point. BEFORE and AFTER
+this fix show statistically indistinguishable via-point-membership
+sequences (before: `55/104/3/12/6/72` across six observed configurations
+over 252 samples; after: `55/105/2/12/10/68`) — **the flicker is not
+eliminated or meaningfully reduced by this fix.** Root-caused why:
+placement margin only changes WHERE an already-decided via-point sits, not
+WHETHER/WHEN one gets inserted or removed — this fix was never going to
+touch the decision-level oscillation. `new_solver_clearance`'s near-zero
+reading rate dropped modestly (116/252 → 100/252, ~14%) but the dominant
+exact-zero mode persisted almost unchanged — a real but small effect, not
+a fix.
+
+**Follow-up flagged (became the target of d791366):** The actual flicker
+mechanism lives in the crossing-DETECTION/insert-remove decision logic
+(`CatenarySolver.leg_crosses_box_exact`'s own tiers, `PHASE_A_DROP_
+HYSTERESIS_METERS`, and/or Phase C's own removal criteria) reacting to a
+still-slowly-settling position — not placement margin. Recommended next
+step: reproduce via the same sweep method and instrument the detection
+tiers directly.
+
+**Regression battery:** All prior-baseline scenarios unchanged within
+established noise, both routers, no negative clearance anywhere.
+
+---
+
+## d791366 — Phase A2 real-time drop-grace for settling flicker (2026-08-03)
+
+**NEW-SOLVER-ONLY**, confined to `find_taut_via_points_sag_aware` and its
+own cross-call state, gated behind `taut_solver_parallel_enabled` — DEFAULT
+router untouched. `tms.gd` is shared, but no existing code path/line was
+modified, only additive new blocks (130 insertions, 0 deletions).
+
+**Found:** Root-caused via live `--rope-test-sweep-fixed-length` tracing
+with a new dedicated `--flicker-trace` diagnostic flag (added this task,
+kept in permanently, same "silent unless flagged" convention as
+`--tether-debug`): Phase A's crossing test re-derives via-point membership
+from scratch every call, and the existing `PHASE_A_DROP_HYSTERESIS_METERS`
+(0.05m) is far too small to survive REAL per-call ROV displacement at
+realistic transit speeds combined with an observed idle-tick rate as low
+as ~8 calls/sec during geometrically busy windows — a member whose
+idealized curve grazes a nearby obstacle for one call gets dropped again
+the very next call, cascading into the reported multi-config via-point-
+list churn. Directly observed in trace output: `ManifoldStructure
+PostBackLeftCollision` inserted then dropped one call later, then
+`Valve6GuardCollision` similarly.
+
+**Fixed:** Phase A2 — a REAL-TIME (`Time.get_ticks_msec()`, not call-count)
+grace period letting a recently-represented member survive up to 1.5s of
+consecutive Phase A failures before actually dropping, reusing Phase C's
+existing placement fallback (`_try_live_clearance_triggered_insertion`).
+Phase B's own removal criterion still gets final say on whether a
+grace-bridged via-point is genuinely needed. **A first version used a
+fixed consecutive-CALLS count (3) instead of time — A/B-tested via a
+scripted `--rope-test-sweep-oscillate` repro and found it gave ZERO
+measurable improvement**, because idle-tick rate swings with CPU load, so
+a call-count threshold's real bridging TIME is unpredictable and often
+near-zero. Replaced with the time-based version, disclosed as a design
+correction in-code, not silently swapped.
+
+**Before/after numbers (five-pass verified):**
+- Sub-second (0.5s-leg) oscillation through the confirmed graze zone (the
+  best available proxy for genuine coin-flip-scale flicker): BEFORE
+  (grace disabled) **49 and 47** transitions across two runs; AFTER
+  (grace active, 1.5s) **39, 44, 34, 43** transitions across four runs.
+  Real but noisy (mean AFTER ~40 vs mean BEFORE ~48, roughly a 15–20%
+  reduction) — NOT a clean, deterministic elimination. Both the physics
+  sim itself and the wall-clock-based grace window are not bit-
+  reproducible run-to-run in headless mode (confirmed: BEFORE also
+  varies slightly, 49 vs 47, so some spread is pre-existing simulation
+  non-determinism, not solely the fix).
+- 3-second-leg oscillation (deliberate, multi-second departures): **40
+  transitions before AND after** — correctly UNCHANGED, since a
+  multi-second departure is a genuine route change this fix is
+  deliberately designed NOT to suppress, not a coin-flip.
+- The two exact originally-reported repro pairs (56.17m / 54.33m),
+  replayed via the confirmed-working realistic-speed sweep method: raw
+  via-point-CONFIG-COUNT is UNCHANGED (56.17m: **4 configs before and
+  after**; 54.33m: **1 config before and after**) — because each brief
+  member only ever appears/disappears ONCE in this specific repro (a
+  one-time cascade, not a repeating cycle), so there's nothing to bridge.
+  The fix's benefit there is qualitative (duration/smoothness — a 1-call
+  flash converted into a held, smoothly-released presence, confirmed via
+  direct PhaseA_end vs PhaseA2_end trace diff), not a count reduction.
+
+**HONEST, DISCLOSED GAP:** Could not reproduce the ORIGINAL reported
+18s/114s SUSTAINED flicker DURATIONS exactly with this session's available
+repro tooling (no access to the original session's exact CLI parameters,
+water-current settings, or true real-time pacing) — only the qualitative
+multi-config cascading PATTERN, concentrated into a shorter (~4s) window
+near arrival in the best available repro. **See OPEN ITEMS below — this
+symptom is partially improved, not eliminated.**
+
+**Hard safety floor verified two ways:** code review (the unconditional
+end-of-`_simulate_rope` hard-guarantee safety net operates purely on
+`_rope_points`, structurally downstream of and independent from the
+via-point route Phase A/B/C choose) and live (`--rope-test-jitter` with the
+new solver driving: `OBSTACLE_RESULT=PASS`, 0 penetration events).
+
+**Full regression battery (both routers, fresh):** `--tether-test`
+(DOCKED), debounce (PASS), pay-out cap (PASS), manual-fly (tether_length
+held exactly fixed at 100.000m for the full 30s run while distance closed
+65m→0.4m — the actual property under test), obstacle-penetration (default
+AND new-solver-driven, both PASS, identical clearance), jitter (default
+AND new-solver-driven, both PASS, 0 penetrations), and a live
+new-solver-vs-default via-point comparison (626 ticks, `diff_ticks=0`, no
+unexpected divergence).
+
+---
+
+## Latest diagnostic — TMS drooping-loop and tangled-strand symptoms (2026-08-03, diagnostic only, no commit)
+
+New screenshots (~17:55–18:01 same day) showed DIFFERENT symptoms near
+TMS itself (not Manifold): (1) a large, dramatic drooping loop while
+reeling tether 94.2m→54.3m near `TMS PostFrontRightCollision`, and (2)
+apparent tangled/overlapping strands near `TMS TopFrameCollision` at
+tether=54.3m. Diagnosed via `manual_flight_log_20260803_175305.txt`
+(confirmed by filename + mtime) — no code changed.
+
+**Item 1 (drooping loop):** NOT a routing bug. The ROV's straight-line
+distance to TMS stayed nearly constant (9.3–9.85m — essentially parked)
+while `tether_length_meters` (the rope's length BUDGET) dropped from
+94.25m to ~56m over ~8 seconds, an average reel-in rate of ~4.6 m/s. That
+leaves 45–85m of pure slack draped through exactly ONE stable via-point
+(`default_via_points=1`, unchanged the entire window) — no via-point
+churn, no member change, clearance always positive (1.3–3.0m). This is
+the catenary-sag model producing a large, deep sag from a large slack
+surplus routed through one via-point — expected sag-model behavior, not a
+via-point placement/route-finding defect. Flagged (not investigated) as a
+possible sag-depth/gravity-model question if the visual scale itself is
+judged unreasonable.
+
+**Item 2 (tangled strands):** Found the actual mechanism —
+`default_via_points=4`, all four entries identical
+(`["TMS TopFrameCollision" ×4]`) — the DEFAULT router placed the SAME
+member as a via-point four separate times while parked where two real,
+distinct TMS members (TopFrameCollision and PostFrontLeftCollision) sit
+close together. **This is DEFAULT's own pre-existing "leg-by-leg walk
+re-discovers the same member up to 4 times" quirk**, already documented
+elsewhere in `tms.gd`'s own comments (see c627a7c and f41775c above) —
+NOT introduced by any new-solver work on this branch. At the same
+moments, the new solver (computed in parallel, not driving) found a
+cleaner 2-point route representing both real nearby members properly.
+
+**Item 4 (hard safety floor):** Held throughout, confirmed two
+independent ways: the live/driving `clearance=` field never went negative
+anywhere in the ~4100-line session (only the two routers' own idealized
+reference-curve readings briefly touched ~-0.0001–0.0003m float noise);
+and the companion `PLAYTEST_PENETRATION_LOG_20260803_175305.txt` for this
+exact session is EMPTY (its writer only fires on a real live-clearance
+breach) — a second, independently-generated confirmation.
+
+**Item 5 (connection to prior new-solver work):** NOT connected. Both
+symptoms occurred with `driving=NO` throughout their entire windows
+(confirmed by grepping `driving=YES` across the whole session — it
+appears only 11 times, all in a 1-second window at the very start, docked,
+tether=0.00m, clearly unrelated startup noise). DEFAULT router shaped the
+visible rope for both incidents, not `find_taut_via_points_sag_aware` — the
+function d791366's own fix touches. That fix's code path never executed
+during either incident. Both symptoms trace to mechanisms entirely
+outside the new solver's own scope.
+
+---
+
+## STANDING PRACTICES
+
+These apply to all future work on this branch (and this file/investigation
+generally):
+
+- **Five-pass verification is required after every task** (non-negotiable
+  standing requirement): (1) **Build** — implement, verify it does what
+  it's designed to on its own terms. (2) **Adversarial recheck** — a
+  genuinely different method/tool than pass 1 (a code-level toggle, an
+  independent hand reconstruction, raw output instead of a summary).
+  (3) **Regression** — re-run the full existing regression battery fresh.
+  (4) **Real-world relevance** — check against the ORIGINAL reported
+  symptom, not just the narrow metric the fix targets; state clearly if
+  a symptom is GONE or only REDUCED, with real (not rounded-up) numbers.
+  (5) **Fresh audit** — re-derive every number in the final report from
+  scratch this session, never cite a number from a prior report without
+  regenerating it. Report all five passes separately, and flag any
+  contradiction between passes explicitly rather than silently resolving
+  it in the write-up.
+- **Never touch DEFAULT's own code path (`_find_via_points`,
+  `_first_crossing_in_segment`) without explicit authorization.** Every
+  new-solver-only commit above confirms this by hunk-location inspection
+  before committing, not just by which functions were intentionally
+  edited. When a fix legitimately needs to touch shared code (7ae1830,
+  f41775c, ce12bad), that is called out explicitly at the top of the
+  commit message and in this log (⚠ SHARED CODE).
+- **`assets/rov_model/` must never be swept into a commit.** Always stage
+  and commit by explicit pathspec — this directory, wherever it lives in
+  the fuller project, is never intended to be part of this branch's own
+  commits.
+- **Explicit pathspec commits only — never a bare `git commit -a` or
+  `git add -A`.** Every commit on this branch to date stages exactly the
+  file(s) the task's own diff touches (typically just `scripts/tms.gd`,
+  occasionally plus `scripts/_debug_rope_test.gd` when a test harness flag
+  was added), confirmed via `git status`/`git diff --numstat` before
+  committing. Manual flight logs and playtest penetration logs are
+  gitignored (`GODOT_PROJECT/grl-rov-simulator/manual_flight_log_*.txt`,
+  `PLAYTEST_PENETRATION_LOG_*.txt`) and must stay that way — they are
+  large, session-local artifacts, not source.
+- **Live flight testing is the real acceptance check; headless is
+  supporting evidence.** Every fix above that claims a real-world result
+  grounds it in an actual `manual_flight_log_*.txt`/
+  `PLAYTEST_PENETRATION_LOG_*.txt` session, not just a synthetic headless
+  repro. Headless `--rope-test`/`--tether-test` runs are used for fast
+  iteration, regression batteries, and precise before/after measurement,
+  but a fix is not considered validated against the ORIGINAL reported
+  symptom until it's been checked against (or at minimum honestly compared
+  to) real logged flight data. Several entries above (c627a7c, 7e8dfad)
+  explicitly disclose when a headlessly-verified fix did NOT resolve the
+  real logged symptom — that disclosure discipline is itself a standing
+  practice, not optional.
+- **`--rope-test-obstacle` has a known, pre-existing hang issue**
+  (unrelated to this branch's own changes, confirmed across multiple
+  sessions) — when it hangs, fall back to reproducing its own
+  characterized scenarios manually via plain `--rope-test` with the same
+  computed offset/slack values, rather than treating the hang as a
+  regression.
+- **The current-flip scenario at offset `-1.3,-13.9,-50.5` is confirmed
+  non-deterministic** (ce12bad: 4 fresh runs of unchanged code produced a
+  ~44% spread in `max_jitter_seen`) — do not use it for single-run
+  before/after claims. The STANDARD current-flip-stability battery entry
+  (offset `25,-2,0`) is unaffected and remains reliable.
+
+---
+
+## OPEN ITEMS
+
+Unresolved, in rough priority order:
+
+1. **The 56.17m/54.33m ManifoldStructure settling flicker is partially
+   improved, not eliminated** (d791366's own honest report). The confirmed
+   root-cause mechanism (Phase A's distance-only hysteresis losing to real
+   motion) is fixed, and a real, measured ~15–20% reduction in via-point-
+   set churn was demonstrated on a representative rapid-oscillation
+   scenario — but the two EXACT originally-reported repro cases show
+   unchanged raw transition counts (their own cascades are one-time, not
+   repeating, in this session's repro tooling), and the original reported
+   18s/114s SUSTAINED durations were never exactly reproduced. Next step,
+   if resumed: find repro parameters (possibly involving water current,
+   which this session's synthetic repros used at zero) that reproduce the
+   full reported duration, not just the qualitative pattern.
+
+2. **The stationary-payout kink's remaining threshold-discontinuity
+   cause is not yet fixed** (flagged in ce12bad): a discontinuity at the
+   "decisive edge escape vs. too-centered" threshold
+   (`PLATE_EDGE_ROUTE_MAX_RATIO`) — a point just inside that threshold
+   gets a full edge push while its immediate neighbor just outside it
+   doesn't, producing its own sharp bend independent of the axis-choice
+   mechanism ce12bad already fixed. A real fix would need a single,
+   consistent escape-edge decision for a whole crossing region, computed
+   once per member per frame, rather than independently per point/segment
+   — a bigger change to safety-adjacent code
+   (`_closest_point_on_box_boundary_3d` / `_apply_segment_wrap_correction`
+   / `_apply_wrap_safety_pass`) not yet attempted.
+
+3. **DEFAULT's own 4x-duplicate-via-point quirk near TMS is newly
+   diagnosed, not yet fixed** (2026-08-03 diagnostic, above). DEFAULT's
+   leg-by-leg walk re-discovering and re-inserting the same member up to 4
+   times (already documented as a known characteristic in c627a7c's and
+   f41775c's own commit messages) was directly observed producing a
+   visually "tangled" via-point cluster near TMS TopFrameCollision/
+   PostFrontLeftCollision. This is DEFAULT-router scope, not new-solver
+   scope — out of this branch's own stated focus to date, but a real,
+   confirmed, reproducible symptom if/when DEFAULT's own routing becomes
+   in-scope.
+
+4. **Sag-depth/gravity-model question for large-slack scenarios is
+   flagged, not investigated** (2026-08-03 diagnostic, item 1 above): when
+   a very large slack surplus (tens of meters) is routed through very few
+   via-points, the resulting visual sag loop can look "dramatic." Whether
+   that scale of sag is CORRECT (an honest consequence of the physics
+   given that much slack) or should be tuned (`rope_sag_fraction_of_span`
+   / `ROPE_GRAVITY_ACCEL`) has not been investigated at all — flagged as a
+   candidate follow-up, not a confirmed bug.
