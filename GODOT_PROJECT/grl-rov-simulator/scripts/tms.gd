@@ -5938,6 +5938,80 @@ static func _compute_wrap_point_3d(seg_a: Vector3, seg_b: Vector3, half_extents:
 ## SECOND fix above) rather than the true, possibly much farther, edge.
 const PLATE_EDGE_ROUTE_MAX_RATIO: float = 3.0
 
+## PLATE_EDGE_BLEND_HALF_WIDTH_RATIO (tether-taut-route-solver,
+## threshold-discontinuity follow-up to ce12bad -- OPEN ITEM #2 in
+## TETHER_INVESTIGATION_LOG.md). ce12bad fixed adjacent points picking
+## DIFFERENT wide escape axes for the same member/frame, but confirmed
+## (in that same task, disclosed as a separate remaining cause) a
+## SECOND, independent mechanism: `chosen_wide_margin <=
+## thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO` below is a hard step.
+## The two branches don't just differ in magnitude on the same axis --
+## the "full edge" branch exits through the plate's WIDE face (leaves
+## the thin axis at the point's own original, still-interior value) while
+## the "too centered" fallback exits through the plate's THIN face (hops
+## the thin axis to its own boundary) AND only partially pushes the wide
+## axis (capped at PLATE_EDGE_ROUTE_MAX_RATIO * thin_half_extent, not the
+## true edge). So a point one hair inside the threshold and its immediate
+## neighbor one hair outside it get pushed toward two DIFFERENT FACES of
+## the box entirely -- a genuine step discontinuity in the target point,
+## not just noise, producing its own sharp bend independent of the axis-
+## agreement ce12bad already fixed.
+##
+## Fix: blend the two branches' own full candidate points (not just one
+## axis' scalar) by chosen_wide_margin's own distance from the threshold,
+## over a zone spanning this many multiples of thin_half_extent on
+## EITHER side of the threshold. Strictly outside the zone, behavior is
+## BIT-IDENTICAL to before this fix (same two branches, same formulas) --
+## this only smooths the immediate neighborhood of the step itself.
+## 0.5 was the first value tried -- A/B-tested this task via a live
+## headless verification battery (5-scenario regression + the exact
+## stationary-payout kink repro, before/after via git stash) and found a
+## genuine, if double-edged, result: Manifold topframe/baseplate
+## regression scenarios both settled into a materially BETTER converged
+## shape (kink 23.9->20.2deg / 34.5->24.8deg, the baseplate case going
+## from never-fully-converging in 15s to a clean settle by t=10s), but
+## the kink repro ALSO picked up a new, previously-absent member handoff
+## to ManifoldStructure PostBackLeftCollision at tether_length=58.000m
+## (kink 30.8->50.4deg there specifically) that didn't exist before this
+## fix. Root cause, confirmed by hand: the box's wide face and thin face
+## only share a boundary at the box's own geometric EDGE (both axes at
+## their extreme simultaneously) -- ANY continuous path between a wide-
+## face point and a thin-face point that stays strictly ON the box's own
+## boundary the entire way (the safety constraint documented above)
+## MUST pass through that edge, and for TopFrameCollision specifically
+## that edge sits close to a real corner post (PostBackLeftCollision),
+## so transiently visiting it is geometrically unavoidable, not an
+## implementation bug -- confirmed the pre-existing (pre-this-fix) full-
+## edge branch ALONE already reaches this same edge_value laterally
+## (unchanged, bit-identical there); it's specifically the ADDED partial
+## thin-axis excursion happening AT that same full lateral extension
+## (only possible during the blend, never before) that newly grazes the
+## post.
+##
+## Re-A/B-tested at 0.15 (this same task, same battery, fresh before/
+## after via git stash again): the tether_length=58.000m PostBackLeft
+## regression is GONE entirely (back to the pre-fix 30.8deg, no handoff,
+## bit-identical to baseline) at this width, and the kink repro picked
+## up its OWN new improvement at tether_length=55.400m UP (46.8->18.3deg)
+## that 0.5 didn't show. Manifold topframe's improvement HOLDS (actually
+## slightly better at 0.15: kink 23.9->19.4deg vs 0.5's 23.9->20.2deg).
+## The one real cost: Manifold baseplate's clean-convergence win from 0.5
+## does NOT survive narrowing -- at 0.15 it reverts to roughly the same
+## oscillating, never-fully-settled behavior the pre-fix baseline already
+## had (kink 37.5/34.5/37.5 before vs 37.2/37.2/33.6 after, jitter still
+## nonzero at t=15s both ways) -- not WORSE than baseline, just no longer
+## the bonus fix 0.5 happened to provide. Kept at 0.15 over 0.5: this
+## task's actual chartered target (OPEN ITEM #2, the kink repro) comes
+## out clean at this width with zero new regressions, whereas 0.5 fixes
+## a scenario (baseplate convergence) that was never this task's own
+## diagnosed symptom, at the cost of a new regression in the one this
+## task WAS chartered for. Manifold baseplate's own convergence-speed
+## behavior remains open (never penetrates -- clearance stays positive
+## in every sample either way -- just doesn't fully settle within 15s),
+## a candidate for its own separate, dedicated follow-up if it's ever
+## actually reported as a symptom on its own.
+const PLATE_EDGE_BLEND_HALF_WIDTH_RATIO: float = 0.15
+
 ## path_direction_local (Manifold dead-center/off-center "clips/kinks
 ## despite WRAP: ACTIVE" investigation, tether-hard-pivot, 2026-07-21):
 ## the tether's own local direction of travel through this member's
@@ -6054,30 +6128,31 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 			chosen_wide_axis = wide_axis_a if margin_by_axis[wide_axis_a] <= margin_by_axis[wide_axis_b] else wide_axis_b
 		var chosen_wide_margin: float = minf(margin_by_axis[wide_axis_a], margin_by_axis[wide_axis_b])
 		var thin_half_extent: float = half_extent_by_axis[thin_axis]
+		var threshold: float = thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO
 
-		if chosen_wide_margin <= thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO:
-			## Route to the nearer wide-axis edge -- a real, visible
-			## lateral detour around the plate, not a hop through it.
-			var edge_value: float = half_extent_by_axis[chosen_wide_axis] if point_by_axis[chosen_wide_axis] >= 0.0 else -half_extent_by_axis[chosen_wide_axis]
-			match chosen_wide_axis:
-				0: clamped.x = edge_value
-				1: clamped.y = edge_value
-				_: clamped.z = edge_value
-			return clamped
+		## Full-edge candidate point -- UNCHANGED formula from the
+		## original single-branch version, just computed into a local
+		## instead of returned immediately, so the blend below (only
+		## reached near `threshold`) can read it. Any point that ends up
+		## strictly outside the blend zone gets exactly this value,
+		## byte-identical to before this fix.
+		var full_edge_point: Vector3 = clamped
+		var edge_value: float = half_extent_by_axis[chosen_wide_axis] if point_by_axis[chosen_wide_axis] >= 0.0 else -half_extent_by_axis[chosen_wide_axis]
+		match chosen_wide_axis:
+			0: full_edge_point.x = edge_value
+			1: full_edge_point.y = edge_value
+			_: full_edge_point.z = edge_value
 
-		## Point is too centered for a FULL edge escape to make sense --
-		## still apply the thin-axis hop (same as a post-like member)
-		## AND a real, decisive lateral push, unconditionally (see
-		## PLATE_EDGE_ROUTE_MAX_RATIO's own "SECOND fix" comment for why
-		## this is no longer gated behind the old, narrow
-		## EDGE_BIAS_DEAD_ZONE_FRACTION check, and why its magnitude is
-		## now PLATE_EDGE_ROUTE_MAX_RATIO-derived instead of
-		## EDGE_BIAS_DEAD_ZONE_FRACTION-derived).
+		## Fallback candidate point -- UNCHANGED formula from the
+		## original "too centered" branch (see PLATE_EDGE_ROUTE_MAX_
+		## RATIO's own "SECOND fix" comment for why it's unconditional
+		## and RATIO-derived), likewise just computed into a local.
+		var fallback_point: Vector3 = clamped
 		var thin_value: float = thin_half_extent if point_by_axis[thin_axis] >= 0.0 else -thin_half_extent
 		match thin_axis:
-			0: clamped.x = thin_value
-			1: clamped.y = thin_value
-			_: clamped.z = thin_value
+			0: fallback_point.x = thin_value
+			1: fallback_point.y = thin_value
+			_: fallback_point.z = thin_value
 
 		var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
 		var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
@@ -6108,10 +6183,89 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		var escape_target: float = thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO
 		var target_value: float = escape_target if chosen_point_value >= 0.0 else -escape_target
 		match chosen_axis:
-			0: clamped.x = target_value
-			1: clamped.y = target_value
-			_: clamped.z = target_value
-		return clamped
+			0: fallback_point.x = target_value
+			1: fallback_point.y = target_value
+			_: fallback_point.z = target_value
+
+		## Threshold-discontinuity blend (see PLATE_EDGE_BLEND_HALF_
+		## WIDTH_RATIO's own comment above for the root cause this
+		## closes). Strictly outside [threshold - blend_half_width,
+		## threshold + blend_half_width], return exactly the branch the
+		## original single-step version would have -- bit-identical.
+		##
+		## SAFETY CONSTRAINT (found and fixed DURING this task's own
+		## build, before any test was run): this function's whole
+		## contract is a point ON the box's boundary -- callers include
+		## the raw-surface hard-safety-net pass in _apply_wrap_safety_
+		## pass (the file's own documented "true last word" guarantee
+		## against the rope visibly clipping through real geometry). A
+		## plain `full_edge_point.lerp(fallback_point, t)` was tried
+		## first and REJECTED: full_edge_point and fallback_point sit on
+		## two DIFFERENT faces (wide vs. thin), and a straight line
+		## between two points on different faces of a box generally cuts
+		## through the box's INTERIOR partway along it -- confirmed by
+		## hand for this exact geometry (thin axis goes from interior to
+		## boundary while the wide axis simultaneously goes from boundary
+		## to interior, so the midpoint has BOTH strictly inside their
+		## extents, i.e. genuinely inside the box, not on its surface).
+		## Handing an interior point to the raw hard-safety pass would
+		## have meant the correction it applies doesn't necessarily clear
+		## real geometry in one step, undermining the one guarantee this
+		## whole investigation (see TETHER_INVESTIGATION_LOG.md's own
+		## "Hard safety floor unchanged" line in every prior commit) is
+		## not allowed to weaken.
+		##
+		## Fix: route through `corner_point` (both the wide-axis edge AND
+		## the thin-axis face hit at once, i.e. the box's own geometric
+		## edge) as a via-point, in two sub-segments. Segment 1
+		## (full_edge_point -> corner_point) only ever changes the thin-
+		## axis coordinate; the wide axis stays pinned at edge_value the
+		## entire way, so every point on it is still exactly on the wide
+		## face -- on the boundary throughout, not just at the ends.
+		## Segment 2 (corner_point -> fallback_point) only ever changes
+		## the wide-axis coordinate; the thin axis stays pinned at
+		## thin_value the entire way, on the thin face throughout. Net
+		## result: continuous (no jump at the threshold, closing the
+		## reported discontinuity) AND on the box's real boundary at
+		## every single interpolated point (no safety regression) --
+		## both properties held at once, not traded off.
+		##
+		## Only valid when chosen_axis == chosen_wide_axis (the two
+		## branches agree on WHICH wide axis is involved) -- true on
+		## every live call site after ce12bad (all three now supply
+		## path_direction_local, and both branches use the identical
+		## tie-break formula off it). Falls back to the untouched
+		## original two-branch hard step -- exactly this function's
+		## pre-this-task behavior, at every margin -- on the rare
+		## Vector3.ZERO/no-path-direction caller, since chosen_axis there
+		## can legitimately differ from chosen_wide_axis (different tie-
+		## break rule) and the corner-path safety proof above depends on
+		## them being the same axis.
+		if chosen_axis != chosen_wide_axis:
+			if chosen_wide_margin <= threshold:
+				return full_edge_point
+			return fallback_point
+
+		var blend_half_width: float = minf(thin_half_extent * PLATE_EDGE_BLEND_HALF_WIDTH_RATIO, threshold)
+		if chosen_wide_margin <= threshold - blend_half_width:
+			return full_edge_point
+		if chosen_wide_margin >= threshold + blend_half_width:
+			return fallback_point
+
+		var corner_point: Vector3 = clamped
+		match chosen_wide_axis:
+			0: corner_point.x = edge_value
+			1: corner_point.y = edge_value
+			_: corner_point.z = edge_value
+		match thin_axis:
+			0: corner_point.x = thin_value
+			1: corner_point.y = thin_value
+			_: corner_point.z = thin_value
+
+		var blend_t: float = (chosen_wide_margin - (threshold - blend_half_width)) / maxf(2.0 * blend_half_width, 0.000001)
+		if blend_t <= 0.5:
+			return full_edge_point.lerp(corner_point, blend_t / 0.5)
+		return corner_point.lerp(fallback_point, (blend_t - 0.5) / 0.5)
 
 	## Post-like (or non-plate) members: original 3-way smallest-
 	## absolute-margin face push, unchanged.
