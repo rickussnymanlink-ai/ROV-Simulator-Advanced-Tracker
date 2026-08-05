@@ -546,6 +546,104 @@ outside the new solver's own scope.
 
 ---
 
+## 014eba2 — Plate-edge escape blend: close threshold discontinuity, OPEN ITEM #2 (2026-08-05)
+
+**⚠ SHARED CODE:** `_closest_point_on_box_boundary_3d` is called from
+`_apply_segment_wrap_correction`, `_apply_wrap_safety_pass` (both its
+margined-pass AND its raw-surface hard-safety-net pass), and
+`_apply_wrap_correction_to_curve` — every one of these runs
+unconditionally regardless of which router is driving. Does NOT touch
+`find_taut_via_points_sag_aware` or `_find_via_points`.
+
+**Found:** OPEN ITEM #2 from ce12bad: `chosen_wide_margin <=
+thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO` was a hard step, not
+just a magnitude difference — one side exits through the plate's WIDE
+face (thin axis left untouched, interior), the other through its THIN
+face (thin axis hopped to boundary, wide axis only partially pushed).
+A point one hair inside the threshold and its immediate neighbor one
+hair outside it got routed to two genuinely different faces of the
+box, producing its own sharp bend independent of the axis-agreement
+ce12bad already fixed.
+
+**Fixed:** Blend the two candidate boundary points across a zone
+around the threshold (`PLATE_EDGE_BLEND_HALF_WIDTH_RATIO`). A first
+attempt (plain `full_edge_point.lerp(fallback_point, t)`) was built,
+then REJECTED before any test ran: a straight line between two points
+on different faces of a box generally cuts through the box's
+INTERIOR partway along it, which would have hidden a real corner-
+routed via-point via the caller (which includes the raw-surface hard-
+safety-net pass — the file's own documented "true last word"
+guarantee) an interior, non-boundary point some of the time. Replaced
+with a corner-routed two-sub-segment path (via the box's own
+geometric edge, where both faces meet) so every interpolated point
+stays exactly on the box's real boundary throughout — verified
+independently in Python (200k randomized cases, both path-direction-
+supplied and not): 0 deviation from the pre-fix formula outside the
+blend zone, 0 off-boundary points inside it, and the discontinuity
+itself measured (a synthetic continuity scan) at 2.1 units per step
+before this fix, 0.021 after.
+
+**Width A/B-tested live, twice, via the standard 5-scenario regression
+battery plus the exact stationary-payout kink repro (offset
+`-0.8,-15.5,-46.0`, tether 55m→58m→55m), before/after via `git stash`,
+both `driving=NO/YES`:**
+- At `PLATE_EDGE_BLEND_HALF_WIDTH_RATIO=0.5` (first value tried):
+  Manifold topframe and Manifold baseplate regression scenarios both
+  settled into a materially BETTER converged shape (topframe kink
+  23.9→20.2°; baseplate kink 34.5→24.8° AND went from never fully
+  converging in 15s, `jitter=0.502` still nonzero at t=10s, to a clean
+  settle, `jitter=0.0` by t=10s). But the kink repro picked up a NEW,
+  previously-absent member handoff to `ManifoldStructure
+  PostBackLeftCollision` at `tether_length=58.000m` (kink 30.8→50.4°)
+  that didn't exist before this fix.
+- Root-caused the regression by hand: a box's wide face and thin face
+  only share a boundary at the box's own geometric edge (both axes at
+  their extreme simultaneously); ANY continuous, always-on-boundary
+  path between a wide-face point and a thin-face point MUST pass
+  through that edge, and for `TopFrameCollision` that edge sits close
+  to a real corner post (`PostBackLeftCollision`) — a geometric
+  consequence of the safety constraint above, not an implementation
+  bug.
+- Re-tested at `0.15`: the 58.0m regression is GONE entirely (back to
+  the pre-fix 30.8°, no handoff, bit-identical to baseline), the kink
+  repro picked up its OWN new improvement at `tether_length=55.400m`
+  UP (46.8→18.3°), and Manifold topframe's gain HOLDS (slightly
+  better even: 23.9→19.4°). Manifold baseplate's clean-convergence win
+  does NOT survive the narrower zone — it reverts to roughly the same
+  oscillating, never-fully-settled behavior the pre-fix baseline
+  already had (never worse than baseline, never penetrating — just no
+  longer the bonus fix 0.5 happened to provide). Kept at `0.15`: this
+  task's actual chartered target (the kink repro) comes out clean at
+  this width with zero new regressions; `0.5` fixes a scenario that
+  was never this task's own diagnosed symptom, at the cost of a new
+  regression in the one it WAS chartered for.
+
+**HONEST RESULT — mechanism closed, NOT a full fix of the reported
+symptom:** at the exact originally-diagnosed repro location, 57.4m,
+kink is essentially unchanged (29.6°/29.7° before this fix, 29.6°
+after, at `0.15`) — the underlying discontinuity mechanism is
+mathematically closed and independently verified, but this does not
+resolve the specific reported kink severity at its own reported
+location. Manifold baseplate's convergence-speed behavior remains
+open (never penetrates, just doesn't fully settle within 15s in this
+repro) — a candidate for its own dedicated follow-up if ever reported
+as a symptom in its own right, not attempted here.
+
+**Hard safety floor verified two ways:** by construction (the corner-
+routed blend is proven, independently in Python, to never return a
+point off the box's real boundary, at any interpolation fraction) and
+live (every clearance sample across both A/B batteries — 5-scenario
+regression plus the kink repro, both widths, both driving states —
+stayed positive; no penetration in any run).
+
+**Scope confirmed:** `git diff --numstat` = 180 insertions / 26
+deletions, entirely inside `_closest_point_on_box_boundary_3d` and its
+own two new constants (`PLATE_EDGE_BLEND_HALF_WIDTH_RATIO` and the
+corner/blend logic) — `_find_via_points`/`_first_crossing_in_segment`
+(DEFAULT's own path) untouched.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -628,18 +726,23 @@ Unresolved, in rough priority order:
    which this session's synthetic repros used at zero) that reproduce the
    full reported duration, not just the qualitative pattern.
 
-2. **The stationary-payout kink's remaining threshold-discontinuity
-   cause is not yet fixed** (flagged in ce12bad): a discontinuity at the
-   "decisive edge escape vs. too-centered" threshold
-   (`PLATE_EDGE_ROUTE_MAX_RATIO`) — a point just inside that threshold
-   gets a full edge push while its immediate neighbor just outside it
-   doesn't, producing its own sharp bend independent of the axis-choice
-   mechanism ce12bad already fixed. A real fix would need a single,
-   consistent escape-edge decision for a whole crossing region, computed
-   once per member per frame, rather than independently per point/segment
-   — a bigger change to safety-adjacent code
-   (`_closest_point_on_box_boundary_3d` / `_apply_segment_wrap_correction`
-   / `_apply_wrap_safety_pass`) not yet attempted.
+2. **The stationary-payout kink's threshold-discontinuity MECHANISM is
+   now closed (014eba2), but the reported symptom itself is NOT resolved
+   — partially improved, in the same honest sense as item 1.** The hard
+   step at `PLATE_EDGE_ROUTE_MAX_RATIO` is gone (a corner-routed blend,
+   verified via both an independent Python reimplementation and a live
+   A/B battery), but at the exact originally-diagnosed repro location
+   (57.4m) the kink is essentially unchanged (29.6°/29.7° before, 29.6°
+   after). One genuinely new improvement showed up at a different
+   location in the same repro (55.4m: 46.8°→18.3°), and a candidate
+   fix at a wider blend setting (0.5) also improved Manifold topframe/
+   baseplate convergence but was rejected in favor of a narrower one
+   (0.15) that avoided a new regression it introduced elsewhere — see
+   014eba2's own entry for the full A/B numbers. Next step, if resumed:
+   the visual kink at 57.4m persists despite the escape-point
+   computation itself now being continuous, meaning its remaining cause
+   is likely elsewhere in the multi-iteration safety-pass convergence
+   dynamics, not in `_closest_point_on_box_boundary_3d` itself.
 
 3. **DEFAULT's own 4x-duplicate-via-point quirk near TMS is newly
    diagnosed, not yet fixed** (2026-08-03 diagnostic, above). DEFAULT's
