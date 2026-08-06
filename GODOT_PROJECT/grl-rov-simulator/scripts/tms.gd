@@ -3189,6 +3189,42 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
 		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot)
 
+	## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- segment_residual_error_meters/
+	## segment_overstretch_pct's own TRUE per-segment output (the spec's
+	## own "PER-SEGMENT... the segment-level number is the source of
+	## truth" requirement). _log_leg_trace_router's own per-LEG rollup
+	## (segment_residual_error_meters/segment_overstretch_pct columns,
+	## a MAX over the segments spanning one leg) is exactly the spec's
+	## OWN "optionally roll up to a per-leg max for convenience" -- a
+	## companion view, not a substitute for the source-of-truth number
+	## itself, which needs its own place to actually be inspected. Added
+	## here, after a user follow-up caught that the rollup was the ONLY
+	## thing shipped in the original Stage 4 commit (78f1391) -- the
+	## per-segment number was computed transiently inside that rollup's
+	## own loop but never itself surfaced anywhere.
+	##
+	## One line per actual _rope_points segment (26 at this file's
+	## current ROPE_POINT_COUNT=27), console-only (gated by
+	## _leg_trace_logging, NOT tied to _leg_trace_csv_file) -- segments
+	## belong to the ONE physically-simulated rope, not to the per-leg-
+	## row CSV schema Stages 1-3 already established, so this is a
+	## genuinely different granularity/shape of output, matching how
+	## [TENSION_STARVATION]/[SHALLOW_DEPARTURE_HELD]/[STUTTER_FRAME] are
+	## ALSO console-only signals layered on top of the CSV's coarser
+	## columns rather than forced into that row schema. Tagged with
+	## whichever router is ACTUALLY driving _rope_points this frame (same
+	## is_driving determination _log_leg_trace_router's own kink_angle_deg
+	## already uses) since there is exactly one rope, not one per router.
+	if _leg_trace_logging:
+		var driving_router_name: String = "NEW_SOLVER" if new_solver_is_driving else "DEFAULT"
+		for seg_i in range(_rope_points.size() - 1):
+			var actual_distance: float = _rope_points[seg_i].distance_to(_rope_points[seg_i + 1])
+			var seg_residual: float = actual_distance - segment_length
+			var seg_overstretch_pct: float = (seg_residual / segment_length) * 100.0 if segment_length > 0.0001 else NAN
+			print("[SEGMENT_RESIDUAL] router=%s frame_index=%d t=%.3fs segment_index=%d actual_distance=%.6f target_length=%.6f segment_residual_error_meters=%.6f segment_overstretch_pct=%.4f" % [
+				driving_router_name, frame_index, elapsed_time_seconds, seg_i, actual_distance, segment_length, seg_residual, seg_overstretch_pct,
+			])
+
 	## Own redundant rope-points shadow for implicit_verlet_velocity/
 	## tunneling_risk -- updated AFTER both router calls above have
 	## already read the OLD value via _leg_trace_prev_rope_points, same
