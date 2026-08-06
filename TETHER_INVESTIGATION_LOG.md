@@ -644,6 +644,105 @@ corner/blend logic) — `_find_via_points`/`_first_crossing_in_segment`
 
 ---
 
+## Diagnostic + tried-and-reverted — multi-segment correction double-counting (2026-08-06, no commit)
+
+**⚠ SHARED CODE (the attempted fix, reverted):** `_apply_segment_wrap_
+correction` runs unconditionally every substep/iteration, both routers.
+
+**Found (confirmed via a live point dump, not guessed):** at the exact
+57.4m stationary repro (offset `-0.8,-15.5,-46.0`, slack `8.85`), the
+014eba2-fixed kink survives because of a SEPARATE mechanism from the
+threshold discontinuity — confirmed independent, since the correction
+magnitudes this loop computes were bit-identical before/after 014eba2
+at this repro. `_apply_segment_wrap_correction` applies each segment's
+own correction share DIRECTLY to `_rope_points` the moment it's
+computed, immediately, before the next segment is processed. When 3+
+consecutive segments simultaneously register a hit against the same
+wide plate (confirmed: only segments 20/21/22 hit here), interior
+points shared between two hit segments (21, 22) get TWO independent
+correction shares stacked on top of each other, while edge points
+touching only one hit segment (20, 23) get roughly half that — AND
+segment i+1's own read of its start point can already reflect segment
+i's just-applied edit from earlier in the SAME loop, compounding
+further. Point dump confirmed the shape: `p[21]` and `p[22]` settled
+at local X=-2.03/-1.95 while immediate neighbors `p[20]`/`p[23]`
+settled at X=-1.16/-1.09 — a real, sharp double-bend tracking
+hit-segment-count exactly.
+
+**Tried:** accumulate every segment's own computed correction share
+into a per-point buffer instead of applying immediately, then apply
+once per point after the whole segment loop finishes, dividing by how
+many segments contributed to that point this call (so a single-hit
+point is unaffected — divide by 1, bit-identical to before — and a
+multi-hit point gets the AVERAGE of its independent asks instead of
+the sum). Verified via an independent Python toy model before any live
+test: single-hit case bit-identical old vs new; multi-hit case showed
+the intended ~50% reduction (old compounding -1.03/-0.67 at the two
+shared points → new averaged -0.515/-0.335).
+
+**REVERTED — live A/B testing showed a net-negative result, not a
+clean win:**
+- The exact 57.4m point dump was UNCHANGED before/after (same
+  `p[18]`-`p[24]` positions) — the targeted notch did not visibly
+  move at this specific repro, for a reason NOT fully confirmed even
+  after further investigation. The original guess in this entry
+  (`_apply_wrap_safety_pass` independently re-converging these points
+  regardless of the eased pass) is now DISPROVEN, not just unconfirmed
+  — a targeted `--tether-debug` trace filtered to points/segments 19-23
+  showed the safety pass barely touches this region at all: its
+  point-loop only ever fires on point 22 (never 21), for a negligible
+  -0.000061; its margined segment-loop corrections are two orders of
+  magnitude smaller than the eased pass's own (-0.0166 vs -0.693); its
+  raw hard-safety-net only ever engages segment 20, never 21 or 22. The
+  eased pass alone determines where points 21/22 settle. Separately,
+  the SAME trace showed the eased pass's own steady-state corrections
+  (-0.693/-0.341/-0.330) repeat IDENTICALLY every logged iteration,
+  never decaying toward zero — meaning this isn't a converge-once-and-
+  stop correction, it's a continuous per-iteration equilibrium between
+  the box-avoidance push and the distance-constraint/reference-curve
+  pull, re-applied every iteration indefinitely. That's a real,
+  confirmed architectural fact, but why exactly it produces an
+  unchanged point dump at 57.4m while worsening clearance at
+  neighboring sweep lengths remains genuinely unexplained — flagged
+  honestly as unresolved, not glossed over.
+- Kink angle at 57.4m itself: 29.6° → 29.2°, noise-level, not a fix.
+- Clearance measurably WORSENED in the 56.2–57.6m band of the same
+  sweep: 56.600m 0.2457 → 0.1550 (-37%), 56.200m 0.2550 → 0.1815,
+  56.800m 0.2433 → 0.1570, 57.000m 0.2400 → 0.1650 — a real, broad
+  cost, not a rounding artifact.
+- `driving=YES`: the member handoff to `PostFrontLeftCollision` shifted
+  earlier on the UP sweep (56.8m vs 57.6m before), and clearance at
+  55.6m dropped 0.2565 → 0.1491.
+- Hard-safety-floor jitter test: min_clearance_seen shrank in BOTH
+  driving states (`driving=NO` 0.2032 → 0.1913, `driving=YES` 0.1865 →
+  0.1764) — never crossed zero, `ever_penetrated=false` both ways, but
+  a real, measured reduction in margin across a general stress test,
+  not scoped to just this one repro.
+- Genuine improvements DID show up elsewhere (TMS post max_kink 110.0°
+  → 80.5°, TMS topframe 77.1° → 67.6°, Manifold baseplate max_jitter
+  1.6889 → 1.5115; Manifold topframe and the current-flip battery
+  unchanged) — real, but not what this task was chartered to fix, and
+  not judged sufficient to justify the safety-margin cost above.
+
+**Verdict:** reverted (`git checkout HEAD -- scripts/tms.gd`, confirmed
+clean, HEAD unchanged at 39beec2). The double-counting MECHANISM is
+real and confirmed — a future attempt should NOT re-discover this same
+diagnosis from scratch — but plain per-point averaging is not the
+right fix for it. The follow-up trace (see this entry's own point-dump
+paragraph above) DISPROVED the safety-pass-re-converges guess and
+established the eased pass runs as a continuous per-iteration
+equilibrium, not a converge-once correction — real new information,
+but it does not yet explain the specific unchanged-point-dump-vs-
+worse-nearby-clearance discrepancy. OPEN, not actively being pursued
+further this session — the real, shipped value from this whole
+investigation is 014eba2 (the mathematically-verified discontinuity
+fix), which stands on its own regardless of whether this residual
+kink is ever fully closed. Next attempt, if resumed, should start from
+the confirmed equilibrium-dynamics fact above rather than re-testing
+the safety pass again.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
