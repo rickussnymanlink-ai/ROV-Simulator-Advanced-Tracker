@@ -1342,6 +1342,30 @@ const LEG_TRACE_SHALLOW_ANGLE_DEG: float = 15.0
 ## was dropped/the set changed) simply stops being touched, which is the
 ## correct "held" semantics without needing explicit pruning.
 var _leg_trace_shallow_departure_streaks: Dictionary = {}
+## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- converged's own epsilon. Grepped
+## for an existing solver convergence-epsilon before adding this (matches
+## every prior stage's own "check before assuming" discipline) -- no such
+## constant exists; the closest hits (phase1_converged/insert_converged
+## in _try_remove_one_via_point/_bounded_plate_via_point_insertion) are a
+## different concept entirely (via-point insert/remove decision logic,
+## not iteration-residual convergence). Named/valued exactly as the spec
+## names it (0.001m).
+const LEG_TRACE_CONVERGENCE_EPSILON_METERS: float = 0.001
+## Redundant, leg-trace-only shadow of last TRACED frame's _rope_points --
+## same "compute redundantly, never touch shared state" rule Stage 1's
+## _leg_trace_prev_rov_position already established, applied to the rope
+## chain itself for Stage 4's implicit_verlet_velocity/tunneling_risk.
+## Deliberately NOT reading the solver's own _rope_prev_points (which
+## genuinely exists and holds a similar-sounding value) -- that array is
+## updated mid-substep, multiple times per frame, and by the time this
+## tracker's own hook runs (after every substep AND the safety pass) it
+## only reflects the START of the LAST substep, not a clean "one frame
+## ago" reference -- dividing by the full frame delta against that stale,
+## partial-frame reference would be dimensionally inconsistent. A fresh,
+## once-per-TRACED-frame shadow copy (matching rov_velocity's own full-
+## frame-delta convention exactly) is the honest, consistent choice.
+var _leg_trace_prev_rope_points: PackedVector3Array = PackedVector3Array()
+var _leg_trace_prev_rope_points_valid: bool = false
 var _next_sag_log: float = 0.0
 ## Snapshot of _simulate_rope()'s own local gravity_multiplier/seed_sag/
 ## current-reading each call -- captured here purely so _log_sag_spread
@@ -1379,13 +1403,21 @@ func _ready() -> void:
 	if _leg_trace_csv_path != "":
 		_leg_trace_csv_file = FileAccess.open(_leg_trace_csv_path, FileAccess.WRITE)
 		if _leg_trace_csv_file != null:
-			## Stage 2/3 columns APPENDED after every earlier stage's column --
+			## Stage 2/3/4 columns APPENDED after every earlier stage's column --
 			## each stage's own column set/order is unchanged
 			## (LEG_TRACE_TRACKER_SPEC.md's own "additive, don't reorder/
-			## rename what's already shipped" rule), so a Stage-1-or-2-only
-			## CSV parser reading this Stage-3 file still finds every field
-			## it expects at the same position.
-			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold")
+			## rename what's already shipped" rule), so a Stage-1/2/3-only
+			## CSV parser reading this Stage-4 file still finds every field
+			## it expects at the same position. Stage 4's own correction_by_
+			## pass is realized as TWO real columns (correction_pre_safety_
+			## pass_magnitude, correction_safety_pass_magnitude), not the
+			## three the spec names -- see _log_leg_trace_router's own header
+			## comment for why the finer eased/margined/raw split is not
+			## separable from outside the solver without editing shared
+			## physics code, which the global rules forbid. hit_iteration_cap
+			## is always "UNKNOWN" for the same class of reason -- see that
+			## column's own header comment.
+			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct")
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
@@ -2735,6 +2767,20 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	var bend_lambda: PackedFloat32Array = PackedFloat32Array()
 	bend_lambda.resize(ROPE_POINT_COUNT)
 
+	## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- leg_correction_magnitude/
+	## correction_by_pass need a BEFORE snapshot of _rope_points, taken
+	## from OUTSIDE the substep/iteration loop and the later safety pass,
+	## to measure what those passes actually DO without touching either
+	## of their own function bodies (per this tracker's "never modify
+	## existing physics/solver logic" rule -- a pure .duplicate() read
+	## here changes nothing about what runs below). Gated behind the same
+	## flag check _log_leg_trace's own early-return uses, so this is
+	## genuinely zero-cost (no duplicate() call at all) on every frame
+	## neither --leg-trace nor --leg-trace-csv= was passed.
+	var leg_trace_pre_substep_snapshot: PackedVector3Array = PackedVector3Array()
+	if _leg_trace_logging or _leg_trace_csv_file != null:
+		leg_trace_pre_substep_snapshot = _rope_points.duplicate()
+
 	for substep in range(ROPE_SUBSTEP_COUNT):
 		## Position Verlet: velocity is implicit in how far a point
 		## moved since last substep, so there's no separate velocity
@@ -2979,6 +3025,27 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 			## segments instead of one fixed pinned point).
 			_apply_segment_wrap_correction(wrap_candidates)
 
+	## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- AFTER snapshot for the
+	## substep/iteration loop above, BEFORE the safety pass below. See
+	## leg_trace_pre_substep_snapshot's own comment for why this is a
+	## pure, gated, zero-cost-when-off read, not a solver modification.
+	## IMPORTANT SCOPE NOTE (disclosed in the Stage 4 commit/report): the
+	## eased wrap correction (_apply_segment_wrap_correction, called
+	## INSIDE this same loop, once per substep*iteration -- 16x/frame at
+	## this file's current ROPE_SUBSTEP_COUNT/ROPE_SUBSTEP_CONSTRAINT_
+	## ITERATIONS) is NOT separable from the distance/bend/azimuthal/
+	## endpoint-guard/reference-blend passes it's interleaved with inside
+	## THIS loop -- there is no clean "before eased pass only" boundary
+	## reachable from outside the loop without inserting a read inside
+	## it (which would be exactly the kind of solver-body edit the
+	## global rules forbid). This snapshot's own delta against
+	## leg_trace_pre_substep_snapshot is therefore honestly labeled
+	## "pre-safety-pass" (covers ALL of those fused mechanisms together),
+	## not "eased-pass" alone.
+	var leg_trace_post_substep_snapshot: PackedVector3Array = PackedVector3Array()
+	if _leg_trace_logging or _leg_trace_csv_file != null:
+		leg_trace_post_substep_snapshot = _rope_points.duplicate()
+
 	## True last word for the WHOLE frame, after every substep and every
 	## iteration within it -- see _apply_wrap_safety_pass' own comment
 	## for why the eased pass above, despite running many times per
@@ -3020,7 +3087,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## above) is always accurate regardless of the parallel-enabled toggle,
 	## so DEFAULT rows are traced every frame; NEW_SOLVER rows only trace
 	## the frames find_taut_via_points_sag_aware was actually called.
-	_log_leg_trace(anchor, end, total_length, default_obstacle["via_points"], default_obstacle["via_point_members"], current_strength, current_direction_degrees, delta)
+	_log_leg_trace(anchor, end, total_length, default_obstacle["via_points"], default_obstacle["via_point_members"], current_strength, current_direction_degrees, delta, segment_length, wrap_candidates, leg_trace_pre_substep_snapshot, leg_trace_post_substep_snapshot)
 
 	return _rope_points
 
@@ -3034,7 +3101,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 ## taut_solver_parallel_enabled is on (the only time find_taut_via_points_
 ## sag_aware is ever called) -- honest silence rather than fabricating
 ## stale/duplicate data the frames it wasn't computed.
-func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_via_points: Array[Vector3], default_via_point_members: Array[String], current_strength: float, current_direction_degrees: float, delta: float) -> void:
+func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_via_points: Array[Vector3], default_via_point_members: Array[String], current_strength: float, current_direction_degrees: float, delta: float, segment_length: float, wrap_candidates: Array[Dictionary], pre_substep_snapshot: PackedVector3Array, post_substep_snapshot: PackedVector3Array) -> void:
 	if not _leg_trace_logging and _leg_trace_csv_file == null:
 		return
 	var frame_index: int = Engine.get_physics_frames()
@@ -3060,13 +3127,75 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## Mirrors _simulate_rope's own drive-selection exactly (see that
 	## block's "obstacle = _parallel_taut_result if taut_solver_drive_
 	## visible_rope" line above in this same function) rather than
-	## re-deriving a different rule.
+	## re-deriving a different rule. Stage 4's own _rope_points-dependent
+	## fields (correction_by_pass, implicit_verlet_velocity, tunneling_
+	## risk, segment_residual_error_meters/pct) reuse this SAME gate.
 	var default_is_driving: bool = not (taut_solver_parallel_enabled and taut_solver_drive_visible_rope)
 	var new_solver_is_driving: bool = taut_solver_parallel_enabled and taut_solver_drive_visible_rope
 
-	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving)
+	## --- LEG_TRACE_TRACKER_SPEC.md Stage 4 -- frame-level fields, same
+	## value on every row this frame regardless of router (there is
+	## exactly one physically-simulated rope; its own solver-health stats
+	## don't depend on which router's via-points fed into it) ---
+	var physics_dt: float = delta
+	## [STUTTER_FRAME] threshold -- reuses ROPE_MAX_DELTA (0.05s) rather
+	## than inventing a new arbitrary number: that existing constant is
+	## THE point this file's own author already identified as "long
+	## enough a frame that the solver needs to clamp delta to stay
+	## stable" (see clamped_delta's own comment, "Substepping" section,
+	## above in this function) -- exactly the failure mode Stage 4's own
+	## spec text describes ("a single long frame creating a gap the
+	## tether can't span"). A raw, unclamped delta crossing this same
+	## line is the most directly-justified, already-reasoned-about
+	## threshold available, not a fresh guess.
+	if _leg_trace_logging and delta > ROPE_MAX_DELTA:
+		print("[STUTTER_FRAME] frame_index=%d t=%.3fs physics_dt=%.4f exceeds ROPE_MAX_DELTA=%.4f" % [frame_index, elapsed_time_seconds, delta, ROPE_MAX_DELTA])
+	## solver_iteration_count -- SCOPE-DISCLOSED: covers only the core,
+	## fixed-count distance/bend substep solve (ROPE_SUBSTEP_COUNT x
+	## ROPE_SUBSTEP_CONSTRAINT_ITERATIONS, both constant, no early exit,
+	## so this is exactly knowable without touching solver internals).
+	## Does NOT include _apply_wrap_safety_pass's own separate, DYNAMIC
+	## iteration count (up to WRAP_SAFETY_PASS_MAX_ITERATIONS=50, with an
+	## internal early-exit this tracker has no way to observe from
+	## outside without editing that function's own body -- forbidden by
+	## the global rules). See hit_iteration_cap's own comment below for
+	## the direct consequence of this gap.
+	var solver_iteration_count: int = ROPE_SUBSTEP_COUNT * ROPE_SUBSTEP_CONSTRAINT_ITERATIONS
+	## max_correction_this_iteration/converged -- a redundant, READ-ONLY
+	## analysis pass (_leg_trace_max_would_be_correction below) over the
+	## FINAL, already-settled _rope_points against wrap_candidates, using
+	## the same _point_to_box_clearance (existing, pure, static, already
+	## used by _apply_wrap_safety_pass itself) and the same margined-box
+	## formula that function already uses -- this measures "if the safety
+	## pass ran one more analysis pass right now, how much correction
+	## would it still find," an honest residual/converged reading, NOT a
+	## replay of the pass's own actually-recorded internal history (which
+	## isn't observable from outside -- see hit_iteration_cap below).
+	var max_correction_this_iteration: float = _leg_trace_max_would_be_correction(wrap_candidates)
+	var converged: bool = max_correction_this_iteration < LEG_TRACE_CONVERGENCE_EPSILON_METERS
+	## hit_iteration_cap -- GENUINELY NOT OBSERVABLE from outside
+	## _apply_wrap_safety_pass without editing that function's own body to
+	## record its final safety_iteration count/exit reason, which the
+	## global rules explicitly forbid ("never modify existing physics/
+	## solver logic to gather a value"). Always "UNKNOWN" rather than
+	## fabricating True/False from converged above -- converged==false
+	## could mean EITHER "hit the cap" OR "a genuinely unresolvable
+	## geometric conflict," and conflating the two is exactly what Stage
+	## 4's own spec text says this field must NOT do ("distinct from
+	## converged"). Disclosed prominently in this stage's own report.
+	var hit_iteration_cap: String = "UNKNOWN"
+
+	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot)
 	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
-		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving)
+		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot)
+
+	## Own redundant rope-points shadow for implicit_verlet_velocity/
+	## tunneling_risk -- updated AFTER both router calls above have
+	## already read the OLD value via _leg_trace_prev_rope_points, same
+	## "read old value, then overwrite" ordering _leg_trace_prev_rov_
+	## position already uses a few lines up.
+	_leg_trace_prev_rope_points = _rope_points.duplicate()
+	_leg_trace_prev_rope_points_valid = true
 
 
 ## Standard box signed-distance-field formula (Inigo Quilez's `sdBox`) --
@@ -3154,9 +3283,26 @@ static func _leg_trace_box_face_normal_local(point_local: Vector3, half_extents:
 ## router's own independent hypothetical shape, so this returns NAN for
 ## the non-driving router's rows rather than silently reporting the
 ## OTHER router's own kink as if it were this one's.
-func _leg_trace_kink_angle_deg(via_point_local: Vector3, is_driving: bool) -> float:
-	if not is_driving or _rope_points.size() < 3:
+func _leg_trace_kink_angle_deg(nearest_i: int, is_driving: bool) -> float:
+	if not is_driving or _rope_points.size() < 3 or nearest_i < 1 or nearest_i > _rope_points.size() - 2:
 		return NAN
+	var seg_in: Vector3 = _rope_points[nearest_i] - _rope_points[nearest_i - 1]
+	var seg_out: Vector3 = _rope_points[nearest_i + 1] - _rope_points[nearest_i]
+	if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
+		return NAN
+	return rad_to_deg(seg_in.angle_to(seg_out))
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- extracted out of Stage 3's own
+## _leg_trace_kink_angle_deg (which used to do this same scan internally)
+## so Stage 4's own leg_correction_magnitude/implicit_verlet_velocity/
+## tunneling_risk/segment_residual_error_meters can all share ONE nearest-
+## point search per via-point instead of each re-scanning independently.
+## Same nearest-INTERIOR-point convention kink_angle_deg's own header
+## comment already establishes (endpoints 0/ROPE_POINT_COUNT-1 excluded --
+## they're always pinned exactly to anchor/end, never a real "nearest via-
+## point" candidate).
+func _leg_trace_nearest_rope_point_index(via_point_local: Vector3) -> int:
 	var nearest_i: int = 1
 	var nearest_dist: float = INF
 	for i in range(1, _rope_points.size() - 1):
@@ -3164,11 +3310,35 @@ func _leg_trace_kink_angle_deg(via_point_local: Vector3, is_driving: bool) -> fl
 		if d < nearest_dist:
 			nearest_dist = d
 			nearest_i = i
-	var seg_in: Vector3 = _rope_points[nearest_i] - _rope_points[nearest_i - 1]
-	var seg_out: Vector3 = _rope_points[nearest_i + 1] - _rope_points[nearest_i]
-	if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
-		return NAN
-	return rad_to_deg(seg_in.angle_to(seg_out))
+	return nearest_i
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 4's max_correction_this_iteration/
+## converged -- a redundant, READ-ONLY analysis pass over the ALREADY-
+## SETTLED _rope_points (this tracker's own hook only ever runs after
+## _apply_wrap_safety_pass has already finished), using the exact same
+## _point_to_box_clearance (existing, pure, static -- grepped for and
+## found already used by _apply_wrap_safety_pass itself, not a
+## reimplementation) and the exact same margined-box formula
+## (half_extents + tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS) that
+## function's own point loop uses, so this measures against the SAME
+## standard the real pass tested against. Returns the MAX "would still
+## need this much correction" magnitude across every interior point vs.
+## every candidate member -- an honest residual reading of the FINAL
+## state, not a replay of the real pass's own internal iteration history
+## (which isn't observable from outside -- see hit_iteration_cap's own
+## comment at the call site for why).
+func _leg_trace_max_would_be_correction(wrap_candidates: Array[Dictionary]) -> float:
+	var max_correction: float = 0.0
+	for i in range(1, _rope_points.size() - 1):
+		var point_world: Vector3 = global_transform * _rope_points[i]
+		for member in wrap_candidates:
+			var margined_half_extents: Vector3 = (member["half_extents"] as Vector3) + Vector3.ONE * (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
+			var point_local: Vector3 = (member["transform_inverse"] as Transform3D) * point_world
+			var clearance_result: Dictionary = _point_to_box_clearance(point_local, margined_half_extents)
+			if clearance_result["penetrating"]:
+				max_correction = maxf(max_correction, -float(clearance_result["clearance"]))
+	return max_correction
 
 
 ## One row per LEG (the segment between two consecutive polyline points --
@@ -3225,7 +3395,39 @@ func _leg_trace_kink_angle_deg(via_point_local: Vector3, is_driving: bool) -> fl
 ## field does NOT cover -- full multi-tier "which mechanism actually
 ## fired" tracing is Stage 5's own explicit job (insert_remove_reason),
 ## not this stage's.
-func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3, is_driving: bool) -> void:
+## LEG_TRACE_TRACKER_SPEC.md Stage 4 fields added here, ALL gated by
+## is_driving (same reasoning as kink_angle_deg above -- _rope_points is
+## the ONE physically-simulated rope): leg_correction_magnitude/
+## correction_pre_safety_pass_magnitude/correction_safety_pass_magnitude
+## (via pre_substep_snapshot/post_substep_snapshot/final _rope_points, all
+## at this leg's own nearest rope-point index), implicit_verlet_velocity
+## (this tracker's own redundant frame-to-frame _rope_points shadow,
+## divided by the full frame delta -- see _leg_trace_prev_rope_points'
+## own declaration comment), tunneling_risk (the SAME per-frame
+## displacement magnitude vs. this leg's own bound member's thinnest
+## dimension), and segment_residual_error_meters/segment_overstretch_pct
+## (a per-leg MAX rollup over the _rope_points segments spanning this
+## leg's own two nearest indices, per the spec's own "optionally roll up
+## to a per-leg max" guidance).
+##
+## SCOPE LIMITATION, DISCLOSED (correction_by_pass): the spec asks for a
+## THREE-way split (eased-pass / safety-margined-pass / safety-raw-pass).
+## Only a TWO-way split is achievable from outside the solver without
+## editing shared physics code (forbidden by the global rules) --
+## _apply_segment_wrap_correction (the "eased" pass) runs INSIDE the
+## substep*iteration loop, interleaved with the distance/bend/azimuthal/
+## endpoint-guard/reference-blend passes 16 times a frame at this file's
+## current constants, with no snapshot boundary reachable from outside
+## that loop; _apply_wrap_safety_pass's own internal margined-vs-raw
+## split is similarly fused within one function call. What IS honestly,
+## separately measurable: everything up to and including the substep
+## loop combined (correction_pre_safety_pass_magnitude -- NOT "eased-pass
+## alone," it's Verlet+distance+bend+azimuthal+endpoint-guard+reference-
+## blend+eased-wrap all fused) vs. the safety pass as a whole
+## (correction_safety_pass_magnitude, itself combining the margined and
+## raw sub-passes). No column is fabricated for the finer split this
+## can't reach.
+func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3, is_driving: bool, delta: float, physics_dt: float, solver_iteration_count: int, max_correction_this_iteration: float, converged: bool, hit_iteration_cap: String, segment_length: float, pre_substep_snapshot: PackedVector3Array, post_substep_snapshot: PackedVector3Array) -> void:
 	var polyline: Array[Vector3] = [anchor]
 	polyline.append_array(via_points)
 	polyline.append(end)
@@ -3254,6 +3456,16 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var kink_angle_deg: float = NAN
 		var collision_normal_dot: float = NAN
 		var margin_to_threshold: float = NAN
+		var leg_correction_magnitude: float = NAN
+		var correction_pre_safety_pass_magnitude: float = NAN
+		var correction_safety_pass_magnitude: float = NAN
+		var implicit_verlet_velocity: Vector3 = Vector3(NAN, NAN, NAN)
+		var implicit_verlet_velocity_magnitude: float = NAN
+		var tunneling_risk_displacement_meters: float = NAN
+		var tunneling_risk_thinnest_dimension_meters: float = NAN
+		var tunneling_risk_ratio: float = NAN
+		var segment_residual_error_meters: float = NAN
+		var segment_overstretch_pct: float = NAN
 		if i < via_point_members.size():
 			member_id = target_member
 			via_point_local = polyline[i + 1]
@@ -3288,7 +3500,8 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				entry_angle_deg = rad_to_deg(asin(clampf(absf(entry_dir.dot(normal_tms_local)), 0.0, 1.0)))
 				departure_angle_deg = rad_to_deg(asin(clampf(absf(departure_dir.dot(normal_tms_local)), 0.0, 1.0)))
 
-				kink_angle_deg = _leg_trace_kink_angle_deg(via_point_local, is_driving)
+				var nearest_rope_i: int = _leg_trace_nearest_rope_point_index(via_point_local)
+				kink_angle_deg = _leg_trace_kink_angle_deg(nearest_rope_i, is_driving)
 
 				## Net rope-pull direction at this via-point, approximated
 				## as -entry_dir + departure_dir (see this function's own
@@ -3301,17 +3514,76 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				if pull_dir.length() > 0.0001:
 					collision_normal_dot = pull_dir.normalized().dot(normal_tms_local)
 
+				## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- see this function's
+				## own header comment for the full field-by-field design and
+				## the disclosed correction_by_pass scope limitation.
+				if is_driving and nearest_rope_i < pre_substep_snapshot.size() and nearest_rope_i < post_substep_snapshot.size() and nearest_rope_i < _rope_points.size():
+					var pre_pt: Vector3 = pre_substep_snapshot[nearest_rope_i]
+					var post_pt: Vector3 = post_substep_snapshot[nearest_rope_i]
+					var final_pt: Vector3 = _rope_points[nearest_rope_i]
+					leg_correction_magnitude = pre_pt.distance_to(final_pt)
+					correction_pre_safety_pass_magnitude = pre_pt.distance_to(post_pt)
+					correction_safety_pass_magnitude = post_pt.distance_to(final_pt)
+
+				if is_driving and _leg_trace_prev_rope_points_valid and nearest_rope_i < _leg_trace_prev_rope_points.size() and nearest_rope_i < _rope_points.size():
+					var raw_displacement: Vector3 = _rope_points[nearest_rope_i] - _leg_trace_prev_rope_points[nearest_rope_i]
+					tunneling_risk_displacement_meters = raw_displacement.length()
+					if delta > 0.0:
+						implicit_verlet_velocity = raw_displacement / delta
+						implicit_verlet_velocity_magnitude = implicit_verlet_velocity.length()
+					## Thinnest dimension of THIS leg's own bound member
+					## (e.g. Manifold topframe/baseplate: half_extents.y=
+					## 0.15m, thin_axis=1, thickness=0.3m -- the spec's own
+					## example). "member"/point_in_box_local are already in
+					## scope from the boundary_classification block above.
+					if not member.is_empty():
+						tunneling_risk_thinnest_dimension_meters = 2.0 * (member["half_extents"] as Vector3)[member["thin_axis"]]
+						if tunneling_risk_thinnest_dimension_meters > 0.0001:
+							tunneling_risk_ratio = tunneling_risk_displacement_meters / tunneling_risk_thinnest_dimension_meters
+
+				## segment_residual_error_meters/segment_overstretch_pct --
+				## per-leg MAX rollup (spec's own "optionally roll up to a
+				## per-leg max" guidance) over the _rope_points SEGMENTS
+				## spanning this leg's own two nearest indices. Leg 0's own
+				## START is _rope_points[0] exactly (the pinned anchor, not
+				## a nearest-search candidate -- same "endpoints are always
+				## pinned" reasoning _leg_trace_nearest_rope_point_index's
+				## own comment already states); every other leg's start
+				## reuses the SAME nearest-point search its own via-point
+				## end already ran.
+				if is_driving:
+					var nearest_start_i: int = 0 if i == 0 else _leg_trace_nearest_rope_point_index(polyline[i])
+					var lo: int = mini(nearest_start_i, nearest_rope_i)
+					var hi: int = maxi(nearest_start_i, nearest_rope_i)
+					if hi > lo:
+						var residual_at_max: float = 0.0
+						var max_abs_residual: float = -1.0
+						for seg_i in range(lo, hi):
+							var actual_dist: float = _rope_points[seg_i].distance_to(_rope_points[seg_i + 1])
+							var residual: float = actual_dist - segment_length
+							if absf(residual) > max_abs_residual:
+								max_abs_residual = absf(residual)
+								residual_at_max = residual
+						segment_residual_error_meters = residual_at_max
+						if segment_length > 0.0001:
+							segment_overstretch_pct = (residual_at_max / segment_length) * 100.0
+
 		var leg_straight_line_distance: float = polyline[i].distance_to(polyline[i + 1])
 		var leg_allocated_length: float = float(leg_lengths[i])
 		var tension_deficit: float = leg_allocated_length - leg_straight_line_distance
 
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
 				boundary_classification, penetration_depth_meters, leg_straight_line_distance, leg_allocated_length, tension_deficit,
 				entry_angle_deg, departure_angle_deg, kink_angle_deg, collision_normal_dot, margin_to_threshold,
+				physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap,
+				leg_correction_magnitude, correction_pre_safety_pass_magnitude, correction_safety_pass_magnitude,
+				implicit_verlet_velocity.x, implicit_verlet_velocity.y, implicit_verlet_velocity.z, implicit_verlet_velocity_magnitude,
+				tunneling_risk_displacement_meters, tunneling_risk_thinnest_dimension_meters, tunneling_risk_ratio,
+				segment_residual_error_meters, segment_overstretch_pct,
 			])
 			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
 			## "impossible to miss even skimming console output" tagged
@@ -3344,12 +3616,17 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			else:
 				_leg_trace_shallow_departure_streaks.erase(leg_id)
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
 				boundary_classification, penetration_depth_meters, leg_straight_line_distance, leg_allocated_length, tension_deficit,
 				entry_angle_deg, departure_angle_deg, kink_angle_deg, collision_normal_dot, margin_to_threshold,
+				physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap,
+				leg_correction_magnitude, correction_pre_safety_pass_magnitude, correction_safety_pass_magnitude,
+				implicit_verlet_velocity.x, implicit_verlet_velocity.y, implicit_verlet_velocity.z, implicit_verlet_velocity_magnitude,
+				tunneling_risk_displacement_meters, tunneling_risk_thinnest_dimension_meters, tunneling_risk_ratio,
+				segment_residual_error_meters, segment_overstretch_pct,
 			])
 			_leg_trace_csv_file.flush()
 
