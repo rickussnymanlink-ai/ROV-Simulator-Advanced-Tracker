@@ -1325,6 +1325,11 @@ var _leg_trace_csv_file: FileAccess = null
 ## traced frame has no prior sample to diff against yet).
 var _leg_trace_prev_rov_position: Vector3 = Vector3.ZERO
 var _leg_trace_prev_rov_position_valid: bool = false
+## LEG_TRACE_TRACKER_SPEC.md Stage 2 -- boundary_classification's own
+## INSIDE/ON_BOUNDARY/FLOATING tolerance band around a via-point's signed
+## distance to its bound member's collision-hull surface. Named exactly as
+## the spec names it (searchable), value fixed by the spec (0.01m).
+const LEG_TRACE_BOUNDARY_EPSILON_METERS: float = 0.01
 var _next_sag_log: float = 0.0
 ## Snapshot of _simulate_rope()'s own local gravity_multiplier/seed_sag/
 ## current-reading each call -- captured here purely so _log_sag_spread
@@ -1362,7 +1367,12 @@ func _ready() -> void:
 	if _leg_trace_csv_path != "":
 		_leg_trace_csv_file = FileAccess.open(_leg_trace_csv_path, FileAccess.WRITE)
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude")
+			## Stage 2 columns APPENDED after every Stage 1 column -- Stage 1's
+			## own column set/order is unchanged (LEG_TRACE_TRACKER_SPEC.md's
+			## own "additive, don't reorder/rename what's already shipped"
+			## rule), so a Stage-1-only CSV parser reading this Stage-2 file
+			## still finds every field it expects at the same position.
+			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit")
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
@@ -2997,7 +3007,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## above) is always accurate regardless of the parallel-enabled toggle,
 	## so DEFAULT rows are traced every frame; NEW_SOLVER rows only trace
 	## the frames find_taut_via_points_sag_aware was actually called.
-	_log_leg_trace(anchor, end, default_obstacle["via_points"], default_obstacle["via_point_members"], current_strength, current_direction_degrees, delta)
+	_log_leg_trace(anchor, end, total_length, default_obstacle["via_points"], default_obstacle["via_point_members"], current_strength, current_direction_degrees, delta)
 
 	return _rope_points
 
@@ -3011,7 +3021,7 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 ## taut_solver_parallel_enabled is on (the only time find_taut_via_points_
 ## sag_aware is ever called) -- honest silence rather than fabricating
 ## stale/duplicate data the frames it wasn't computed.
-func _log_leg_trace(anchor: Vector3, end: Vector3, default_via_points: Array[Vector3], default_via_point_members: Array[String], current_strength: float, current_direction_degrees: float, delta: float) -> void:
+func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_via_points: Array[Vector3], default_via_point_members: Array[String], current_strength: float, current_direction_degrees: float, delta: float) -> void:
 	if not _leg_trace_logging and _leg_trace_csv_file == null:
 		return
 	var frame_index: int = Engine.get_physics_frames()
@@ -3030,9 +3040,43 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, default_via_points: Array[Vec
 	_leg_trace_prev_rov_position = _rov.global_position
 	_leg_trace_prev_rov_position_valid = true
 
-	_log_leg_trace_router("DEFAULT", anchor, end, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity)
+	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity)
 	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
-		_log_leg_trace_router("NEW_SOLVER", anchor, end, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity)
+		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity)
+
+
+## Standard box signed-distance-field formula (Inigo Quilez's `sdBox`) --
+## LEG_TRACE_TRACKER_SPEC.md Stage 2's boundary_classification/
+## penetration_depth_meters need a signed distance to a member's collision-
+## hull surface, and no such helper already exists in this file to reuse
+## (grepped for one before writing this -- every existing box-boundary
+## helper here, e.g. _closest_point_on_box_boundary_3d, returns a POINT on
+## the surface, not a signed DISTANCE to it). Written fresh, self-contained,
+## and static rather than adapting an existing solver function, per this
+## tracker's own "compute redundantly, never touch shared code" rule.
+## point_local must already be in the member's own box-local space (i.e.
+## already transformed by that member's transform_inverse); half_extents is
+## that same box's half-size. Negative = inside the box.
+static func _leg_trace_box_signed_distance(point_local: Vector3, half_extents: Vector3) -> float:
+	var q: Vector3 = point_local.abs() - half_extents
+	var outside_dist: float = Vector3(maxf(q.x, 0.0), maxf(q.y, 0.0), maxf(q.z, 0.0)).length()
+	var inside_dist: float = minf(maxf(q.x, maxf(q.y, q.z)), 0.0)
+	return outside_dist + inside_dist
+
+
+## Linear scan over _wrap_members (12 entries -- see that var's own
+## comment) by "name", the exact same string via_point_members already
+## carries. Read-only lookup, called only while --leg-trace/--leg-trace-
+## csv= is active -- never touches _wrap_members' own contents. Empty
+## Dictionary if not found, which should not happen (member_name always
+## comes from via_point_members, itself always drawn from _wrap_members),
+## same defensive-fallback convention _try_live_clearance_triggered_
+## insertion's own member lookup already uses nearby in this file.
+func _leg_trace_find_member(member_name: String) -> Dictionary:
+	for member in _wrap_members:
+		if member["name"] == member_name:
+			return member
+	return {}
 
 
 ## One row per LEG (the segment between two consecutive polyline points --
@@ -3042,24 +3086,90 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, default_via_points: Array[Vec
 ## LEG_TRACE_TRACKER_SPEC.md Stage 1, "stable across frames, not just
 ## member name" (multiple simultaneous legs can touch the same member, so
 ## member name alone can't disambiguate them within one frame).
-func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3) -> void:
+##
+## LEG_TRACE_TRACKER_SPEC.md Stage 2 fields added here: member_id (this
+## leg's OWN target member -- the via-point it walks toward, "NONE" for
+## the final anchor-less/member-less leg to END, same convention leg_id's
+## own target_member already uses), via_point_world/via_point_local (NAN-
+## filled when this leg has no bound via-point), boundary_classification/
+## penetration_depth_meters (signed distance from that via-point to its
+## OWN member's box, via _leg_trace_box_signed_distance above -- "NONE"/
+## NAN when there is no bound via-point), leg_straight_line_distance
+## (plain distance between this leg's own two polyline endpoints),
+## leg_allocated_length (this router's piecewise-catenary length split,
+## RECOMPUTED here via the same static, side-effect-free
+## _compute_piecewise_split_multi_cluster_floored _simulate_rope's own
+## seed/reference-curve blocks already call -- not read from any shared
+## state, a fresh, redundant call with this frame's own polyline/members/
+## total_length, per this tracker's "compute redundantly" rule), and
+## tension_deficit (allocated - straight-line, signed, every frame).
+func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3) -> void:
 	var polyline: Array[Vector3] = [anchor]
 	polyline.append_array(via_points)
 	polyline.append(end)
 	var rov_velocity_magnitude: float = rov_velocity.length()
+	var split: Dictionary = _compute_piecewise_split_multi_cluster_floored(polyline, via_point_members, total_length)
+	var leg_lengths: Array = split["leg_lengths"]
 	for i in range(polyline.size() - 1):
 		var prev_member: String = "ANCHOR" if i == 0 else via_point_members[i - 1]
 		var target_member: String = via_point_members[i] if i < via_point_members.size() else "END"
 		var leg_id: String = "%s_%d_%s_to_%s" % [router, i, prev_member, target_member]
+
+		## member_id / via_point_world / via_point_local / boundary_
+		## classification / penetration_depth_meters -- only meaningful
+		## when this leg actually terminates at a bound via-point (i.e.
+		## NOT the final leg to the pinned END, which belongs to no
+		## member). NAN/"NONE" sentinels for the unbound case rather than
+		## a fabricated point, so a CSV filter can tell the two cases
+		## apart unambiguously instead of silently reading a wrong zero.
+		var member_id: String = "NONE"
+		var via_point_world: Vector3 = Vector3(NAN, NAN, NAN)
+		var via_point_local: Vector3 = Vector3(NAN, NAN, NAN)
+		var boundary_classification: String = "NONE"
+		var penetration_depth_meters: float = NAN
+		if i < via_point_members.size():
+			member_id = target_member
+			via_point_local = polyline[i + 1]
+			via_point_world = global_transform * via_point_local
+			var member: Dictionary = _leg_trace_find_member(member_id)
+			if not member.is_empty():
+				var point_in_box_local: Vector3 = (member["transform_inverse"] as Transform3D) * via_point_world
+				penetration_depth_meters = _leg_trace_box_signed_distance(point_in_box_local, member["half_extents"])
+				if penetration_depth_meters < -LEG_TRACE_BOUNDARY_EPSILON_METERS:
+					boundary_classification = "INSIDE"
+				elif penetration_depth_meters <= LEG_TRACE_BOUNDARY_EPSILON_METERS:
+					boundary_classification = "ON_BOUNDARY"
+				else:
+					boundary_classification = "FLOATING"
+
+		var leg_straight_line_distance: float = polyline[i].distance_to(polyline[i + 1])
+		var leg_allocated_length: float = float(leg_lengths[i])
+		var tension_deficit: float = leg_allocated_length - leg_straight_line_distance
+
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
+				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
+				boundary_classification, penetration_depth_meters, leg_straight_line_distance, leg_allocated_length, tension_deficit,
 			])
+			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
+			## "impossible to miss even skimming console output" tagged
+			## warning. Printed IN ADDITION to the [LEG_TRACE] line above
+			## (not instead of it) -- the CSV's tension_deficit column
+			## already carries this value every frame for filtering; this
+			## is the console-skim-friendly signal, gated by the same
+			## _leg_trace_logging flag as every other console line here.
+			if tension_deficit < -0.001:
+				print("[TENSION_STARVATION] router=%s leg_id=%s frame_index=%d t=%.3fs tension_deficit=%.4f (allocated=%.4f straight_line=%.4f)" % [
+					router, leg_id, frame_index, elapsed_time_seconds, tension_deficit, leg_allocated_length, leg_straight_line_distance,
+				])
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
+				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
+				boundary_classification, penetration_depth_meters, leg_straight_line_distance, leg_allocated_length, tension_deficit,
 			])
 			_leg_trace_csv_file.flush()
 
