@@ -5,3 +5,4 @@ GODOT_PROJECT/export_presets.cfg
 *.tmp
 GODOT_PROJECT/grl-rov-simulator/PLAYTEST_PENETRATION_LOG_*.txt
 GODOT_PROJECT/grl-rov-simulator/manual_flight_log_*.txt
+.claude_output.txt
