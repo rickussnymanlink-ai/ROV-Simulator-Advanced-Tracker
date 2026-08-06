@@ -1305,6 +1305,26 @@ var _tether_debug_logging: bool = false
 ## for the next time this specific via-point-membership-churn class of
 ## issue needs re-diagnosing.
 var _flicker_trace_logging: bool = false
+## --leg-trace / --leg-trace-csv=<path> (LEG_TRACE_TRACKER_SPEC.md, Stage 1
+## of 5) -- per-leg-per-frame diagnostic tracker, own dedicated flag(s)
+## separate from _tether_debug_logging and _flicker_trace_logging (same
+## "own flag per concern" reasoning _flicker_trace_logging's own comment
+## already establishes). --leg-trace gates human-readable [LEG_TRACE]
+## console prints; --leg-trace-csv=<path> additionally/independently opens
+## a CSV file (header once, then one appended row per leg per frame) for
+## statistical post-processing a manual log-read can't practically do.
+## Diagnostic-only: never read by anything else in this file, never
+## influences via-point selection for either router.
+var _leg_trace_logging: bool = false
+var _leg_trace_csv_path: String = ""
+var _leg_trace_csv_file: FileAccess = null
+## Redundant, leg-trace-only shadow of the ROV's own position (per this
+## tracker's "compute redundantly, never touch shared state" rule --
+## RovState has no existing per-frame velocity field to reuse). Only
+## meaningful once _leg_trace_prev_rov_position_valid is true (the first
+## traced frame has no prior sample to diff against yet).
+var _leg_trace_prev_rov_position: Vector3 = Vector3.ZERO
+var _leg_trace_prev_rov_position_valid: bool = false
 var _next_sag_log: float = 0.0
 ## Snapshot of _simulate_rope()'s own local gravity_multiplier/seed_sag/
 ## current-reading each call -- captured here purely so _log_sag_spread
@@ -1335,6 +1355,17 @@ func _ready() -> void:
 	_tether_line.mesh = _tether_mesh
 	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 	_flicker_trace_logging = "--flicker-trace" in OS.get_cmdline_user_args()
+	_leg_trace_logging = "--leg-trace" in OS.get_cmdline_user_args()
+	for user_arg in OS.get_cmdline_user_args():
+		if user_arg.begins_with("--leg-trace-csv="):
+			_leg_trace_csv_path = user_arg.substr(len("--leg-trace-csv="))
+	if _leg_trace_csv_path != "":
+		_leg_trace_csv_file = FileAccess.open(_leg_trace_csv_path, FileAccess.WRITE)
+		if _leg_trace_csv_file != null:
+			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude")
+			_leg_trace_csv_file.flush()
+		else:
+			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
 	_base_platform_collision = get_node("BasePlatformCollision")
 	_rov_rid = (_rov as CollisionObject3D).get_rid()
 	_seabed_rid = (get_node(seabed_path) as CollisionObject3D).get_rid()
@@ -2959,7 +2990,78 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 
 	_apply_structure_collision()
 
+	## LEG_TRACE_TRACKER_SPEC.md Stage 1 -- see _log_leg_trace's own header
+	## comment. default_obstacle (this frame's LOCAL result, not the
+	## _default_taut_result member var, which is blanked to {} whenever
+	## taut_solver_parallel_enabled is off -- see that block's own comment
+	## above) is always accurate regardless of the parallel-enabled toggle,
+	## so DEFAULT rows are traced every frame; NEW_SOLVER rows only trace
+	## the frames find_taut_via_points_sag_aware was actually called.
+	_log_leg_trace(anchor, end, default_obstacle["via_points"], default_obstacle["via_point_members"], current_strength, current_direction_degrees, delta)
+
 	return _rope_points
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 1 (Foundation) -- diagnostic-only,
+## zero-cost when neither --leg-trace nor --leg-trace-csv= was passed (the
+## early-return below is the ONLY new work done on every other frame; no
+## existing physics/solver code above was touched to gather any of this).
+## Called once per _simulate_rope() frame, after both routers' via-points
+## for THIS frame are already known. NEW_SOLVER rows only emitted when
+## taut_solver_parallel_enabled is on (the only time find_taut_via_points_
+## sag_aware is ever called) -- honest silence rather than fabricating
+## stale/duplicate data the frames it wasn't computed.
+func _log_leg_trace(anchor: Vector3, end: Vector3, default_via_points: Array[Vector3], default_via_point_members: Array[String], current_strength: float, current_direction_degrees: float, delta: float) -> void:
+	if not _leg_trace_logging and _leg_trace_csv_file == null:
+		return
+	var frame_index: int = Engine.get_physics_frames()
+	## Same Time.get_ticks_msec()-based real-time convention Phase A2's own
+	## grace-window state already uses (see LEG_TRACE_TRACKER_SPEC.md Stage
+	## 1's elapsed_time_seconds bullet) -- real elapsed time, not a frame
+	## count, so CSV rows stay comparable across runs with different
+	## physics-frame rates.
+	var elapsed_time_seconds: float = Time.get_ticks_msec() / 1000.0
+	## Redundant per-frame displacement/delta -- see
+	## _leg_trace_prev_rov_position's own declaration comment for why this
+	## is a fresh, tracker-only sample rather than a reused existing value.
+	var rov_velocity: Vector3 = Vector3.ZERO
+	if _leg_trace_prev_rov_position_valid and delta > 0.0:
+		rov_velocity = (_rov.global_position - _leg_trace_prev_rov_position) / delta
+	_leg_trace_prev_rov_position = _rov.global_position
+	_leg_trace_prev_rov_position_valid = true
+
+	_log_leg_trace_router("DEFAULT", anchor, end, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity)
+	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
+		_log_leg_trace_router("NEW_SOLVER", anchor, end, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity)
+
+
+## One row per LEG (the segment between two consecutive polyline points --
+## anchor, then every via-point in travel order, then end) for ONE router.
+## leg_id combines this frame's leg INDEX with the via-point member names
+## bounding it (ANCHOR/END for the two ends of the whole polyline) -- per
+## LEG_TRACE_TRACKER_SPEC.md Stage 1, "stable across frames, not just
+## member name" (multiple simultaneous legs can touch the same member, so
+## member name alone can't disambiguate them within one frame).
+func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3) -> void:
+	var polyline: Array[Vector3] = [anchor]
+	polyline.append_array(via_points)
+	polyline.append(end)
+	var rov_velocity_magnitude: float = rov_velocity.length()
+	for i in range(polyline.size() - 1):
+		var prev_member: String = "ANCHOR" if i == 0 else via_point_members[i - 1]
+		var target_member: String = via_point_members[i] if i < via_point_members.size() else "END"
+		var leg_id: String = "%s_%d_%s_to_%s" % [router, i, prev_member, target_member]
+		if _leg_trace_logging:
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f" % [
+				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
+				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
+			])
+		if _leg_trace_csv_file != null:
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f" % [
+				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
+				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
+			])
+			_leg_trace_csv_file.flush()
 
 
 ## ISOLATED-BRANCH FEATURE (tether-structure-collision, not yet merged
