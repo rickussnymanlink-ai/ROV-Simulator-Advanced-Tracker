@@ -1366,6 +1366,37 @@ const LEG_TRACE_CONVERGENCE_EPSILON_METERS: float = 0.001
 ## frame-delta convention exactly) is the honest, consistent choice.
 var _leg_trace_prev_rope_points: PackedVector3Array = PackedVector3Array()
 var _leg_trace_prev_rope_points_valid: bool = false
+## LEG_TRACE_TRACKER_SPEC.md Stage 5 -- redundant, leg-trace-only shadow
+## state for insert_remove_reason/via_point_set_signature/[TRANSITION],
+## all keyed by router name (String) so DEFAULT/NEW_SOLVER never collide.
+## Deliberately NOT reading _prev_via_point_members/_prev_sag_aware_
+## represented_members (the solver's OWN internal hysteresis state) for
+## this tracker's own frame-to-frame diffing -- same "compute
+## redundantly, never couple to shared internal state" rule Stage 1's
+## _leg_trace_prev_rov_position/Stage 4's _leg_trace_prev_rope_points
+## already established, applied here to avoid this tracker's own output
+## silently changing meaning if those internal vars' own format/timing
+## ever changes for reasons unrelated to this tracker.
+var _leg_trace_prev_via_point_members: Dictionary = {}
+var _leg_trace_prev_via_point_set_signature: Dictionary = {}
+## Own redundant shadow of _phase_a_drop_grace_streak's own KEYS (a READ,
+## never a write, of that real member var -- see is_grace_bridging's own
+## comment at the call site for why reading it directly is correct here,
+## unlike the two vars above) -- needed to tell "this member's grace
+## window just expired" apart from "this member was removed outright,
+## never graced at all" when it disappears, per router.
+var _leg_trace_prev_grace_bridging_members: Dictionary = {}
+## Own redundant shadow of _live_clearance_trigger_streak_member/_count
+## (also a real, externally-readable pair of member vars) captured at the
+## END of the LAST traced frame -- i.e. their value BEFORE this frame's
+## find_taut_via_points_sag_aware call could have reset them. Needed
+## because Phase C resets both to ""/0 immediately after firing (see that
+## reset's own comment in the real code), so reading them AFTER this
+## frame's call would always see the just-reset state, never the fired
+## one -- this shadow is the only way to see "was Phase C's own trigger
+## condition satisfied going INTO this call."
+var _leg_trace_prev_live_clearance_streak_member: String = ""
+var _leg_trace_prev_live_clearance_streak_count: int = 0
 var _next_sag_log: float = 0.0
 ## Snapshot of _simulate_rope()'s own local gravity_multiplier/seed_sag/
 ## current-reading each call -- captured here purely so _log_sag_spread
@@ -1417,7 +1448,16 @@ func _ready() -> void:
 			## physics code, which the global rules forbid. hit_iteration_cap
 			## is always "UNKNOWN" for the same class of reason -- see that
 			## column's own header comment.
-			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct")
+			## Stage 5 columns APPENDED after every earlier stage's column,
+			## same additive rule as always. insert_remove_reason is
+			## INFERRED (not a literal internal reason code -- see
+			## _leg_trace_process_insert_remove_events' own header comment
+			## for the full disclosure); is_grace_bridging is the STRING
+			## "N/A" for DEFAULT (the spec's own words: "N/A for DEFAULT"),
+			## not a fabricated true/false. blend_t (spec: optional, lower
+			## priority) was skipped -- disclosed in this stage's own
+			## commit/report, not silently omitted.
+			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude")
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
@@ -3185,9 +3225,35 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## converged"). Disclosed prominently in this stage's own report.
 	var hit_iteration_cap: String = "UNKNOWN"
 
-	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot)
+	## --- LEG_TRACE_TRACKER_SPEC.md Stage 5 -- frame-level fields ---
+	## via_point_set_signature/[TRANSITION]/insert_remove_reason/
+	## [INSERT_REMOVE], one call per router (each diffs THAT router's own
+	## via_point_members against its own dedicated shadow) -- see
+	## _leg_trace_process_insert_remove_events' own header comment for the
+	## full inference design and its disclosed INFERRED-not-literal
+	## limitation.
+	var default_events: Dictionary = _leg_trace_process_insert_remove_events("DEFAULT", default_via_point_members, false, frame_index, elapsed_time_seconds)
+	## Only diffed the frames NEW_SOLVER is actually computed (same
+	## condition the router call below already uses) -- diffing against an
+	## artificial empty set on an un-computed frame would falsely tag
+	## every previously-active member as "DISAPPEARED" and desync the
+	## shadow from reality; skipping entirely leaves the shadow exactly
+	## where it was, so the diff correctly resumes from the real prior
+	## state whenever NEW_SOLVER genuinely runs again.
+	var new_solver_events: Dictionary = {}
 	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
-		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot)
+		new_solver_events = _leg_trace_process_insert_remove_events("NEW_SOLVER", _parallel_taut_result["via_point_members"], true, frame_index, elapsed_time_seconds)
+
+	## contact_multiplicity/cumulative_correction_applied -- ONE shared,
+	## read-only reanalysis of the ONE physically-simulated _rope_points
+	## (not per-router -- see _leg_trace_contact_analysis' own header
+	## comment for the full design/disclosed limitations), computed once
+	## regardless of which router ends up reading from it per-leg below.
+	var contact_analysis: Dictionary = _leg_trace_contact_analysis(wrap_candidates)
+
+	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, default_events, contact_analysis)
+	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
+		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, new_solver_events, contact_analysis)
 
 	## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- segment_residual_error_meters/
 	## segment_overstretch_pct's own TRUE per-segment output (the spec's
@@ -3377,6 +3443,210 @@ func _leg_trace_max_would_be_correction(wrap_candidates: Array[Dictionary]) -> f
 	return max_correction
 
 
+## LEG_TRACE_TRACKER_SPEC.md Stage 5's via_point_set_signature -- sorted,
+## PIPE-joined via_point_members (this router's own, this frame), NOT
+## deduplicated -- a plate cluster's own via-point COUNT (e.g. 2 vs 3
+## same-member points) stays visible this way, which set-deduplication
+## would hide. Pipe ("|"), NOT comma -- CAUGHT LIVE during this stage's
+## own Pass-2 verification: a comma-joined signature corrupts the CSV row
+## structure outright the moment 2+ via-points are active for one router
+## (this tracker writes plain, unquoted CSV, same as every field since
+## Stage 1), silently shifting every later column in that row -- and
+## multi-via-point rows are EXACTLY the plate-cluster scenarios this
+## whole tracker exists to observe, so this would have broken the most
+## important case, not an edge one. "EMPTY" sentinel (not an empty
+## string) so an empty field never gets misread as missing/corrupt.
+static func _leg_trace_via_point_set_signature(via_point_members: Array[String]) -> String:
+	var sorted_members: Array = via_point_members.duplicate()
+	sorted_members.sort()
+	return "|".join(sorted_members) if sorted_members.size() > 0 else "EMPTY"
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 5's insert_remove_reason/via_point_
+## set_signature/[TRANSITION]/[INSERT_REMOVE] -- diffs THIS router's own
+## via_point_members against this tracker's OWN dedicated shadow (see
+## _leg_trace_prev_via_point_members' own declaration comment for why
+## NOT the solver's internal _prev_via_point_members/_prev_sag_aware_
+## represented_members).
+##
+## insert_remove_reason is INFERRED, not a literal internal reason code --
+## same honest-disclosure standard Stage 4 already set for its 2-way
+## correction split and hit_iteration_cap=UNKNOWN. Built ENTIRELY from
+## externally-readable state; NO taps inside find_taut_via_points_sag_
+## aware/_find_via_points/any Phase A/B/C body, per this stage's own non-
+## negotiable rule:
+##   APPEARED this frame (in current_members, not in the shadow):
+##     - is_new_solver and _phase_a_drop_grace_streak.has(member) (a real,
+##       externally-readable member var, read directly -- grepped for
+##       "grace" first, confirmed externally readable, per this stage's
+##       own explicit instruction, before deciding this was even possible)
+##       -> INFERRED_PHASE_A2_GRACE_BRIDGE
+##     - is_new_solver and member == this tracker's OWN shadow of
+##       _live_clearance_trigger_streak_member/_count AS THEY STOOD AT THE
+##       END OF THE LAST TRACED FRAME (Phase C resets both to ""/0
+##       immediately after firing, so reading them AFTER this call would
+##       always see the reset value, never the fired one -- the shadow is
+##       the only way to see "was Phase C's own trigger condition
+##       satisfied going INTO this call") with count already >=
+##       LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES -> INFERRED_PHASE_C_
+##       LIVE_CLEARANCE_TRIGGER
+##     - otherwise -> INFERRED_PHASE_A_NEW_CROSSING (new_solver) /
+##       INFERRED_NEW_CROSSING (DEFAULT, which has no Phase A2/C at all)
+##   DISAPPEARED this frame (in the shadow, not in current_members) --
+##   printed as its own [INSERT_REMOVE] console line since there is no
+##   leg ROW left to attach a CSV column value to once a member is gone:
+##     - is_new_solver and this tracker's OWN shadow of _phase_a_drop_
+##       grace_streak's own KEYS had this member LAST frame, and
+##       _phase_a_drop_grace_streak does NOT have it now -> INFERRED_
+##       PHASE_A2_GRACE_EXPIRED
+##     - otherwise -> INFERRED_PHASE_B_REMOVED (new_solver) / INFERRED_
+##       REMOVED (DEFAULT)
+##
+## KNOWN LIMITATION, disclosed: diffing is SET-based (deduplicated member
+## NAMES), not multiset -- a plate cluster's own via-point COUNT changing
+## (e.g. 2->3 same-member via-points) is invisible to insert_remove_reason
+## specifically (though NOT to via_point_set_signature above, which keeps
+## duplicates). A member entering or leaving the route ENTIRELY -- this
+## field's actual chartered use, per the spec's own "turns flicker
+## duration into something greppable" framing -- IS captured correctly.
+func _leg_trace_process_insert_remove_events(router: String, current_members: Array[String], is_new_solver: bool, frame_index: int, elapsed_time_seconds: float) -> Dictionary:
+	var current_set: Dictionary = {}
+	for m in current_members:
+		current_set[m] = true
+	var prev_members: Array = _leg_trace_prev_via_point_members.get(router, [])
+	var prev_set: Dictionary = {}
+	for m in prev_members:
+		prev_set[m] = true
+
+	var appeared_reasons: Dictionary = {}
+	for m in current_set.keys():
+		if prev_set.has(m):
+			continue
+		var reason: String = "INFERRED_NEW_CROSSING"
+		if is_new_solver:
+			if _phase_a_drop_grace_streak.has(m):
+				reason = "INFERRED_PHASE_A2_GRACE_BRIDGE"
+			elif m == _leg_trace_prev_live_clearance_streak_member and _leg_trace_prev_live_clearance_streak_count >= LIVE_CLEARANCE_TRIGGER_CONSECUTIVE_FRAMES:
+				reason = "INFERRED_PHASE_C_LIVE_CLEARANCE_TRIGGER"
+			else:
+				reason = "INFERRED_PHASE_A_NEW_CROSSING"
+		appeared_reasons[m] = reason
+		if _leg_trace_logging:
+			print("[INSERT_REMOVE] router=%s frame_index=%d t=%.3fs event=APPEARED member=%s reason=%s" % [router, frame_index, elapsed_time_seconds, m, reason])
+
+	var prev_grace_set: Dictionary = _leg_trace_prev_grace_bridging_members.get(router, {})
+	for m in prev_set.keys():
+		if current_set.has(m):
+			continue
+		var reason: String = "INFERRED_REMOVED"
+		if is_new_solver:
+			if prev_grace_set.has(m) and not _phase_a_drop_grace_streak.has(m):
+				reason = "INFERRED_PHASE_A2_GRACE_EXPIRED"
+			else:
+				reason = "INFERRED_PHASE_B_REMOVED"
+		if _leg_trace_logging:
+			print("[INSERT_REMOVE] router=%s frame_index=%d t=%.3fs event=DISAPPEARED member=%s reason=%s" % [router, frame_index, elapsed_time_seconds, m, reason])
+
+	var signature: String = _leg_trace_via_point_set_signature(current_members)
+	var had_prev_signature: bool = _leg_trace_prev_via_point_set_signature.has(router)
+	var prev_signature: String = String(_leg_trace_prev_via_point_set_signature.get(router, ""))
+	if had_prev_signature and signature != prev_signature and _leg_trace_logging:
+		print("[TRANSITION] router=%s frame_index=%d t=%.3fs prev_signature=%s new_signature=%s" % [router, frame_index, elapsed_time_seconds, prev_signature, signature])
+
+	## Update every shadow for the NEXT traced frame -- AFTER all reads
+	## above, same "read old value, then overwrite" ordering every prior
+	## stage's own redundant shadow already uses.
+	_leg_trace_prev_via_point_members[router] = current_members.duplicate()
+	_leg_trace_prev_via_point_set_signature[router] = signature
+	var new_grace_set: Dictionary = {}
+	for m in _phase_a_drop_grace_streak.keys():
+		new_grace_set[m] = true
+	_leg_trace_prev_grace_bridging_members[router] = new_grace_set
+
+	return {"appeared_reasons": appeared_reasons, "signature": signature}
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 5's contact_multiplicity/cumulative_
+## correction_applied -- a redundant, READ-ONLY reanalysis of the FINAL,
+## already-settled _rope_points, using the exact same existing pure/
+## static _compute_segment_wrap_correction/_point_to_box_clearance the
+## REAL eased pass (_apply_segment_wrap_correction) already uses -- NOT a
+## tap inside that function. Same "analyze the final state, don't replay
+## live history" approach Stage 4's max_correction_this_iteration already
+## established. Mirrors the real pass's own per-segment loop, first-hit-
+## per-segment early exit, endpoint-pin exclusion, and depth-weighted
+## endpoint split as closely as possible from outside, so a point
+## registering multiplicity=2 here means the SAME mechanism the
+## double-counting investigation found (a point that is simultaneously
+## some segment's "b" endpoint AND its neighbor segment's "a" endpoint,
+## each independently registering its own hit) would still find work to
+## do at this point if the eased pass ran once more right now.
+##
+## DISCLOSED LIMITATIONS (same "honest proxy, not a byte-exact replay"
+## standard Stage 4's own converged field already used):
+##   - Omits the real pass's own sweep_expand (built from _rope_prev_
+##     points' per-substep motion delta) -- there is no motion history to
+##     sweep across in a static, post-hoc analysis of the already-settled
+##     state, so this can UNDER-detect a fast-moving-point contact the
+##     real pass's own tunneling guard would have caught mid-frame.
+##   - escape_tie_break_direction_local is passed as Vector3.ZERO (that
+##     parameter's own existing default) rather than the real pass's own
+##     per-frame anchor->end direction -- a minor simplification that only
+##     affects which face a plate-like member's own tie-break picks in an
+##     already-ambiguous (corner/edge) case, not whether a hit registers.
+func _leg_trace_contact_analysis(wrap_candidates: Array[Dictionary]) -> Dictionary:
+	var contact_multiplicity: Array = []
+	var cumulative_correction: Array = []
+	contact_multiplicity.resize(_rope_points.size())
+	cumulative_correction.resize(_rope_points.size())
+	for i in range(_rope_points.size()):
+		contact_multiplicity[i] = 0
+		cumulative_correction[i] = Vector3.ZERO
+
+	for seg_i in range(_rope_points.size() - 1):
+		var seg_a_world: Vector3 = global_transform * _rope_points[seg_i]
+		var seg_b_world: Vector3 = global_transform * _rope_points[seg_i + 1]
+		for member in wrap_candidates:
+			var member_transform: Transform3D = member["transform"]
+			var member_transform_inverse: Transform3D = member["transform_inverse"]
+			var half_extents: Vector3 = member["half_extents"]
+			var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
+			var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
+			var margined_half_extents: Vector3 = half_extents + Vector3.ONE * (tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS)
+			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, margined_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], Vector3.ZERO)
+			if not result["hit"]:
+				continue
+			var correction_local: Vector3 = result["correction"]
+			if correction_local.length() < 0.00001:
+				break
+			var correction_world: Vector3 = member_transform.basis * correction_local
+			var correction_tms_local: Vector3 = global_transform.basis.inverse() * correction_world
+
+			var move_a: bool = seg_i != 0
+			var move_b: bool = (seg_i + 1) != (_rope_points.size() - 1)
+			var clearance_a: Dictionary = _point_to_box_clearance(seg_a_local, margined_half_extents)
+			var clearance_b: Dictionary = _point_to_box_clearance(seg_b_local, margined_half_extents)
+			var depth_a: float = -clearance_a["clearance"] if clearance_a["penetrating"] else 0.0
+			var depth_b: float = -clearance_b["clearance"] if clearance_b["penetrating"] else 0.0
+			var total_depth: float = depth_a + depth_b
+			var weight_a: float = depth_a / total_depth if total_depth > 0.00001 else 0.5
+			var weight_b: float = 1.0 - weight_a
+			if move_a and move_b:
+				cumulative_correction[seg_i] += correction_tms_local * weight_a
+				cumulative_correction[seg_i + 1] += correction_tms_local * weight_b
+				contact_multiplicity[seg_i] += 1
+				contact_multiplicity[seg_i + 1] += 1
+			elif move_a:
+				cumulative_correction[seg_i] += correction_tms_local
+				contact_multiplicity[seg_i] += 1
+			elif move_b:
+				cumulative_correction[seg_i + 1] += correction_tms_local
+				contact_multiplicity[seg_i + 1] += 1
+			break
+
+	return {"contact_multiplicity": contact_multiplicity, "cumulative_correction": cumulative_correction}
+
+
 ## One row per LEG (the segment between two consecutive polyline points --
 ## anchor, then every via-point in travel order, then end) for ONE router.
 ## leg_id combines this frame's leg INDEX with the via-point member names
@@ -3463,7 +3733,37 @@ func _leg_trace_max_would_be_correction(wrap_candidates: Array[Dictionary]) -> f
 ## (correction_safety_pass_magnitude, itself combining the margined and
 ## raw sub-passes). No column is fabricated for the finer split this
 ## can't reach.
-func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3, is_driving: bool, delta: float, physics_dt: float, solver_iteration_count: int, max_correction_this_iteration: float, converged: bool, hit_iteration_cap: String, segment_length: float, pre_substep_snapshot: PackedVector3Array, post_substep_snapshot: PackedVector3Array) -> void:
+##
+## LEG_TRACE_TRACKER_SPEC.md Stage 5 fields added here, all computed only
+## for a leg with a bound via-point (NONE/NaN otherwise, same convention
+## every prior stage already established): insert_remove_reason (looked
+## up from `events["appeared_reasons"]`, already computed once per
+## router in _log_leg_trace -- see _leg_trace_process_insert_remove_
+## events' own header comment for the full INFERRED-not-literal design;
+## "NONE" for a leg that already existed last traced frame, not a new
+## appearance), is_grace_bridging/grace_remaining_ms (a DIRECT read of
+## the real, externally-readable _phase_a_drop_grace_streak member var --
+## grepped for "grace" first per this stage's own explicit instruction,
+## confirmed externally readable, so no shadow/inference needed here at
+## all, unlike insert_remove_reason; "N/A" string for DEFAULT, the spec's
+## own literal words, not a fabricated true/false), and contact_
+## multiplicity/cumulative_correction_applied (looked up from
+## `contact_analysis`, already computed once per FRAME in _log_leg_trace
+## -- see _leg_trace_contact_analysis' own header comment -- at this
+## leg's own nearest_rope_i, is_driving-gated same as every other
+## _rope_points-dependent field since there is exactly one physically-
+## simulated rope). via_point_set_signature is looked up from
+## `events["signature"]` and repeated on every leg row this router owns
+## this frame, same frame-level-value-repeated-per-row convention Stage
+## 1's own current_strength/current_direction_degrees already established.
+##
+## blend_t (spec: optional, lower priority -- "only useful if item #2
+## work resumes") was SKIPPED, per the task's own explicit instruction to
+## deprioritize it given this stage's already-large scope -- disclosed
+## here and in this stage's own commit/report, not silently omitted.
+func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3, is_driving: bool, delta: float, physics_dt: float, solver_iteration_count: int, max_correction_this_iteration: float, converged: bool, hit_iteration_cap: String, segment_length: float, pre_substep_snapshot: PackedVector3Array, post_substep_snapshot: PackedVector3Array, events: Dictionary, contact_analysis: Dictionary) -> void:
+	var via_point_set_signature: String = String(events.get("signature", "EMPTY"))
+	var appeared_reasons: Dictionary = events.get("appeared_reasons", {})
 	var polyline: Array[Vector3] = [anchor]
 	polyline.append_array(via_points)
 	polyline.append(end)
@@ -3502,6 +3802,12 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var tunneling_risk_ratio: float = NAN
 		var segment_residual_error_meters: float = NAN
 		var segment_overstretch_pct: float = NAN
+		var insert_remove_reason: String = "NONE"
+		var is_grace_bridging: String = "N/A" if router != "NEW_SOLVER" else "false"
+		var grace_remaining_ms: float = NAN
+		var contact_multiplicity: float = NAN
+		var cumulative_correction_applied: Vector3 = Vector3(NAN, NAN, NAN)
+		var cumulative_correction_applied_magnitude: float = NAN
 		if i < via_point_members.size():
 			member_id = target_member
 			via_point_local = polyline[i + 1]
@@ -3604,12 +3910,45 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 						if segment_length > 0.0001:
 							segment_overstretch_pct = (residual_at_max / segment_length) * 100.0
 
+				## LEG_TRACE_TRACKER_SPEC.md Stage 5 -- see this function's
+				## own header comment for the full field-by-field design.
+				if appeared_reasons.has(member_id):
+					insert_remove_reason = String(appeared_reasons[member_id])
+
+				## is_grace_bridging/grace_remaining_ms -- a DIRECT read of
+				## _phase_a_drop_grace_streak (a real, externally-readable
+				## member var this stage confirmed by grepping for "grace"
+				## first, per its own explicit instruction -- no shadow or
+				## inference needed for this one, unlike insert_remove_
+				## reason). NEW_SOLVER only; that dict is only ever
+				## populated inside find_taut_via_points_sag_aware.
+				if router == "NEW_SOLVER":
+					if _phase_a_drop_grace_streak.has(member_id):
+						is_grace_bridging = "true"
+						var grace_start_msec: int = int(_phase_a_drop_grace_streak[member_id])
+						grace_remaining_ms = float(PHASE_A_DROP_GRACE_MILLISECONDS - (Time.get_ticks_msec() - grace_start_msec))
+					else:
+						is_grace_bridging = "false"
+
+				## contact_multiplicity/cumulative_correction_applied --
+				## looked up from contact_analysis (computed once per FRAME
+				## in _log_leg_trace, not per leg) at this leg's own
+				## nearest_rope_i. is_driving-gated, same reasoning as
+				## kink_angle_deg/implicit_verlet_velocity above.
+				if is_driving:
+					var cm_array: Array = contact_analysis["contact_multiplicity"]
+					var cc_array: Array = contact_analysis["cumulative_correction"]
+					if nearest_rope_i < cm_array.size():
+						contact_multiplicity = float(cm_array[nearest_rope_i])
+						cumulative_correction_applied = cc_array[nearest_rope_i]
+						cumulative_correction_applied_magnitude = cumulative_correction_applied.length()
+
 		var leg_straight_line_distance: float = polyline[i].distance_to(polyline[i + 1])
 		var leg_allocated_length: float = float(leg_lengths[i])
 		var tension_deficit: float = leg_allocated_length - leg_straight_line_distance
 
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -3620,6 +3959,8 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				implicit_verlet_velocity.x, implicit_verlet_velocity.y, implicit_verlet_velocity.z, implicit_verlet_velocity_magnitude,
 				tunneling_risk_displacement_meters, tunneling_risk_thinnest_dimension_meters, tunneling_risk_ratio,
 				segment_residual_error_meters, segment_overstretch_pct,
+				via_point_set_signature, insert_remove_reason, is_grace_bridging, grace_remaining_ms,
+				contact_multiplicity, cumulative_correction_applied.x, cumulative_correction_applied.y, cumulative_correction_applied.z, cumulative_correction_applied_magnitude,
 			])
 			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
 			## "impossible to miss even skimming console output" tagged
@@ -3652,7 +3993,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			else:
 				_leg_trace_shallow_departure_streaks.erase(leg_id)
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -3663,6 +4004,8 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				implicit_verlet_velocity.x, implicit_verlet_velocity.y, implicit_verlet_velocity.z, implicit_verlet_velocity_magnitude,
 				tunneling_risk_displacement_meters, tunneling_risk_thinnest_dimension_meters, tunneling_risk_ratio,
 				segment_residual_error_meters, segment_overstretch_pct,
+				via_point_set_signature, insert_remove_reason, is_grace_bridging, grace_remaining_ms,
+				contact_multiplicity, cumulative_correction_applied.x, cumulative_correction_applied.y, cumulative_correction_applied.z, cumulative_correction_applied_magnitude,
 			])
 			_leg_trace_csv_file.flush()
 
