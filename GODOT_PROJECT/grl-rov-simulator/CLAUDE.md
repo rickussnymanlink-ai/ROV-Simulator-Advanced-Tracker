@@ -67,9 +67,14 @@ Files prefixed `_` (`_debug_screenshot.gd`, `_debug_gamepad_display.gd`) are dev
 
 ## Standing instructions
 
-### Clipboard auto-copy
+### Clipboard auto-copy + Notepad auto-open
 
-At the end of every response where you report findings, diagnoses, root-cause explanations, diffs, or summaries, always copy that full text to the Windows clipboard using PowerShell's `Set-Clipboard` (or `clip.exe`), so it can be pasted directly into another chat window without manual copying. Do this automatically, every time, without being asked. If a response is very long, copy the full text — do not truncate what gets copied to the clipboard.
+At the end of every response where you report findings, diagnoses, root-cause explanations, diffs, or summaries, always do BOTH of the following automatically, every time, without being asked:
+
+1. Copy that full text to the Windows clipboard using PowerShell's `Set-Clipboard` (or `clip.exe`, more reliable in this environment), so it can be pasted directly into another chat window without manual copying. If a response is very long, copy the full text — do not truncate what gets copied to the clipboard.
+2. ALSO write the same full text to `C:\ROV_SIMULATOR-taut-route-solver\.claude_output.txt` (already gitignored — never let this file get committed) and open it with `Start-Process notepad.exe -ArgumentList 'C:\ROV_SIMULATOR-taut-route-solver\.claude_output.txt'`. This is a non-blocking, fire-and-forget open — do not wait on it, do not prompt for confirmation first. This exists because Snyman runs multiple AI tools at once and repeatedly loses clipboard contents to contention between them; the Notepad window popping up on the taskbar is the actual notification he relies on, the clipboard copy alone is not sufficient.
+
+Both steps are required on every report, not just one or the other.
 
 ### Reporting protocol (standing instruction — follow after EVERY task, no exceptions)
 
@@ -108,6 +113,8 @@ Task assigned: <one-line echo of what was asked>
 === END REPORT ===
 ```
 
-3. Copy the ENTIRE report to clipboard — nothing else in the clipboard, no extra commentary before/after: `$report | Set-Clipboard`
+3. Copy the ENTIRE report to clipboard — nothing else in the clipboard, no extra commentary before/after: `$report | Set-Clipboard` (or pipe through `clip.exe` if `Set-Clipboard` is unreliable that session).
 
-4. Tell Snyman in the terminal: "Report copied to clipboard — paste into the Claude chat."
+4. ALSO write the same report to `C:\ROV_SIMULATOR-taut-route-solver\.claude_output.txt` and open it in Notepad: `$report | Out-File -FilePath 'C:\ROV_SIMULATOR-taut-route-solver\.claude_output.txt' -Encoding utf8` then `Start-Process notepad.exe -ArgumentList 'C:\ROV_SIMULATOR-taut-route-solver\.claude_output.txt'`. Non-blocking — do not wait for it, do not ask for confirmation first. Both this and step 3 are required every time, not either/or — see "Clipboard auto-copy + Notepad auto-open" above for why.
+
+5. Tell Snyman in the terminal: "Report copied to clipboard and opened in Notepad — paste into the Claude chat."
