@@ -743,6 +743,173 @@ the safety pass again.
 
 ---
 
+## 06b5a60..df4ce8a — Leg-trace diagnostic tracker (5 core stages + fixes + OPEN ITEM #1 investigation) (2026-08-06 to 2026-08-07)
+
+Built per `LEG_TRACE_TRACKER_SPEC.md` (durable design doc, repo root),
+one stage at a time, each with its own regression battery (flag OFF,
+before/before2/after triple-run against the standard 5-scenario battery
+to control for this harness's own pre-existing real-time-delta non-
+determinism, confirmed and characterized during Stage 1) and its own
+commit:
+
+- **Stage 1** (`06b5a60`) — foundation: router tag, leg_id, frame_index,
+  elapsed_time_seconds, current_strength/direction, rov_velocity, CSV
+  schema.
+- **Stage 2** (`fcdc4dc`) — tension & length: member_id, via_point_world/
+  local, boundary_classification, penetration_depth_meters,
+  leg_allocated_length, tension_deficit, `[TENSION_STARVATION]`.
+- **Stage 3** (`ba34c34`) — angles & surface interaction: entry/departure_
+  angle_deg, kink_angle_deg (reused the existing incremental-payout
+  formula verbatim), collision_normal_dot, margin_to_threshold,
+  `[SHALLOW_DEPARTURE_HELD]`.
+- **Stage 4** (`78f1391`, corrected `41a3979`) — solver health: physics_dt/
+  `[STUTTER_FRAME]`, solver_iteration_count, max_correction_this_iteration/
+  converged (a redundant reanalysis pass, not a tap), hit_iteration_cap=
+  "UNKNOWN" (disclosed as genuinely unobservable without editing shared
+  code), leg_correction_magnitude + a 2-way (not the spec's literal 3-way)
+  correction split (eased-pass isolation turned out impossible from
+  outside — it runs interleaved with 6 other mechanisms inside the same
+  substep loop), implicit_verlet_velocity, tunneling_risk,
+  segment_residual_error_meters/pct. **`41a3979` fix:** the first cut of
+  segment_residual_error_meters/pct shipped as a per-leg rollup ONLY,
+  never the actual per-segment source-of-truth the spec required — caught
+  during this stage's own Pass-2 verification, fixed same-day before the
+  gap was ever reported as done.
+- **Stage 5** (`abc75fd`) — decision-logic traceability: insert_remove_
+  reason (explicitly INFERRED, built from diffing via_point_members plus
+  two real externally-readable member vars, `_phase_a_drop_grace_streak`
+  and `_live_clearance_trigger_streak_member/_count` — zero taps inside
+  Phase A/B/C), is_grace_bridging/grace_remaining_ms (a direct read of
+  real solver state), via_point_set_signature + `[TRANSITION]`,
+  contact_multiplicity/cumulative_correction_applied (a redundant
+  reanalysis using the solver's own `_compute_segment_wrap_correction`/
+  `_point_to_box_clearance`, directly targeting the confirmed double-
+  counting mechanism from the entry immediately above this one).
+  **Bug caught and fixed same-session, before commit:** via_point_set_
+  signature's first draft comma-joined member names, silently corrupting
+  CSV row structure the moment 2+ via-points were active — caught via an
+  impossible contact_multiplicity value (1476, ceiling is 2) during this
+  stage's own Pass-2 verification; fixed (pipe-delimited) before `abc75fd`
+  was committed.
+- **Sub-task A** (`9226490`) — fixed a real gap found LIVE during the
+  investigation below: NEW_SOLVER's own CSV rows went completely silent
+  (not "EMPTY") the moment its via-point set became genuinely empty,
+  unlike DEFAULT (always traced). `_parallel_taut_result` is always the
+  full return of `find_taut_via_points_sag_aware` whenever
+  `taut_solver_parallel_enabled` is true, found or not — confirmed by
+  reading `_simulate_rope`'s own assignment — so the extra `found` gate
+  was dropped from both the event-diffing and the row-emission call.
+- **Sub-task B-Part-1** (`791a63f`) — spec's "Verify-before-implementing"
+  section resolved: no hard max-bend-angle constraint exists (the real
+  bend pass is a continuous, proportional XPBD restoring force with no
+  threshold/cap — confirmed by reading the whole pass, not skimmed);
+  kink_angle_deg stands as the honest substitute, no fake field added.
+  `ROPE_VELOCITY_DAMPING` (0.96) IS a real, distinct, per-substep
+  Verlet-velocity damping coefficient, separate from the eased-pass
+  easing — documented via a one-time `[LEG_TRACE_DAMPING_COEFFICIENT]`
+  startup print (it's a `const`, never varies per-frame, so a repeating
+  CSV column would be noise) rather than a live-observed value, since a
+  cleanly-isolated "per-frame damping removed" (separated from that same
+  frame's acceleration/correction contamination) is not obtainable
+  without editing the substep loop's own body.
+- **Sub-task C** (`df4ce8a`) — deferred fields: position_delta (zero-new-
+  computation exposure of Stage 4's own already-computed raw_displacement)
+  and estimated_current_acceleration (verified no drag/relative-velocity
+  term exists in this project's current model — it's a uniform
+  acceleration, not velocity-dependent drag — so this is an EXACT
+  redundant recomputation of the real formula, not the rough estimate the
+  spec anticipated in general; frame-level, not per-leg, since the real
+  solver applies it uniformly).
+
+**Correction-pass separation (eased/safety-margined/safety-raw) and
+hit_iteration_cap: SHELVED** — deferred pending a live-testing finding
+that specifically requires this resolution, not implemented, not design-
+proposed in detail. If revisited: this touches `_apply_segment_wrap_
+correction`/`_apply_wrap_safety_pass`, the most sensitive shared code on
+this branch, and must go through a full design-review checkpoint before
+any code is written (see chat history 2026-08-07 for the agreed process)
+— tag a clean restore point before starting that work, whenever it
+happens.
+
+### OPEN ITEM #1 investigation, using the completed tracker (2026-08-07)
+
+Ran the 4 scenarios OPEN ITEM #1 (below) names as its own next step
+(56.17m/54.33m x no-current/current=1,45deg, `--rope-test-sweep-fixed-
+length` over 18s then 122s of post-movement settling runway,
+`--flicker-trace --leg-trace --leg-trace-csv=`). **Deviation required to
+investigate the actual subject at all:** the given commands omitted
+`--rope-test-taut-solver-parallel`/`-drive`, so NEW_SOLVER (the only
+router with Phase A2/C machinery) would never have been computed;
+`--rope-test-taut-solver-drive` was added (pure CLI flag, zero file
+changes).
+
+**Gap surfaced live, not patched (task-scoped as investigation, not
+tracker development):** NEW_SOLVER's CSV rows stopped at ~t=14s in every
+scenario — this IS the empty-set silent gap above, found first via this
+investigation, then fixed separately as Sub-task A. Cross-checked against
+the independent `[FLICKER_TRACE]` log (unaffected by the gap) before
+concluding anything.
+
+**Findings, real numbers:**
+- Churn PATTERN reproduces, plus one new detail: DEFAULT shows 3
+  signature segments/run, NEW_SOLVER 2-4, before both settle to a
+  genuinely empty/clear route by t≈12-15s in every scenario (confirmed
+  two independent ways: DEFAULT's own CSV, NEW_SOLVER's own
+  `[FLICKER_TRACE]` "FINAL members=[]" persisting unbroken to the end of
+  every log). NEW: raw `[FLICKER_TRACE]` (not `via_point_set_signature`,
+  which sorts members and is blind to this) showed ~30 rapid ORDER-ONLY
+  oscillations of the same two members immediately before NEW_SOLVER's
+  final settle — a real, short-lived (not sustained) instability
+  signature this tracker's own sorted signature was never designed to
+  catch.
+- **No hold approaches the reported 18s/114s SUSTAINED range.** Longest
+  CHURNING-phase hold: 13.333s/12.392s/8.852s/8.832s across the 4
+  scenarios respectively — all well under even the shorter reported
+  duration. Current does not change this (13.333→12.392s at 56m,
+  8.852→8.832s at 54m — nearly identical).
+- **The 100+-second TIMESCALE from the original report DOES appear in
+  this data — attached to sustained STABILITY, not flicker.** Once
+  settled, both routers hold their (empty) state for ~125-128s straight
+  in every single run (DEFAULT measured directly: 128.419/128.390/
+  128.078/128.189s; NEW_SOLVER via unbroken FLICKER_TRACE repetition,
+  same order of magnitude). This sharpens, rather than merely repeats,
+  this item's own existing "tied to still-settling position" finding —
+  a precise, quantified, real result, not a null one.
+- Current: modest, genuinely MIXED effects, both directions disclosed —
+  `[TENSION_STARVATION]` rises with current at both lengths;
+  `[SHALLOW_DEPARTURE_HELD]` falls at 56m (39→23) but rises at 54m
+  (19→22); `[STUTTER_FRAME]` falls at both lengths; tunneling_risk max
+  ratio flat at 56m (4.735→4.685) but drops materially at 54m
+  (5.570→3.259). No clean, consistent direction — current perturbs
+  secondary signals without changing the core settle-timescale finding.
+- **contact_multiplicity≥1 confirmed LIVE, not just bounds-checked:**
+  fired on the MAJORITY of NEW_SOLVER's active frames in every scenario
+  (224/292, 231/304, 229/283, 252/314) — the double-counting mechanism
+  (entry above) is the NORMAL condition during active churn near this
+  Manifold geometry, not a rare edge case. Max multiplicity observed: 2
+  (the mathematical ceiling, never exceeded).
+- **tunneling_risk_ratio near Manifold members regularly and
+  substantially exceeds 1.0** (displacement exceeding the plate's own
+  0.3m thickness): max ratios 4.735/4.685/5.570/3.259 across the 4
+  scenarios (up to 5.57x the plate's own thickness), 55-64 of ~66-73
+  flagged rows per scenario already past the exceeding line, not just
+  approaching it.
+
+**Verdict:** the reported 18s/114s SUSTAINED flicker itself remains
+UNREPRODUCED by these 4 parameter sets — churn settles in 9-13s every
+time, current or not. This is a real, honest non-reproduction, not
+reframed as progress. What IS new and real: a precise confirmation the
+same 100+s timescale exists in this exact geometry attached to stability
+rather than flicker, plus the first live (not synthetic) confirmation of
+the double-counting mechanism and concrete tunneling-risk numbers. Next
+step, if resumed: the original report's exact sustained-flicker duration
+was never reproduced by ANY session's repro tooling to date (this one
+included) — the mechanism may require sustained real motion/current
+CHANGES (not a one-time sweep then hold) that no headless repro attempted
+here reproduces.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -820,10 +987,26 @@ Unresolved, in rough priority order:
    scenario — but the two EXACT originally-reported repro cases show
    unchanged raw transition counts (their own cascades are one-time, not
    repeating, in this session's repro tooling), and the original reported
-   18s/114s SUSTAINED durations were never exactly reproduced. Next step,
-   if resumed: find repro parameters (possibly involving water current,
-   which this session's synthetic repros used at zero) that reproduce the
-   full reported duration, not just the qualitative pattern.
+   18s/114s SUSTAINED durations were never exactly reproduced.
+   **UPDATE (2026-08-07, leg-trace tracker investigation, see entry
+   above):** the previously-recommended next step (find repro parameters,
+   possibly involving current, that reproduce the full reported duration)
+   was attempted directly with the completed tracker across all 4
+   length/current combinations — the SUSTAINED duration still was not
+   reproduced (churn settles in 9-13s regardless of current), but the
+   investigation DID find that the same 100+s TIMESCALE from the original
+   report shows up in this exact geometry attached to sustained stability
+   once motion stops, not flicker — a real, precise strengthening of the
+   "tied to still-settling position" finding, not just a repeat of it.
+   Also newly confirmed LIVE (not synthetic): the double-counting
+   mechanism fires on the majority of active frames, and tunneling risk
+   near the Manifold plates regularly hits 3-5.6x the plate's own
+   thickness. Next step, if resumed: no session's repro tooling to date
+   (including this one) has reproduced the original SUSTAINED duration at
+   all — the mechanism may require continued real motion/current CHANGES
+   during the hold, not a one-time sweep followed by a static hold, which
+   is what every repro attempted so far (including this session's) has
+   actually tested.
 
 2. **The stationary-payout kink's threshold-discontinuity MECHANISM is
    now closed (014eba2), but the reported symptom itself is NOT resolved
