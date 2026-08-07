@@ -1368,6 +1368,16 @@ const LEG_TRACE_KINK_OSCILLATION_WINDOW_SIZE: int = 8
 var _leg_trace_prev_kink_angle_deg: Dictionary = {}
 var _leg_trace_prev_kink_frame_index: Dictionary = {}
 var _leg_trace_kink_history: Dictionary = {}
+## LEG_TRACE_TRACKER_SPEC.md Stage 7 -- hud_run_elapsed_seconds. Mirrors
+## hud_telemetry.gd's own _run_elapsed_seconds exactly (+= delta every
+## frame, reset to 0.0 on the falling edge of RovState.docked), computed
+## redundantly here rather than reading across a new tms.gd -> HUD
+## dependency (see this stage's own spec section for why). _leg_trace_
+## prev_docked is initialized from RovState.docked in _ready(), not a
+## hardcoded literal -- matching hud_telemetry.gd's own _prev_docked
+## initialization pattern exactly.
+var _leg_trace_hud_run_elapsed_seconds: float = 0.0
+var _leg_trace_prev_docked: bool = true
 ## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- converged's own epsilon. Grepped
 ## for an existing solver convergence-epsilon before adding this (matches
 ## every prior stage's own "check before assuming" discipline) -- no such
@@ -1454,6 +1464,10 @@ func _ready() -> void:
 	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 	_flicker_trace_logging = "--flicker-trace" in OS.get_cmdline_user_args()
 	_leg_trace_logging = "--leg-trace" in OS.get_cmdline_user_args()
+	## LEG_TRACE_TRACKER_SPEC.md Stage 7 -- matches hud_telemetry.gd's own
+	## _prev_docked initialization (set from RovState.docked in _ready(),
+	## not a hardcoded literal) exactly.
+	_leg_trace_prev_docked = RovState.docked
 	## LEG_TRACE_TRACKER_SPEC.md "Verify-before-implementing," Sub-task
 	## B-Part-1 (2026-08-07) -- ROPE_VELOCITY_DAMPING IS a real, distinct,
 	## explicit velocity-damping coefficient (confirmed: applied every
@@ -1517,7 +1531,7 @@ func _ready() -> void:
 			## field's own header comment for why "acceleration," not
 			## "force," and why an EXACT redundant recomputation was possible
 			## instead of the spec's own anticipated rough estimate).
-			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude,kink_angle_delta_deg,kink_angle_oscillation_range_deg")
+			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude,kink_angle_delta_deg,kink_angle_oscillation_range_deg,hud_run_elapsed_seconds")
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
@@ -3211,6 +3225,16 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## count, so CSV rows stay comparable across runs with different
 	## physics-frame rates.
 	var elapsed_time_seconds: float = Time.get_ticks_msec() / 1000.0
+	## LEG_TRACE_TRACKER_SPEC.md Stage 7 -- hud_run_elapsed_seconds.
+	## Mirrors hud_telemetry.gd's own _run_elapsed_seconds update order
+	## exactly: accumulate by delta FIRST, then reset to 0.0 if this is
+	## the exact frame the falling edge (docked -> not docked) occurs,
+	## so an undock frame's own logged value is 0.0, same as the HUD's.
+	_leg_trace_hud_run_elapsed_seconds += delta
+	var docked_now: bool = RovState.docked
+	if _leg_trace_prev_docked and not docked_now:
+		_leg_trace_hud_run_elapsed_seconds = 0.0
+	_leg_trace_prev_docked = docked_now
 	## Redundant per-frame displacement/delta -- see
 	## _leg_trace_prev_rov_position's own declaration comment for why this
 	## is a fresh, tracker-only sample rather than a reused existing value.
@@ -4128,7 +4152,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var tension_deficit: float = leg_allocated_length - leg_straight_line_distance
 
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f kink_angle_delta_deg=%.4f kink_angle_oscillation_range_deg=%.4f" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f kink_angle_delta_deg=%.4f kink_angle_oscillation_range_deg=%.4f hud_run_elapsed_seconds=%.4f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -4143,7 +4167,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				contact_multiplicity, cumulative_correction_applied.x, cumulative_correction_applied.y, cumulative_correction_applied.z, cumulative_correction_applied_magnitude,
 				position_delta.x, position_delta.y, position_delta.z, position_delta_magnitude,
 				estimated_current_acceleration.x, estimated_current_acceleration.y, estimated_current_acceleration.z, estimated_current_acceleration_magnitude,
-				kink_angle_delta_deg, kink_angle_oscillation_range_deg,
+				kink_angle_delta_deg, kink_angle_oscillation_range_deg, _leg_trace_hud_run_elapsed_seconds,
 			])
 			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
 			## "impossible to miss even skimming console output" tagged
@@ -4176,7 +4200,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			else:
 				_leg_trace_shallow_departure_streaks.erase(leg_id)
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -4191,7 +4215,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				contact_multiplicity, cumulative_correction_applied.x, cumulative_correction_applied.y, cumulative_correction_applied.z, cumulative_correction_applied_magnitude,
 				position_delta.x, position_delta.y, position_delta.z, position_delta_magnitude,
 				estimated_current_acceleration.x, estimated_current_acceleration.y, estimated_current_acceleration.z, estimated_current_acceleration_magnitude,
-				kink_angle_delta_deg, kink_angle_oscillation_range_deg,
+				kink_angle_delta_deg, kink_angle_oscillation_range_deg, _leg_trace_hud_run_elapsed_seconds,
 			])
 			_leg_trace_csv_file.flush()
 

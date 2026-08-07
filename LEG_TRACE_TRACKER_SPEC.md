@@ -330,6 +330,70 @@ shared solver code.
   exactly as this section names them, same convention every prior
   stage's own named constants already follow.
 
+## Stage 7 — HUD-clock parity (`hud_run_elapsed_seconds`)
+
+Fixes a root-caused screenshot-correlation break: the HUD's own "WORST
+THIS RUN @ T+Ns" readout (`hud_telemetry.gd`'s `_run_elapsed_seconds`)
+and this tracer's own `elapsed_time_seconds` (Stage 1) are two
+GENUINELY DIFFERENT clocks, not the same clock read two ways —
+confirmed by reading both, not inferred. `elapsed_time_seconds` =
+`Time.get_ticks_msec() / 1000.0`, Godot's own engine-uptime clock: zero
+at process launch, never resets again for that process's lifetime.
+`_run_elapsed_seconds` is a plain `+= delta` accumulator, reset to
+`0.0` on the falling edge of `RovState.docked` (i.e. exactly at
+undock) — see `hud_telemetry.gd`'s own comment, "a fresh mission run
+shouldn't inherit the previous run's... elapsed-time clock." Two live-
+flight sessions this branch has captured showed `elapsed_time_seconds`
+starting at ~112s and ~357s respectively (however long the operator
+took to undock after each Godot launch) while screenshots from the
+SAME sessions showed HUD `T+Ns` values as low as `T+49.4s` — fully
+explained by this: the offset between the two clocks equals the wall-
+clock time between process launch and that session's own undock
+moment, which is NOT a fixed constant (varies session to session) and
+was NEVER logged anywhere, making exact screenshot correlation
+impossible after the fact.
+
+- **Fix chosen: log the HUD's own clock value directly, not an inferred
+  offset.** `elapsed_time_seconds`'s own existing meaning is NOT
+  redefined — multiple past sessions' CSVs and log entries already
+  depend on it meaning "seconds since this Godot process launched,"
+  and silently changing that would invalidate every prior analysis.
+  Instead, add ONE new column, `hud_run_elapsed_seconds`, logged every
+  frame alongside it — a reader can now correlate a screenshot's own
+  `T+Ns` figure against this new column directly (exact match, not a
+  guessed offset) while `elapsed_time_seconds` keeps meaning exactly
+  what it always has.
+- **Computed redundantly inside tms.gd itself, not read from
+  `hud_telemetry.gd` across a new cross-script dependency** — per this
+  file's own Global Rule ("compute redundantly... instead of touching
+  shared code"), and because `tms.gd` has no existing reference to the
+  HUD (the dependency today runs the other way: `hud_telemetry.gd`
+  holds a `tms_path` and reads FROM `tms.gd`, never the reverse).
+  Adding a new `tms.gd` → HUD reference would be a real, unnecessary
+  architecture change for a diagnostic-only value that's trivial to
+  reproduce independently: `RovState.docked` is a global autoload,
+  already readable from any script including `tms.gd`, with zero new
+  wiring. Two new tracker-only vars, mirroring `_run_elapsed_seconds`'s
+  own exact logic (`+= delta` every frame, reset to `0.0` on the
+  falling edge of `RovState.docked`, `_leg_trace_prev_docked`
+  initialized from `RovState.docked` in `_ready()` — not a hardcoded
+  literal — matching `hud_telemetry.gd`'s own established
+  `_prev_docked` initialization pattern exactly): `_leg_trace_hud_run_
+  elapsed_seconds: float` and `_leg_trace_prev_docked: bool`.
+- **Known, disclosed limitation, not hidden:** `hud_telemetry.gd`'s own
+  `_process(delta)` runs unconditionally every rendered frame from
+  scene start (confirmed by reading it — no early return before its
+  own `_run_elapsed_seconds += delta`), so it starts accumulating the
+  instant the scene loads, docked or not. This tracer's own logging
+  path (`_log_leg_trace`) is only ever reached once `_update_tether_
+  visual` passes its own `distance >= MIN_VISIBLE_LENGTH` (0.05m) gate
+  — meaning the redundant accumulator here does NOT tick during the
+  brief docked-to-first-real-movement window right after undock. This
+  causes zero practical discrepancy (no CSV rows exist during that
+  window to compare against a screenshot anyway — the tracer is silent
+  while docked, as already established), but is disclosed here rather
+  than silently assumed identical in every last millisecond.
+
 ## Deferred / only add if the above doesn't explain what we're seeing
 
 - Per-leg position delta since last frame (partially redundant with
