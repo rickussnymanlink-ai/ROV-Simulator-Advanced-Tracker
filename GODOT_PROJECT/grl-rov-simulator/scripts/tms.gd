@@ -1481,8 +1481,17 @@ func _ready() -> void:
 			## "N/A" for DEFAULT (the spec's own words: "N/A for DEFAULT"),
 			## not a fabricated true/false. blend_t (spec: optional, lower
 			## priority) was skipped -- disclosed in this stage's own
-			## commit/report, not silently omitted.
-			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude")
+			## commit/report, not silently omitted. Deferred-section columns
+			## (Sub-task C): position_delta (zero-new-computation exposure of
+			## the same raw_displacement Stage 4's own tunneling_risk/
+			## implicit_verlet_velocity already derive from) and
+			## estimated_current_acceleration_* (FRAME-level, not per-leg --
+			## repeated on every row for one router/frame, since the real
+			## solver applies current uniformly to every point; see that
+			## field's own header comment for why "acceleration," not
+			## "force," and why an EXACT redundant recomputation was possible
+			## instead of the spec's own anticipated rough estimate).
+			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude")
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
@@ -3294,7 +3303,35 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## regardless of which router ends up reading from it per-leg below.
 	var contact_analysis: Dictionary = _leg_trace_contact_analysis(wrap_candidates)
 
-	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, default_events, contact_analysis)
+	## LEG_TRACE_TRACKER_SPEC.md "Deferred" section, Sub-task C --
+	## estimated current/drag force. VERIFIED before implementing (grepped
+	## for "drag"/relative-velocity terms first): this project's actual
+	## current model has NO drag/relative-velocity component at all --
+	## _simulate_rope's own current_accel depends ONLY on current_strength/
+	## current_direction_degrees, applied as a UNIFORM acceleration to
+	## every free point identically (scaled by perturbation_scale, itself
+	## a function of real slack vs. ROPE_SLACK_FOR_FULL_EFFECT_METERS),
+	## never on any point's own velocity or orientation -- so "drag force"
+	## is not the physically accurate name for what exists here, and this
+	## is labeled "acceleration," not "force" (this whole simulation has
+	## no explicit mass/force units anywhere -- Verlet adds acceleration
+	## directly to position). This is a REDUNDANT, EXACT recomputation of
+	## the real formula (same constant, same inputs already available to
+	## this function), not a new estimative model with real uncertainty --
+	## despite the spec's own "higher cost, lower confidence" caution for
+	## this field in general, THIS specific project's current model turned
+	## out simple enough (uniform, not per-point-varying) that an exact
+	## redundant computation was possible instead of a rough estimate.
+	## FRAME-LEVEL, not per-leg (repeated on every row, same convention
+	## current_strength/current_direction_degrees already use) -- the real
+	## solver applies this UNIFORMLY to every point, so a per-leg
+	## breakdown would fabricate variation that does not exist.
+	var estimated_current_slack: float = maxf(0.0, total_length - anchor.distance_to(end))
+	var estimated_current_perturbation_scale: float = clampf(estimated_current_slack / ROPE_SLACK_FOR_FULL_EFFECT_METERS, 0.0, 1.0)
+	var estimated_current_direction_rad: float = deg_to_rad(current_direction_degrees)
+	var estimated_current_acceleration: Vector3 = Vector3(sin(estimated_current_direction_rad), 0.0, -cos(estimated_current_direction_rad)) * current_strength * estimated_current_perturbation_scale
+
+	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, default_events, contact_analysis, estimated_current_acceleration)
 	## FIX (empty-set silent gap) -- gated on taut_solver_parallel_enabled
 	## alone now, same reasoning as new_solver_events' own comment above.
 	## A genuinely empty _parallel_taut_result["via_points"] (found=false)
@@ -3302,7 +3339,7 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## "NONE", via_point_set_signature="EMPTY") instead of no row at all --
 	## matching DEFAULT's own long-standing behavior for the same state.
 	if taut_solver_parallel_enabled:
-		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, new_solver_events, contact_analysis)
+		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, new_solver_events, contact_analysis, estimated_current_acceleration)
 
 	## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- segment_residual_error_meters/
 	## segment_overstretch_pct's own TRUE per-segment output (the spec's
@@ -3829,7 +3866,8 @@ func _leg_trace_contact_analysis(wrap_candidates: Array[Dictionary]) -> Dictiona
 ## work resumes") was SKIPPED, per the task's own explicit instruction to
 ## deprioritize it given this stage's already-large scope -- disclosed
 ## here and in this stage's own commit/report, not silently omitted.
-func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3, is_driving: bool, delta: float, physics_dt: float, solver_iteration_count: int, max_correction_this_iteration: float, converged: bool, hit_iteration_cap: String, segment_length: float, pre_substep_snapshot: PackedVector3Array, post_substep_snapshot: PackedVector3Array, events: Dictionary, contact_analysis: Dictionary) -> void:
+func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_length: float, via_points: Array[Vector3], via_point_members: Array[String], frame_index: int, elapsed_time_seconds: float, current_strength: float, current_direction_degrees: float, rov_velocity: Vector3, is_driving: bool, delta: float, physics_dt: float, solver_iteration_count: int, max_correction_this_iteration: float, converged: bool, hit_iteration_cap: String, segment_length: float, pre_substep_snapshot: PackedVector3Array, post_substep_snapshot: PackedVector3Array, events: Dictionary, contact_analysis: Dictionary, estimated_current_acceleration: Vector3) -> void:
+	var estimated_current_acceleration_magnitude: float = estimated_current_acceleration.length()
 	var via_point_set_signature: String = String(events.get("signature", "EMPTY"))
 	var appeared_reasons: Dictionary = events.get("appeared_reasons", {})
 	var polyline: Array[Vector3] = [anchor]
@@ -3876,6 +3914,8 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var contact_multiplicity: float = NAN
 		var cumulative_correction_applied: Vector3 = Vector3(NAN, NAN, NAN)
 		var cumulative_correction_applied_magnitude: float = NAN
+		var position_delta: Vector3 = Vector3(NAN, NAN, NAN)
+		var position_delta_magnitude: float = NAN
 		if i < via_point_members.size():
 			member_id = target_member
 			via_point_local = polyline[i + 1]
@@ -3937,6 +3977,17 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 
 				if is_driving and _leg_trace_prev_rope_points_valid and nearest_rope_i < _leg_trace_prev_rope_points.size() and nearest_rope_i < _rope_points.size():
 					var raw_displacement: Vector3 = _rope_points[nearest_rope_i] - _leg_trace_prev_rope_points[nearest_rope_i]
+					## LEG_TRACE_TRACKER_SPEC.md "Deferred" section, Sub-task
+					## C -- position_delta is the SAME raw_displacement vector
+					## tunneling_risk_displacement_meters' own magnitude and
+					## implicit_verlet_velocity (= raw_displacement / delta)
+					## already derive from -- the spec's own words, "partially
+					## redundant with implicit_verlet_velocity," confirmed:
+					## this is a zero-new-computation exposure of an
+					## intermediate value this block already computed for
+					## Stage 4, not a new estimative model.
+					position_delta = raw_displacement
+					position_delta_magnitude = raw_displacement.length()
 					tunneling_risk_displacement_meters = raw_displacement.length()
 					if delta > 0.0:
 						implicit_verlet_velocity = raw_displacement / delta
@@ -4016,7 +4067,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var tension_deficit: float = leg_allocated_length - leg_straight_line_distance
 
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -4029,6 +4080,8 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				segment_residual_error_meters, segment_overstretch_pct,
 				via_point_set_signature, insert_remove_reason, is_grace_bridging, grace_remaining_ms,
 				contact_multiplicity, cumulative_correction_applied.x, cumulative_correction_applied.y, cumulative_correction_applied.z, cumulative_correction_applied_magnitude,
+				position_delta.x, position_delta.y, position_delta.z, position_delta_magnitude,
+				estimated_current_acceleration.x, estimated_current_acceleration.y, estimated_current_acceleration.z, estimated_current_acceleration_magnitude,
 			])
 			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
 			## "impossible to miss even skimming console output" tagged
@@ -4061,7 +4114,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			else:
 				_leg_trace_shallow_departure_streaks.erase(leg_id)
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -4074,6 +4127,8 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				segment_residual_error_meters, segment_overstretch_pct,
 				via_point_set_signature, insert_remove_reason, is_grace_bridging, grace_remaining_ms,
 				contact_multiplicity, cumulative_correction_applied.x, cumulative_correction_applied.y, cumulative_correction_applied.z, cumulative_correction_applied_magnitude,
+				position_delta.x, position_delta.y, position_delta.z, position_delta_magnitude,
+				estimated_current_acceleration.x, estimated_current_acceleration.y, estimated_current_acceleration.z, estimated_current_acceleration_magnitude,
 			])
 			_leg_trace_csv_file.flush()
 
