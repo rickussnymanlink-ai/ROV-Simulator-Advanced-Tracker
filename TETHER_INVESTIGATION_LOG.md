@@ -910,6 +910,41 @@ here reproduces.
 
 ---
 
+## Diagnostic — 57.4m kink (OPEN ITEM #2) live-captured with the completed tracker (2026-08-07, no commit to tms.gd)
+
+Read-only investigation task, using the leg-trace tracker (Stages 1-5)
+against the exact 57.4m repro this branch has referenced since f41775c.
+Per task scope: `_apply_segment_wrap_correction`/`_apply_wrap_safety_pass`
+were NOT touched, regardless of findings.
+
+**Exact repro recovered (STEP 1), quoted, not reconstructed:**
+`--rope-test --rope-test-offset=-0.8,-15.5,-46.0 --rope-test-incremental-payout --rope-test-incremental-start=55 --rope-test-incremental-end=58`
+(offset/incremental-start/end from ce12bad's own "Before/after numbers" entry, `--rope-test-incremental-start=`/`-end=` flag names confirmed by reading `_debug_rope_test.gd` directly rather than guessing; default step=0.2/settle=0.5s, unmodified — 55.0 + 0.2*12 = 57.4 lands exactly on the default step grid, confirming no override was ever needed historically). `--rope-test-duration=40` added this session (not in any prior log entry, needed to let the default 10s duration cover a full up+down sweep) — disclosed as this session's own addition, not a quoted historical value.
+
+**STEP 2 (baseline, no tracker):** Confirmed EXACT — native `[INCREMENTAL_PAYOUT]` output: `max_kink_angle_deg=29.6` at `tether_length=57.400` (dir=UP), `29.7` (dir=DOWN), driving=NO (DEFAULT driving, no taut-solver flags) — matches 014eba2's own documented 29.6/29.7° to the decimal. Proceeded to analysis.
+
+**STEP 3 (determinism):** 3 fresh runs, `--leg-trace --leg-trace-csv=`, driving=NO. Native max_kink_angle_deg: bit-for-bit IDENTICAL across all 3 (29.6/29.7 every time, clearance/detour_length also bit-identical). Tracker's own per-via-point kink_angle_deg at the peak: bit-for-bit identical too (32.264607° every run — see STEP 5 note on why this differs from the native 29.6/29.7, a different granularity, not a discrepancy). Only frame_index/elapsed_time_seconds show minor jitter (921-930, 15.767-15.916s) — the same real-time-frame-cadence noise already characterized in Stage 1, not physics non-determinism. **This scenario is fully deterministic** — unlike the confirmed-non-deterministic current-flip case, findings below are NOT provisional.
+
+**STEP 4 (full capture):** Full CSV across the whole 40s run, driving=NO (`det_run1.csv`, the determinism-confirmed baseline) plus a supplementary driving=YES capture (`--rope-test-taut-solver-drive --flicker-trace`) for cross-reference, per this repro's own historical "both driving states" methodology (ce12bad, 014eba2).
+
+**STEP 5 (analysis, ±20-FRAME window around the true peak, frame_index 796-932, t=13.697-15.956s, DEFAULT/driving=NO):**
+- **via_point_set_signature/insert_remove_reason: COMPLETELY STABLE the entire window** — four duplicate `ManifoldStructure TopFrameCollision` via-points (DEFAULT's own known 2026-08-03-diagnosed same-member-4x quirk, OPEN ITEM #3, confirmed directly implicated in this exact repro for the first time), unchanged, `insert_remove_reason=NONE` on every single frame. No via-point transition anywhere near the kink.
+- **contact_multiplicity stays at 1 throughout** (briefly 0, once transiently 2 well after the peak, at frame 910 during decay) — the confirmed double-counting mechanism (contact_multiplicity>=2) is NOT the active mechanism at this specific kink.
+- **The sharp kink RISE (17°→52° over ~7 frames, t=14.80-14.99s) coincides EXACTLY with the solver going FROM not-converged TO converged**, not the reverse: frames 852-862 show `converged=false` (`max_correction_this_iteration` 0.0047-0.0073) and a LOWER kink reading (~25°); the moment `converged` flips back to `true` (frame 866) the kink angle climbs sharply and the PEAK itself (873, 52.036°) lands with `max_correction_this_iteration=0.000000` exactly — fully, cleanly converged. The kink is the solver's own clean, converged answer for this via-point configuration, not a symptom of failing to converge.
+- `implicit_verlet_velocity_magnitude` spikes sharply at the peak frame (7.716, ~7x any neighboring value) — consistent with a fast snap INTO the converged shape, not sustained instability (decays to 0.15 within 3 more frames).
+- `segment_overstretch_pct` runs elevated (5-8.6%) through the whole window and is STILL RISING slightly 20+ frames after the kink angle itself has plateaued (8.65% at t=15.38s vs 8.55% at the t=14.99s peak) — a real, if modest, sign of ongoing length-allocation strain independent of the correction passes.
+- `entry_angle_deg`/`departure_angle_deg`/`collision_normal_dot`/`margin_to_threshold`: each of the 4 duplicate via-points' own values stay essentially FROZEN across the whole window (e.g. one copy's entry_angle_deg = 2.856299 unchanged from frame 866 through 892) — `margin_to_threshold` stays consistently negative (~-0.05 to -0.19, FLOATING/within-margin) and never crosses zero anywhere in this window.
+- `[STUTTER_FRAME]` fires on the large majority of frames in this window (30/41) — but ALSO fires from the very first traced frame of the run (t=0.571s) and 194/329 times over the WHOLE run: a global property of how `--rope-test-incremental-payout` paces in this headless environment (chronically elevated physics_dt, ~0.05-0.15s vs the 0.05s threshold), not a kink-specific signal. Disclosed as harness context, not a finding.
+- FLICKER_TRACE: N/A for this primary (DEFAULT/driving=NO) finding — that channel is NEW_SOLVER-exclusive, no equivalent trace exists for DEFAULT's own decision path.
+
+**Supplementary (driving=YES/NEW_SOLVER, `--flicker-trace` cross-referenced as instructed):** at the SAME 57.4m point, driving=YES shows a calmer 19.3° kink (DOWN sweep) with a DIFFERENT bound member (`PostFrontLeftCollision`, not `TopFrameCollision`). Cross-referencing raw `[FLICKER_TRACE]` at this exact point (not just the sorted `via_point_set_signature`) revealed something the summary field would have missed: Phase A2's own grace mechanism IS actively bridging `PostFrontLeftCollision` here (Phase A alone only found `["Valve6GuardCollision","TopFrameCollision"]`; Phase A2 adds the third) — real, active decision-logic engagement invisible to `insert_remove_reason` since the FINAL set doesn't change frame-to-frame. Elsewhere in the SAME driving=YES sweep (56.6m, a different tether length), FLICKER_TRACE shows an explicit `<<< MEMBER_HANDOFF` annotation with the kink jumping 17.5°→53.7° in a single step — direct, clear confirmation that via-point transitions CAN cause large kinks under NEW_SOLVER, just not at 57.4m specifically. Two real, genuinely different mechanisms, not the same one.
+
+**STEP 6 answer, directly:** the data points AWAY from correction-pass convergence dynamics for the primary 57.4m/29.6° DEFAULT-driven kink. No elevated contact_multiplicity, no non-convergence at the peak (the opposite — converged=true, zero further correction needed), no via-point transition nearby. This is a real, useful NEGATIVE result for the shelved correction-pass-separation question, reported with the same confidence as a positive finding would get. The signature instead points toward the GEOMETRIC/ALLOCATION layer — a converged shape that is itself sharply bent given this specific 4x-clustered-via-point configuration and its own segment length allocation (the elevated, still-rising segment_overstretch_pct) — an angle-computation/geometry-level phenomenon, not `_apply_segment_wrap_correction`/`_apply_wrap_safety_pass`. This does NOT satisfy the design-review-checkpoint gate for unshelving correction-pass separation.
+
+The supplementary driving=YES finding (explicit member-handoff-coincident kink at 56.6m) opens a DIFFERENT, non-sensitive lead worth naming: DEFAULT's own confirmed same-member-4x-duplicate quirk (OPEN ITEM #3) is now directly implicated at the primary 57.4m location for the first time, and Phase A2's grace-bridging is confirmed actively engaged at the same location under NEW_SOLVER — both real, both outside the shelved correction-pass code, both candidates for a future task's own attention.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -1025,6 +1060,28 @@ Unresolved, in rough priority order:
    computation itself now being continuous, meaning its remaining cause
    is likely elsewhere in the multi-iteration safety-pass convergence
    dynamics, not in `_closest_point_on_box_boundary_3d` itself.
+   **UPDATE (2026-08-07, live-captured with the completed leg-trace
+   tracker, see entry above):** the previously-guessed "elsewhere in the
+   multi-iteration safety-pass convergence dynamics" is NOT what the data
+   shows. At the exact 57.4m peak: contact_multiplicity never reaches 2,
+   `converged=true` with `max_correction_this_iteration=0.000000` AT the
+   peak (the kink's sharp rise coincides with the solver REACHING clean
+   convergence, not failing to), and the via-point set is completely
+   stable throughout (no insert/remove event nearby) — a real negative
+   result against BOTH the correction-pass and via-point-churn hypotheses
+   for this specific location. Newly confirmed instead: DEFAULT's own
+   same-member-4x-duplicate quirk (item 3 below) is directly present at
+   this exact 57.4m location for the first time, and segment_overstretch_
+   pct runs persistently elevated (5-8.6%) through the whole window,
+   still rising after the kink angle itself plateaus — pointing toward
+   the geometric/length-allocation layer, not the shared correction-pass
+   code. This does NOT meet the design-review-checkpoint gate for
+   unshelving correction-pass separation (see LEG_TRACE_TRACKER_SPEC.md's
+   own header). A DIFFERENT, non-sensitive lead was also found in the
+   same session: under NEW_SOLVER (driving=YES), a DIFFERENT tether
+   length (56.6m) shows an explicit member-handoff-coincident kink spike
+   (17.5°→53.7° in one step) — a real, separate mechanism from the
+   57.4m/DEFAULT case, not the same cause.
 
 3. **DEFAULT's own 4x-duplicate-via-point quirk near TMS is newly
    diagnosed, not yet fixed** (2026-08-03 diagnostic, above). DEFAULT's
