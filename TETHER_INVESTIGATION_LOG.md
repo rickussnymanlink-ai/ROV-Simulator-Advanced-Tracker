@@ -1388,6 +1388,39 @@ inference from the available diagnostic fields, not a confirmed root
 cause, and no implementation was proposed or attempted per this task's
 own read-only scope.
 
+**UPDATE (2026-08-08, Stage 8 built and validated, `live_clearance_
+meters`/`live_clearance_member_name` added to the tracer):** the tool
+this finding's own scope gap needed now exists and works — but OPEN
+ITEM #5 itself remains OPEN, not resolved. `live_clearance_meters`
+directly logs the same value the HUD's own "TETHER CLEARANCE" readout
+displays: the TRUE closest-approach distance between the final,
+post-correction, post-safety-pass rendered rope (`_rope_points`, the
+same array handed to the mesh renderer) and every `_wrap_members`
+surface — confirmed by reading `_update_live_clearance`'s own call site
+(`_update_live_clearance(points)`, where `points` is `_simulate_rope`'s
+own direct return value, called immediately before the visible tube
+mesh is built from that same array). Not a router candidate, not an
+intermediate value. Re-ran the exact `--rope-test-orbit` repro used in
+the original post investigation (same center/radius/height/degrees-per-
+sec) with the new column active: still ZERO rows with negative
+`penetration_depth_meters` for posts (0/1585 — matches the original
+finding, this synthetic sweep still doesn't reproduce actual router-
+candidate penetration). At every one of the 68 rows where `tunneling_
+risk_ratio` exceeded 1.0 (up to 7.67x), `live_clearance_meters` stayed
+comfortably positive — minimum recorded anywhere in the whole test,
+including at those spikes, was 1.098m. This is a real, genuine reading,
+but it does NOT answer whether the rendered rope was ever actually
+inside a post during the REAL live-flight episode (`live_flight_free_
+explore.csv`, t=332.90-333.77s) — that CSV predates Stage 8 and cannot
+be retroactively filled in, and no test run to date (headless or live)
+has reproduced actual negative `penetration_depth_meters` for a post
+to check what `live_clearance_meters` does at that specific moment.
+**OPEN ITEM #5 stays open.** The next live-flight session (or a better-
+targeted synthetic repro that actually achieves negative `penetration_
+depth_meters` for a post, unlike this orbit sweep) is what would
+finally close it — Stage 8 is now the tool to check it with when that
+happens, not a retroactive answer to the historical event.
+
 ---
 
 ## STANDING PRACTICES
@@ -1580,3 +1613,18 @@ Unresolved, in rough priority order:
    no-clip" premise for future kink/oscillation work — this is a
    genuinely separate, open investigation thread, not yet root-caused,
    no implementation attempted.
+   **UPDATE (2026-08-08, Stage 8, `live_clearance_meters` added):** the
+   tool needed to answer this item's own open question now exists and
+   is validated — but the question itself is STILL OPEN. Confirmed
+   `live_clearance_meters` measures the true rendered rope
+   (`_rope_points`, post-correction), not a router candidate. Re-ran
+   the same `--rope-test-orbit` repro: still zero negative
+   `penetration_depth_meters` for posts, so it still can't recreate the
+   real event to check against. At this synthetic test's own highest
+   `tunneling_risk_ratio` moments (up to 7.67x), `live_clearance_meters`
+   stayed safe (min 1.098m) — a real reading, but not an answer to
+   whether the rendered rope was ever inside a post during the actual
+   333s live-flight episode, which predates this column and cannot be
+   retroactively checked. Needs either a new live-flight capture or a
+   repro that actually achieves negative `penetration_depth_meters` for
+   a post before this item can close.
