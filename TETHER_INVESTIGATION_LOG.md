@@ -945,6 +945,89 @@ The supplementary driving=YES finding (explicit member-handoff-coincident kink a
 
 ---
 
+## Live flight analysis — 57.4m kink (OPEN ITEM #2), real manual flight (2026-08-07, no commit to tms.gd)
+
+Read-only analysis of `live_flight_57_4m_kink.csv` — a single, real, live-piloted
+flight (55,206 rows, t=62.2-657.2s, full 61-column schema, zero empty cells).
+Per this branch's own standing rule, a single live run carries no determinism
+guarantee (unlike the 3x-identical headless repro above) — findings below are
+reported as "this run showed," not established fact.
+
+**Flagged worst-clearance event (Snyman's HUD: 0.22m, `ManifoldStructure
+TopFrameCollision`, T+387.0s):** Located via time+member match (frame 23081,
+t=386.998s; the CSV has no `live_clearance_meters` column of its own, so exact
+numeric cross-confirmation against the HUD's figure isn't possible — disclosed
+as a real schema gap, not papered over — though `margin_to_threshold` at the
+closest row, -0.222865, is a striking near-match to the HUD's 0.22m worth
+flagging even though the two are computed by different functions against
+different geometry). Across a ±20-frame window (t=386.0-387.98s): tether was
+holding flat at 56.79m (NOT yet at 57.4m), `max_correction_this_iteration=
+0.000000` and `converged=true` on all 41/41 frames, `contact_multiplicity=1.0`
+constant throughout, zero via-point-set transitions (`insert_remove_reason=
+NONE` every frame) — the SAME correction-pass-converged, stable-via-point-set
+signature the headless investigation found. One notable difference: here
+`segment_overstretch_pct` is NEGATIVE (~-2.1% to -2.4%, i.e. slack) rather than
+positive/rising as in the headless case, and `penetration_depth_meters` is
+deeper and more sustained (~0.51-0.53m vs headless's shallower, more transient
+reading). Same correction-pass-innocent verdict, different specific geometric
+signature — not the same moment, reported plainly rather than forced to match.
+
+**Deliberate 57.4m sweep crossings:** the flight's actual tether-length
+profile is NOT a repeated payout/reel-in sweep — it is three long flat
+plateaus (~49.58m held ~t=101-312s, ~56.79m held ~t=363-556s, ~57.43m held
+~t=605-657s) connected by brief one-way ramps. Only ONE crossing of 57.4m
+exists in the whole file (frame 35420→35422, t≈592.6s, INCREASING), and the
+length never returns below 57.4m afterward within the captured data — the
+task's assumed "payout, reel back, payout again" pattern did not occur in
+this flight. More importantly: for the ENTIRE duration the tether is ≥57.0m
+(t=590.6-657.2s, 2547 frames), the via-point set is `EMPTY` on every single
+frame — DEFAULT is routing a straight, unobstructed line, no member engaged
+at all. Checked directly: `ManifoldStructure TopFrameCollision` (the member
+in both the headless repro and the flagged clearance event above) is ONLY
+ever engaged between 49.58m and 56.79m (t=320-479s) in this flight — fully
+disengaged well before length reaches 57.4m. **The live 57.4m crossing and
+the headless 57.4m kink are not the same geometric event in this flight** —
+Snyman's actual approach path put the ROV somewhere the direct line clears
+every member by the time length reached 57.4m. This is genuinely
+INCONCLUSIVE for a direct comparison, not a negative result — the sweep
+"didn't pass cleanly through" the headless case's own geometry, exactly the
+kind of inconclusive-and-say-why outcome the task anticipated.
+
+**Bonus finding (not asked for, surfaced while scanning for context):** the
+overall MAX kink_angle_deg anywhere in this flight is 95.78° (frame 23422,
+t=392.683s, `ManifoldStructure TopFrameCollision`, tether ~56.79m) — nearly
+double the headless 52° peak. The ±20-frame window around it is volatile:
+kink swings 25°→94.7°→22.7°→74.5°→75.0°→92.8°→95.8°→89.8° within about 1.3s
+of real flight, with `leg_correction_magnitude` spiking as high as 0.75 and
+`implicit_verlet_velocity_magnitude` repeatedly spiking above 3-6.6. By the
+SAME narrow metrics the headless investigation used, correction-pass is
+again not implicated: `converged=true` and `max_correction_this_iteration=
+0.000000` hold on every single row in this window, same as everywhere else.
+But this is a materially different, more violent phenomenon than the
+headless case's single clean rise-and-decay — a rapid, repeated swing in the
+computed kink angle itself, frame to frame, that the current tracer schema
+has no field to directly explain (no via-point-position-delta-between-frames
+column exists; `insert_remove_reason=NONE` throughout only confirms the SET
+of engaged members didn't change, not that a single member's own via-point
+placement stayed stable). Flagged as a genuinely new, unresolved observation
+for a future investigation — NOT a correction-pass finding (the data points
+away from that, same as every other window examined this session), more
+likely something in via-point angle recomputation frame-to-frame at the
+geometry layer. No implementation proposed or scaffolded.
+
+**Overall verdict:** the correction-pass-not-implicated conclusion from the
+headless investigation is NOT contradicted by this live flight — every
+window with an actively engaged via-point (the flagged clearance event, the
+95.78° peak) shows the same converged/no-transition/stable-contact-
+multiplicity signature (8 non-converged rows and 104 `contact_multiplicity=2`
+rows exist somewhere in the whole flight, none of them coincide with the
+kink peaks examined). But the SPECIFIC 57.4m/`TopFrameCollision` comparison
+the task asked for is INCONCLUSIVE, not confirmed: this flight's geometry
+never engages that member at that length. This does NOT satisfy the design-
+review-checkpoint gate for unshelving correction-pass separation.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -1082,6 +1165,17 @@ Unresolved, in rough priority order:
    length (56.6m) shows an explicit member-handoff-coincident kink spike
    (17.5°→53.7° in one step) — a real, separate mechanism from the
    57.4m/DEFAULT case, not the same cause.
+   **UPDATE (2026-08-07, real live-piloted flight, see "Live flight
+   analysis" entry above):** INCONCLUSIVE for a direct 57.4m/
+   `TopFrameCollision` comparison — this flight's own approach geometry
+   disengages that member well before tether length reaches 57.4m (last
+   engaged at 56.79m), so the live 57.4m crossing itself shows an EMPTY
+   via-point set, not a comparable kink event. Where a via-point WAS
+   engaged (the flight's own flagged 0.22m worst-clearance moment at
+   56.79m, and its own overall-max 95.78° kink, also at 56.79m), the
+   same correction-pass-converged/no-transition signature held. Single
+   live run, not repeated — reported per this branch's own single-run
+   caution rule, not as new established fact.
 
 3. **DEFAULT's own 4x-duplicate-via-point quirk near TMS is newly
    diagnosed, not yet fixed** (2026-08-03 diagnostic, above). DEFAULT's
