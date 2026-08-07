@@ -1428,6 +1428,31 @@ func _ready() -> void:
 	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 	_flicker_trace_logging = "--flicker-trace" in OS.get_cmdline_user_args()
 	_leg_trace_logging = "--leg-trace" in OS.get_cmdline_user_args()
+	## LEG_TRACE_TRACKER_SPEC.md "Verify-before-implementing," Sub-task
+	## B-Part-1 (2026-08-07) -- ROPE_VELOCITY_DAMPING IS a real, distinct,
+	## explicit velocity-damping coefficient (confirmed: applied every
+	## substep to Verlet's own implicit velocity in _simulate_rope,
+	## `implicit_velocity = (current_pos - _rope_prev_points[i]) *
+	## substep_damping`, substep_damping = pow(ROPE_VELOCITY_DAMPING,
+	## 1.0/ROPE_SUBSTEP_COUNT) -- entirely separate from the eased-pass
+	## wrap-correction easing (a different mechanism, different code
+	## path, different purpose). Printed ONCE here rather than as a
+	## per-frame CSV column: ROPE_VELOCITY_DAMPING is a `const`, not an
+	## `@export`/settable value, so it is IDENTICAL on every single frame
+	## of every run -- a repeating CSV column holding the same constant
+	## thousands of times would be pure noise, not diagnostic signal. A
+	## genuinely ISOLATED "per-frame damping velocity/force removed,"
+	## cleanly separated from the SAME frame's acceleration/correction
+	## contributions, is NOT achievable from outside the solver without
+	## inserting a read between the Verlet-predict line and the
+	## acceleration-add line inside _simulate_rope's own substep loop --
+	## exactly the kind of shared-solver-body edit the global rules
+	## forbid, so it is NOT approximated here as a contaminated, possibly
+	## misleading number. The exact coefficient (a verified fact, zero
+	## estimation error) is the honest, useful thing to expose.
+	if _leg_trace_logging:
+		var substep_damping_factor: float = pow(ROPE_VELOCITY_DAMPING, 1.0 / float(ROPE_SUBSTEP_COUNT))
+		print("[LEG_TRACE_DAMPING_COEFFICIENT] rope_velocity_damping=%.4f (per-frame, cumulative over %d substeps) substep_damping_factor=%.6f (per-substep) -- ROPE_VELOCITY_DAMPING is a compile-time const, not a live/settable value, so this is printed once at startup, not per-frame" % [ROPE_VELOCITY_DAMPING, ROPE_SUBSTEP_COUNT, substep_damping_factor])
 	for user_arg in OS.get_cmdline_user_args():
 		if user_arg.begins_with("--leg-trace-csv="):
 			_leg_trace_csv_path = user_arg.substr(len("--leg-trace-csv="))
@@ -3409,6 +3434,25 @@ static func _leg_trace_box_face_normal_local(point_local: Vector3, half_extents:
 ## router's own independent hypothetical shape, so this returns NAN for
 ## the non-driving router's rows rather than silently reporting the
 ## OTHER router's own kink as if it were this one's.
+##
+## VERIFIED, DEFINITIVE (LEG_TRACE_TRACKER_SPEC.md "Verify-before-
+## implementing," Sub-task B-Part-1, 2026-08-07): this project's actual
+## bend constraint (the XPBD pass in _simulate_rope's own substep loop,
+## BEND_STIFFNESS/BEND_COMPLIANCE/bend_lambda) is a CONTINUOUS,
+## PROPORTIONAL restoring force -- correction_strength scales linearly
+## with clampf(angle/PI, 0, 1) * BEND_STIFFNESS, nudging every interior
+## point toward straighter every iteration -- NOT a hard, discrete
+## max-bend-angle LIMIT. There is no threshold/cap anywhere in that pass
+## that clamps the angle itself or blocks a correction once some angle
+## value is exceeded; it only ever pulls proportionally harder as the
+## angle grows, with no ceiling. Read the entire pass (not skimmed) to
+## confirm this before concluding it. kink_angle_deg above (Stage 3) is
+## therefore CONFIRMED the correct, honest field for this project -- it
+## measures the actual angle without implying an enforced limit that
+## does not exist, exactly matching the spec's own fallback guidance. No
+## separate "violations against an actual limit" field was added, since
+## fabricating a limit that isn't real would be worse than this
+## disclosure.
 func _leg_trace_kink_angle_deg(nearest_i: int, is_driving: bool) -> float:
 	if not is_driving or _rope_points.size() < 3 or nearest_i < 1 or nearest_i > _rope_points.size() - 2:
 		return NAN
