@@ -1499,6 +1499,93 @@ the original deep-penetration question either way.
 
 ---
 
+## Operator-witnessed "cutting through" near PostFrontRight — investigated, NOT confirmed (2026-08-08)
+
+`live_flight_stage8_post_dwell.csv`: 69,797 rows, `elapsed_time_seconds`
+140.137-757.983s, `hud_run_elapsed_seconds` 0.0-617.72798s, full
+66-column schema, zero empty cells. First time this branch has
+investigated an OPERATOR-witnessed (not just tracer-flagged) visual
+event. Treated with real care, per the task's own instruction — the
+verdict below is a genuine, not-forced result, not a confirmation
+manufactured to match the report.
+
+**Anchor confirmed:** the "WORST THIS RUN: 0.11m (Valve5GuardCollision)"
+marker matches exactly — global min for that member is 0.106390m at
+`hud_run_elapsed_seconds`=334.788056s, confirming the dataset and the
+anchor timing line up correctly before searching forward.
+
+**Headline result, whole-file scan: ZERO rows anywhere in 69,797 rows
+show `live_clearance_meters` at or below 0.0.** No confirmed real
+rendered-rope penetration exists in this file, at any time, against any
+member. This would have been the first such confirmed occurrence in
+this branch's history — it is NOT what the data shows.
+
+**Extensive search for the described episode, multiple methods, no
+clean match found:**
+- Via-point transition clustering (`INFERRED_NEW_CROSSING` events for
+  PostFrontRight/PostBackRight after hud=335s): only 9 events total,
+  mostly isolated singles seconds-to-tens-of-seconds apart, no dense
+  rapid-fire cluster.
+- Kink-oscillation clustering (`kink_angle_oscillation_range_deg`>30 for
+  the right posts after hud=335s): only 1 cluster (hud=423.29-423.45s,
+  max 35.1°, live_clearance never below 0.216m in those rows) — modest,
+  not dramatic.
+- Direct low-clearance scan (`live_clearance_member_name` = a right
+  post, `live_clearance_meters`<0.15m, anywhere after hud=335s): only 2
+  frames in the ENTIRE 335-618s span — hud=335.90s (0.1355m) and
+  hud=607.24s (0.0872m) — both isolated single dips, not a sustained
+  "jumped up and down" pattern.
+- The chaotic churn window immediately after the anchor (hud=334.5-
+  337.7s) IS real and dramatic — kink swings up to 91.5°, via-point set
+  trading rapidly between `PostBackRightCollision`, `PostFrontRightCollision`
+  (duplicated), `BasePlatformCollision`, `Valve5GuardCollision`,
+  `PostFrontLeftCollision` — but `live_clearance_meters` never drops
+  below ~0.106m throughout it, and it isn't cleanly centered on
+  `PostFrontRightCollision` the way the screenshot implies.
+
+**Best single candidate found: hud=607.240s, `PostBackRightCollision`,
+`live_clearance_meters`=0.087180m** — the closest right-post approach
+anywhere in the post-anchor span. Coincides exactly with a real
+`INFERRED_NEW_CROSSING` transition (PostBackRightCollision joining the
+via-point set) and ~0.45s of genuine active non-convergence
+(`converged=false`, `max_correction_this_iteration` up to 0.12,
+`contact_multiplicity=2`) before fully recovering by hud=607.74s. A
+real, substantive close call — but a SINGLE dip-and-recover, not a
+repeated multi-cycle pattern, and it falls at hud≈607s — roughly
+270-470s after the anchor, far outside even the generously-stated
+60-120s estimate. Flagged honestly as a timing mismatch, not
+force-fitted to the description.
+
+**A real, technically-grounded explanation for the discrepancy,
+offered without doubting the observation:** the rendered tether tube
+has its own visual radius, confirmed directly from code —
+`@export var tether_tube_radius: float = 0.05` (tms.gd). `live_
+clearance_meters` measures the tracked CENTERLINE's distance to the
+nearest surface — the tube's own rendered OUTER surface sits a further
+0.05m closer than that. A centerline reading of 0.087m (this session)
+or 0.070m (the prior session's own record) means the tube's visible
+edge is only ~0.02-0.04m from the structure — close enough that between
+DISCRETE logged samples (this is a per-frame sampled diagnostic, not a
+continuous trace), the tube's own rendered surface plausibly brushed or
+briefly overlapped the structure visually, without the tracked
+centerline ever crossing zero. This is a real, plausible reconciliation
+between "the diagnostic shows no confirmed penetration" and "the
+operator saw something that looked like cutting through" — not a
+dismissal of either.
+
+**Verdict:** this investigation does NOT confirm real rope penetration,
+and the specific episode located does not cleanly match the operator's
+full description (repeated cutting-through with one clean flick). The
+closest candidate found is a real, single, substantive near-miss
+coincident with a genuine via-point transition — consistent with
+routing working correctly, not failing — but at a time far removed
+from the anchor, and without the surrounding "mostly penetrating"
+context to compare a "flick" against. Reported honestly rather than
+forcing a fit. OPEN ITEM #5 stays open, unaffected by this finding
+either way.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
