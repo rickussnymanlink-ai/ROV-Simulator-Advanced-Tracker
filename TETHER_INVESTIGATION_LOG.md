@@ -1248,6 +1248,148 @@ broader pattern keeps reproducing elsewhere in the same flight.
 
 ---
 
+## Post anti-clip investigation — NOT proven safe, real penetration found (2026-08-08, read-only)
+
+Scope-narrowing investigation: does the tether ever visually cut through
+ManifoldStructure's vertical posts (0.3x4x0.3m)? Read-only throughout —
+no shared solver code touched.
+
+**Step 1, exact clamp logic, quoted verbatim** (`_closest_point_on_box_
+boundary_3d`, tms.gd):
+```
+var clamped: Vector3 = Vector3(
+    clampf(point.x, -half_extents.x, half_extents.x),
+    clampf(point.y, -half_extents.y, half_extents.y),
+    clampf(point.z, -half_extents.z, half_extents.z),
+)
+if not clamped.is_equal_approx(point):
+    return clamped
+```
+**Adversarial finding:** this is NOT unconditional in the sense that
+matters. It reacts only to a point's FINAL position at the moment this
+function is called — it has zero knowledge of the point's own swept path
+this substep. A point that enters one side of a thin box and exits the
+far side within a single substep (full tunneling) is invisible to this
+check entirely: on entry it would be caught (if evaluated mid-tunnel),
+but if the substep's end position already lands outside on the far side,
+`clamped.is_equal_approx(point)` is true-outside either way and nothing
+here ever flags it. This is shape-agnostic at the code level — it
+applies identically to plates and posts. Confirmed the non-plate/post
+fallback branch (`is_plate_like=false`) IS real and correctly implemented
+("original 3-way smallest-absolute-margin face push") — posts are not
+silently skipped, contrary to an initial hasty misreading during this
+task that was caught and corrected before being reported.
+
+**Step 2, geometric reasoning:** posts (thin in TWO axes, 0.3x0.3
+footprint) lack the plate-specific `is_plate_like` edge-consistency
+refinement entirely (that whole branch is skipped for posts) — meaning
+posts do NOT get the same "per-member-consistent escape axis" fix
+plates received (the escape-axis-consistency task, documented earlier in
+this log). Two adjacent rope points near a post's corner could
+independently pick different escape axes via the plain nearest-margin
+tie-break, a live, unfixed asymmetry — not itself a "clips through
+solid geometry" failure (each point still lands on a valid surface), but
+a related visual-quality gap plates already got a fix for.
+
+**Step 3, empirical check across all 3 live_flight_*.csv files (only
+CSVs in the repo; no other rope-test output was ever saved to disk) —
+SELF-CAUGHT SIGN ERROR, disclosed:** first pass filtered for POSITIVE
+`penetration_depth_meters`, which is backwards — verified directly
+against `_leg_trace_box_signed_distance`'s own SDF formula that NEGATIVE
+means inside, positive means outside. Corrected before reporting.
+
+**Real finding: posts show genuine, sustained penetration in live flight
+data; plates show none, ever.**
+- POSTS: 11,348 engaged rows across all 3 files. 1,150 (10.1%) show
+  `boundary_classification=INSIDE` with negative `penetration_depth_
+  meters`. Deepest: -0.133786m (13.4cm — over 40% of the post's own
+  0.3m width) at t=333.182s, `PostBackRightCollision`,
+  `live_flight_free_explore.csv`.
+- PLATES: 60,000 engaged rows across all 3 files. ZERO negative
+  readings. Every single row is `FLOATING`. Deepest (least-positive)
+  reading: +0.35m, always comfortably clear.
+- The deep-post event is SUSTAINED, not a single-frame blip: 23
+  consecutive rows, t=332.90-333.77s (~0.87s real time), penetration
+  staying -0.11 to -0.13m the whole time, `converged=true` and
+  `max_correction_this_iteration=0.000000` throughout — the solver
+  considers this fully converged while its own via-point candidate sits
+  13cm inside solid geometry. Two `tunneling_risk_ratio` spikes bracket
+  the episode exactly at its start (t=332.945s, ratio=2.40,
+  displacement=0.72m — more than double the post's own 0.3m critical
+  dimension) and near its end (t=333.734s, ratio=2.23, displacement=
+  0.67m) — real, single-substep jumps large enough to plausibly cross
+  the post's full width, consistent with Step 1's own theoretical
+  concern. `kink_angle_deg` stays comparatively stable (~25-27°)
+  throughout — this is NOT the oscillation "mystery pattern," a
+  genuinely different failure mode.
+- **Important scope caveat, stated precisely rather than overclaimed:**
+  `penetration_depth_meters` measures the ROUTER's own computed via-point
+  candidate (`via_points`, pre-correction), not a direct read of the
+  final rendered rope's own position (`_rope_points`, post-correction).
+  `live_clearance_meters` — the field that DOES measure the actual
+  rendered rope against the box — is not logged in the CSV at all (the
+  same schema gap disclosed in an earlier session). This finding proves
+  the ROUTING layer hands the correction passes a starting point deep
+  inside a post's volume, sustained for nearly a second, in real
+  piloted flight — it does not by itself prove the rendered rope was
+  visibly inside the post, only that the system got measurably closer to
+  that outcome than it ever does for plates, with the exact mechanism
+  the correction passes exist to prevent.
+
+**Step 4, targeted headless test (`--rope-test-orbit`, fast circular
+sweep around a fixed center — the closest available match to "fast
+lateral motion across a member" in `_debug_rope_test.gd`'s own flag
+set):**
+```
+--rope-test --rope-test-orbit --rope-test-orbit-center=1.4,-22.7,-36.6 --rope-test-orbit-radius=0.5 --rope-test-orbit-height=0.0 --rope-test-orbit-degrees-per-sec=270 --rope-test-duration=15 --leg-trace --leg-trace-csv=...
+```
+(orbit center = `PostBackRightCollision`'s own TMS-local position,
+converted by hand from its world position). RESULT: 1,556 post-engaged
+rows, ZERO negative penetration (a genuine null result for actual
+penetration under this specific synthetic sweep), but `tunneling_risk_
+ratio` reached 7.60 (58/1555 rows, 3.73%, exceed 1.0).
+**Matched comparison run, identical radius/height/speed, centered on
+`TopFrameCollision` instead** (using the harness's own default orbit
+center constant): 896 plate-engaged rows, ALSO zero negative
+penetration, max tunneling_risk_ratio=6.62, but 312/892 rows (34.98% —
+nearly 10x the post rate) exceed 1.0. **Under this specific synthetic
+stress test, plates show a HIGHER tunneling-risk-ratio rate than posts,
+not lower** — the opposite of what the real-flight asymmetry would
+suggest, reported honestly rather than smoothed over. This synthetic
+sweep did not reproduce the real event's own character (sustained,
+router-side, mostly-low-tunneling-ratio-in-between) — it stresses raw
+substep displacement generically, not the specific via-point-selection
+persistence the real event showed.
+
+**Step 5, direct comparison:** the anti-clip guarantee does NOT hold
+equally well for posts as for plates, by the only measure that matters —
+real penetration_depth_meters data. Plates: 0/60,000 negative, ever,
+across every prior session. Posts: 1,150/11,348 (10.1%) negative, one
+episode reaching 13.4cm sustained for nearly a second. The synthetic
+orbit test's own tunneling_risk_ratio comparison points the OTHER way
+(plates riskier by that specific metric) — these two results are not
+contradictory, they're measuring different things (raw substep
+kinematics vs. actual real-flight routing-decision outcomes), and both
+are reported as found, not reconciled into a single number.
+
+**Step 6 verdict: NO — NOT proven safe. This task found real,
+non-synthetic evidence of a genuine penetration episode specific to
+posts, never observed on plates across 60,000 real samples.** This does
+NOT close the anti-clip scope question — it OPENS a new, separate
+investigation thread (post via-point placement / persistence near
+post geometry) distinct from the ongoing kink/oscillation work. Future
+kink investigation on this branch should NOT assume clipping is off the
+table for posts specifically. The mechanism looks more like a sustained
+ROUTING-decision issue (the same bad via-point candidate re-selected
+frame after frame near a post) than a one-off Verlet-tunneling glitch,
+based on the low tunneling_risk_ratio for most of the 23-frame episode
+and its "converged=true" complacency throughout — but this is
+inference from the available diagnostic fields, not a confirmed root
+cause, and no implementation was proposed or attempted per this task's
+own read-only scope.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -1416,3 +1558,25 @@ Unresolved, in rough priority order:
    given that much slack) or should be tuned (`rope_sag_fraction_of_span`
    / `ROPE_GRAVITY_ACCEL`) has not been investigated at all — flagged as a
    candidate follow-up, not a confirmed bug.
+
+5. **NEW, real, confirmed via real flight data (2026-08-08, "Post
+   anti-clip investigation" above): posts show genuine, sustained
+   penetration the anti-clip guarantee does NOT catch for plates, ever.**
+   1,150/11,348 (10.1%) of all post-engaged rows across every session's
+   live-flight data show `boundary_classification=INSIDE`, deepest
+   -0.134m (13.4cm), sustained 23 consecutive frames (~0.87s) with
+   `converged=true` throughout — vs. 0/60,000 negative readings for
+   plates across the same data. Looks like a sustained ROUTING-decision
+   issue (same bad via-point candidate re-selected frame after frame)
+   rather than a one-off physics-tunneling glitch, based on low
+   `tunneling_risk_ratio` for most of the episode — but this is
+   inference from available diagnostics, not a confirmed root cause. A
+   synthetic `--rope-test-orbit` stress test did NOT reproduce actual
+   penetration for either posts or plates, and found plates hit
+   `tunneling_risk_ratio`>1.0 nearly 10x MORE often than posts under
+   matched fast-motion conditions — the synthetic sweep and the real
+   event appear to be probing different mechanisms, not measuring the
+   same thing two ways. Does NOT satisfy any "posts are safe, assume
+   no-clip" premise for future kink/oscillation work — this is a
+   genuinely separate, open investigation thread, not yet root-caused,
+   no implementation attempted.
