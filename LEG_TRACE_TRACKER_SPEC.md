@@ -394,6 +394,67 @@ impossible after the fact.
   while docked, as already established), but is disclosed here rather
   than silently assumed identical in every last millisecond.
 
+## Stage 8 — `live_clearance_meters` (closes OPEN ITEM #5's own scope gap)
+
+Answers the exact question OPEN ITEM #5 (post anti-clip investigation)
+left open: that task found the ROUTER's own via-point candidate sitting
+up to 13.4cm inside a post's volume for 23 consecutive live-flight
+frames, but `penetration_depth_meters` (Stage 2) measures the router's
+candidate point, not the final rendered rope — so it couldn't confirm
+whether the actual VISIBLE rope ever got that close. This stage closes
+that gap.
+
+- **Step 1 finding, quoted and confirmed — this IS the true rendered-
+  rope signal, not a router candidate.** `_update_live_clearance`
+  (tms.gd) is called from `_update_tether_visual` at
+  `_update_live_clearance(points)`, where `points` is the direct return
+  value of `_simulate_rope(...)` — the SAME array immediately handed to
+  `_add_tube_triangles(points)` to build the actual rendered mesh two
+  lines later. The function's own header comment states this plainly:
+  "runs strictly AFTER `_simulate_rope` has already produced this
+  frame's final `points`... reading, not participating in, this frame's
+  simulation." This is unambiguous: `live_clearance_meters` (and
+  `live_clearance_member_name`) measure the TRUE final, post-correction,
+  post-safety-pass rope against every `_wrap_members` box, via
+  `_point_to_box_clearance` (negative = penetrating, confirmed from that
+  static function's own code: `-minf(per_axis_clearance...)` when
+  inside, `excess.length()` when outside) — not a router candidate.
+  Nothing in Step 1 changed what this new column proves.
+- **New columns: `live_clearance_meters`, `live_clearance_member_name`**
+  — logging BOTH (not just the bare number) so a reader can tell which
+  member a given reading is actually against, matching every other
+  per-frame-repeated field in this schema (e.g. `current_strength`) that
+  already pairs a value with its own context.
+- **CRITICAL ordering catch, found during design, not glossed over:**
+  reading the CACHED `live_clearance_meters` var directly from inside
+  `_log_leg_trace` would silently log a ONE-FRAME-STALE value.
+  `_log_leg_trace` is called from deep inside `_simulate_rope`, on the
+  line immediately before `return _rope_points` — meaning it runs
+  BEFORE `_update_live_clearance(points)` is called back in
+  `_update_tether_visual`, which only happens AFTER `_simulate_rope`
+  itself returns. A direct var-read would therefore report the
+  PREVIOUS frame's clearance, not this frame's. **Fix: redundant
+  recomputation, not a var-read** — same "compute redundantly instead
+  of touching shared code" rule every prior stage already follows, and
+  actually simpler here than Stage 7's own cross-script case, since
+  `live_clearance_meters` lives on `tms.gd` itself (no new file
+  coupling needed at all, just the wrong CALL TIMING to avoid). The
+  tracer re-runs `_update_live_clearance`'s own exact algorithm — same
+  `range(1, _rope_points.size() - 1)` loop, same `_wrap_members` list,
+  same static `_point_to_box_clearance` helper, called fresh with
+  `_rope_points` at the exact point `_log_leg_trace` runs (already in
+  its final, fully-settled state for this frame at that point — nothing
+  mutates `_rope_points` between the `_log_leg_trace` call and
+  `_simulate_rope`'s own return) — a byte-for-byte algorithmic mirror,
+  timed correctly, not a cached read.
+- Logged once per frame (not per leg), repeated across every leg row
+  that frame — same convention `current_strength`/
+  `hud_run_elapsed_seconds` already use.
+- Does not touch `_apply_segment_wrap_correction`/`_apply_wrap_safety_
+  pass`/`_update_tether_visual`'s own call ordering — purely an
+  additional, independent read of `_rope_points` after it's already
+  finalized for the frame.
+
 ## Deferred / only add if the above doesn't explain what we're seeing
 
 - Per-leg position delta since last frame (partially redundant with
