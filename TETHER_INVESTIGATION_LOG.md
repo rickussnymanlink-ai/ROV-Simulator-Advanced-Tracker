@@ -1423,6 +1423,82 @@ happens, not a retroactive answer to the historical event.
 
 ---
 
+## Record-tight 0.07m clearance analyzed with Stage 8 — genuinely close, never penetrating (2026-08-08)
+
+`live_flight_stage8_post_clearance.csv`: 33,133 rows, `elapsed_time_
+seconds` 24.655-309.116s, `hud_run_elapsed_seconds` 0.0-284.425574s (a
+REAL undock at hud_run_elapsed_seconds=0.0, confirming Stage 7's fix
+tracks correctly in a genuine subsequent session, not just its own
+validation run). Full 66-column schema, zero empty cells. Single live
+run — reported with the same single-run caution as always.
+
+**Screenshot-correlation validation (Stage 7 + Stage 8 both tested for
+real, together):** matched all 5 of this session's screenshots by
+member + `live_clearance_meters` value within the correct tether-length
+regime (confirmed two clean plateaus: 57.33m held ~hud=38-166s+, jumping
+to 64.5m by ~hud=225s, exactly matching the screenshots' own "tether now
+64.5m" note). All 5 matched to within 0.0000-0.0002m of the on-screen
+reading — PostFrontLeftCollision 0.22m (hud=80.15s), 0.44m (hud=104.76s),
+PostBackRightCollision 0.21m (hud=156.10s), PostFrontRightCollision
+0.20m (hud=219.29s), 0.26m (hud=249.35s). Independent confirmation,
+in a second context beyond Stage 8's own build-time validation, that
+`live_clearance_meters` reads correctly.
+
+**The T+52.7s / 0.07m record event — GLOBAL minimum `live_clearance_
+meters` across the entire file: 0.069776m, `PostBackLeftCollision`,
+`hud_run_elapsed_seconds`=52.361775s (frame 4478).** Matches the HUD's
+own reported figure to 2 decimals and the exact member. Note: an
+initial naive search (filter by leg member_id=PostBackLeftCollision
+first, then find the row closest to the literal T+52.7s label) landed
+on the WRONG frame — `live_clearance_meters`/`live_clearance_member_
+name` are FRAME-level fields (same value repeated across every leg row
+that frame), so filtering by a specific leg's own member_id first
+finds an unrelated frame's clearance reading. Corrected by filtering on
+`live_clearance_member_name` directly instead — caught before
+reporting, disclosed rather than silently fixed.
+
+At the exact frame (4478): `penetration_depth_meters` (router
+candidate) = -0.002397 — barely negative, essentially at the boundary,
+NOT deep like OPEN ITEM #5's own -0.134m finding. `converged=false`,
+`max_correction_this_iteration=0.130224` (a real, large in-progress
+correction), `contact_multiplicity=2.0` (elevated), `tunneling_risk_
+ratio=1.866` (real, moderate). `kink_angle_deg` jumped +14.7° that
+frame (`kink_angle_delta_deg`). One frame later (hud=52.41s,
+`live_clearance_meters` already back up to 0.201m, `converged=true`,
+`contact_multiplicity=0`) — a brief (~1-2 frame), real struggle that
+recovered almost immediately, not a sustained multi-second episode like
+OPEN ITEM #5's own 23-frame case.
+
+**A striking, direct confirmation of the exact scope gap OPEN ITEM #5
+identified, visible in the SAME window:** frames 4486-4497 (hud=52.50-
+52.68s) show `penetration_depth_meters` for the TopFrameCollision
+router candidate at -0.115 to -0.127m — deeper "penetration" by the
+router's own bookkeeping than the flagged event itself — while
+`live_clearance_meters` at those SAME frames stayed a comfortable
+0.48-0.50m, nowhere near TopFrameCollision. The router candidate and
+the true rendered rope told two completely different stories at the
+same moment, exactly as OPEN ITEM #5's own scope gap predicted.
+
+**Whole-file scan (Step 4): ZERO rows anywhere show `live_clearance_
+meters` below 0.05m other than the one flagged 0.069776m event, and
+ZERO rows show a negative value anywhere in the entire 33,133-row
+file.** The rendered rope never actually touched or penetrated any
+structure member during this flight, including at its own closest-ever
+recorded approach.
+
+**Verdict:** this session shows a genuinely tight-but-never-penetrating
+pass, even at the new record. Does NOT change OPEN ITEM #5's own
+status — that event (a different flight, `live_flight_free_explore.csv`,
+sustained 23 frames, -0.134m router-candidate depth) remains
+uniquely deep and sustained by comparison; this session's own closest
+call was brief (1-2 frames), shallow (-0.0024m router candidate) and
+fully recovered. OPEN ITEM #5 stays open — this session adds a second,
+independent confirmation that Stage 8 works correctly and a useful
+data point (routine close approaches recover fine) without resolving
+the original deep-penetration question either way.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
