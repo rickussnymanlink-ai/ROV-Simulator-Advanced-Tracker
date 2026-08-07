@@ -6,7 +6,36 @@ useful for OPEN ITEM #2 and future tether investigations. Companion to
 `TETHER_INVESTIGATION_LOG.md` — that file logs what was tried and found;
 this file specifies what the tracker itself captures and why.
 
-Designed 2026-08-06, tether-taut-route-solver branch. Not yet implemented.
+Designed 2026-08-06, tether-taut-route-solver branch. IMPLEMENTED
+2026-08-06/07, all 5 core stages plus follow-on fixes, each its own
+commit, each preceded by a regression battery proving zero behavior
+change with the flag off, per this file's own staging plan:
+
+- Stage 1 (Foundation): `06b5a60`
+- Stage 2 (Tension & length accounting): `fcdc4dc`
+- Stage 3 (Angles & surface interaction): `ba34c34`
+- Stage 4 (Solver health & numerical stability): `78f1391`, corrected by
+  `41a3979` (segment_residual_error_meters/pct's own true per-segment
+  output — the first cut shipped a per-leg rollup only)
+- Stage 5 (Decision-logic traceability): `abc75fd`
+- Empty-set silent gap fix (NEW_SOLVER rows going silent instead of
+  tracing an "EMPTY" state, same as DEFAULT): `9226490`
+- Verify-before-implementing section resolved (max-bend-angle constraint
+  confirmed absent; velocity-damping coefficient confirmed real and
+  documented): `791a63f`
+- Deferred section, position_delta + estimated_current_acceleration:
+  `df4ce8a`
+
+**SHELVED, not implemented, not design-proposed in detail:** Stage 4's
+correction_by_pass three-way split (eased-pass / safety-margined-pass /
+safety-raw-pass) and hit_iteration_cap. Both require touching
+`_apply_segment_wrap_correction`/`_apply_wrap_safety_pass` — the most
+sensitive shared code on this branch — and are deferred pending a live-
+testing finding that specifically requires resolving them, not attempted
+speculatively. See `TETHER_INVESTIGATION_LOG.md`'s closing entry
+(`5891ca5`) for the full reasoning and the design-review-checkpoint
+process required before any future attempt.
+
 Staged so it can be built and verified incrementally rather than as one
 large change — each stage should be its own commit, each preceded by a
 regression battery proving zero behavior change with the flag off.
