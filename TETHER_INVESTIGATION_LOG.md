@@ -1028,6 +1028,101 @@ review-checkpoint gate for unshelving correction-pass separation.
 
 ---
 
+## Free-flight screenshot correlation + anti-cutthrough scoping (2026-08-07, read-only, no code changes)
+
+Two-part read-only task on `live_flight_free_explore.csv` (50,481 rows,
+t=112.6-487.6s, full 61-column schema, zero empty cells). This schema has
+no ROV world-position column, so the task's own POS values couldn't be
+matched directly — disclosed as a real gap, not worked around silently.
+Matched instead on ROUTE length (sum of `leg_straight_line_distance`
+across a frame's legs) + active member + narrative member-transition
+order (derived by run-length-encoding the member-set sequence across the
+whole flight — 64 segments, clearly revealing the real transition story).
+An initial naive forward-only ROUTE search misassigned screenshot #8 to
+a LATER, coincidental TopFrameCollision re-engagement at t=468.6s (after
+BasePlatformCollision's own window had already closed, which would have
+made screenshot #9 impossible to place after it) — caught by checking
+`correction_safety_pass_magnitude` (the field that should be nonzero if
+"SAFETY PASS: ENGAGED" as screenshot #8 states): the t=468.6s candidate
+never engages it at all, while the correct candidate (t=395.78s) does.
+Re-matched properly within each member's own real engagement window.
+
+**Screenshots 1-7 and 9: numerically unremarkable, as expected** (kink
+14-26deg, `converged=true`, `max_correction_this_iteration=0.000000`,
+`contact_multiplicity` 0-1) — matches Snyman's own "looks better overall"
+read, not manufactured as findings. One exception: **screenshot #4**
+(PostFrontLeftCollision, the transition-to-a-post moment) shows
+`converged=false` and `contact_multiplicity=2.0` — coincides with a
+genuine dual-member window (PostBackLeftCollision AND
+PostFrontLeftCollision simultaneously engaged, t=280.1-303.5s), plausibly
+a real two-contact geometry rather than a bug — reported factually, not
+chased further (outside this task's scope).
+
+**Screenshot #8 (FLAGGED, "SAFETY PASS: ENGAGED", spike-then-settle) — a
+real, more complex event than a simple spike-then-settle.** ±30-frame
+window (t=394.89-397.20s) shows: an `INFERRED_NEW_CROSSING` transition at
+t=395.345s, then several calm frames (kink 0.8-4.8deg, safety_pass_
+magnitude=0.000), then a HARD onset at t=395.713s (kink 0.8deg->30.1deg
+in one frame, safety_pass_magnitude 0.000->0.338, contact_multiplicity
+0->1, `implicit_verlet_velocity_magnitude` spikes to 27.67). From there
+the kink does NOT settle cleanly — it climbs to 76.19deg (t=396.121s),
+partially recedes to ~33-34deg, re-spikes to ~70deg (t=396.738-396.914s,
+`contact_multiplicity` briefly hits 2 twice, t=396.576s and 397.061s),
+then is still oscillating between ~60-70deg at the window's own end
+(t=397.197s) — multiple cycles, not one clean event. `converged=true`
+and `max_correction_this_iteration=0.000000` hold on every single row
+throughout, same as every other window this branch has examined —
+"converged" here plainly does NOT mean "visually stable," it only means
+the within-frame correction loop bottomed out at zero each frame. The
+via-point set itself never changes (2x duplicate TopFrameCollision via-
+points the entire window, `insert_remove_reason=NONE` after the initial
+crossing) — this is the SAME kind of rapid, repeated kink-angle
+oscillation (single via-point set, fully "converged" every frame, no
+transition) already flagged as an unresolved open question in the prior
+57.4m-dataset session's own "bonus finding" (95.78deg peak, a DIFFERENT
+flight entirely) — now seen a second time, in a second independent live
+flight, strengthening it from a one-off curiosity to a real recurring
+pattern worth a dedicated future investigation. Not chased further here;
+no implementation proposed.
+
+**Part B — anti-cutthrough fix scope, definitive answer: ALREADY FULLY
+GENERALIZED, not top-plate-specific.** `is_plate_like`/`thin_axis` are
+computed ONCE per member, scene-wide, from pure aspect-ratio geometry
+(`PLATE_ASPECT_RATIO_THRESHOLD=3.0`, tms.gd ~line 1579) and stored in the
+single shared `_wrap_members` list — not hardcoded to any node name or
+path. Every downstream function (`_closest_point_on_box_boundary_3d`,
+`_compute_exit_point_3d`, `_compute_segment_wrap_correction`,
+`_compute_wrap_point_3d`) takes `is_plate_like`/`thin_axis` as plain
+parameters. `_build_wrap_candidates` (feeding both
+`_apply_segment_wrap_correction` and `_apply_wrap_safety_pass`, the
+latter explicitly documented as this file's own "true last word"
+anti-clip guarantee) walks the FULL, unfiltered `_wrap_members` list —
+only an AABB-proximity prefilter, no name-based exclusion anywhere.
+Confirmed directly from `main.tscn`: `BasePlatformCollision` and
+`TopFrameCollision` share the literal SAME `BoxShape3D_structure_plate`
+resource (3.5 x 0.3 x 3.5m) — so BasePlatformCollision ALREADY gets
+`is_plate_like=true` and the identical edge-routing refinement, with zero
+extra code or config, today. The 4 posts (`BoxShape3D_structure_post`,
+0.3 x 4 x 0.3m) and both valve guards (`BoxShape3D_manifold_valve_guard`,
+0.36 x 0.56 x 0.28m) are automatically classified `is_plate_like=false`
+by the SAME formula — correctly, since neither shape is thin-and-wide.
+Critically, the BASE "never end up inside the box" clamp (the first
+check in `_closest_point_on_box_boundary_3d`, before the is_plate_like
+branch is even reached) is unconditional and applies to every member
+regardless of shape — posts/valve guards already get the same hard
+anti-clip guarantee, just without the extra plate-specific edge
+refinement (which targets a wide-flat-face visual-clipping failure mode
+that non-plate geometry doesn't have, and forcing it onto a post would
+likely misapply, not help). **There is nothing to generalize — the
+current scope already covers the whole structure correctly by
+geometry, not by a member list that needs extending.** If a real visual
+cut-through is later observed specifically on a post or valve guard,
+that would need its OWN investigation (a different mechanism entirely),
+not "extend the plate fix" — flagged so a wrong-premise task doesn't get
+scoped from this answer.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
