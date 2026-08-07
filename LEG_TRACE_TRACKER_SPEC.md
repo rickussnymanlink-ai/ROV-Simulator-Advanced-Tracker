@@ -236,6 +236,100 @@ most care to keep read-only.
   inside the 014eba2 plate-edge blend zone, its interpolation position
   (0.0-1.0). Useful only if item #2 work resumes using this same tracker.
 
+## Stage 6 — Kink-angle rate-of-change + oscillation detection
+
+Targets a pattern this session confirmed TWICE independently (a live free-
+flight screenshot event, 76° peak, and an earlier headless 57.4m-repro
+"bonus finding", 95.78° peak): `converged=true` and
+`max_correction_this_iteration=0.000000` held on every single frame in
+both windows, while `kink_angle_deg` itself swung wildly frame to frame
+(e.g. 25°→94.7°→22.7°→74.5°→92.8°→95.8°→89.8° within ~1.3s) — invisible
+to every existing Stage 1-5 column, since all of them describe whether
+the CORRECTION math converged, not whether the resulting ANGLE is stable
+frame to frame. Purely additive: reads/diffs `kink_angle_deg`, a value
+already computed and logged every frame — does not touch
+`_apply_segment_wrap_correction`/`_apply_wrap_safety_pass` or any other
+shared solver code.
+
+- **Identity/keying — reuses `leg_id` exactly as-is, no new duplicate-
+  handling logic.** `leg_id` (Stage 1) is already documented as "stable
+  identifier for a specific leg across frames... not just member name,"
+  built from `%s_%d_%s_to_%s` % [router, leg INDEX this frame,
+  prev_member, target_member] — DEFAULT's known same-member-4x-duplicate
+  quirk (OPEN ITEM #3) already gets 4 DISTINCT leg_id strings (index 1/
+  2/3/4) for the 4 duplicate via-points on one member, so keying the new
+  per-leg history dictionaries by plain `leg_id` already disambiguates
+  every duplicate instance correctly — confirmed by reading the existing
+  `_leg_trace_shallow_departure_streaks` dictionary (Stage 3), which
+  already uses this exact same "keyed by leg_id, never explicitly
+  pruned — a leg_id that stops appearing simply stops being touched"
+  pattern for a different consecutive-frame counter. Stage 6 reuses that
+  same established pattern rather than inventing a new one.
+
+- **`kink_angle_delta_deg`**: current frame's `kink_angle_deg` minus the
+  previous LOGGED frame's, for the SAME `leg_id`. Two new per-leg-id
+  dictionaries: `_leg_trace_prev_kink_angle_deg` (the value) and
+  `_leg_trace_prev_kink_frame_index` (the `frame_index` it was logged
+  at, so a large gap can be detected — see below).
+  - **First-frame handling (explicit, not silently 0.0)**: NAN whenever
+    the current or previous `kink_angle_deg` is itself NAN (no bound
+    via-point this leg — already-established NAN-sentinel convention,
+    same as `via_point_local`/`penetration_depth_meters`/`kink_angle_deg`
+    itself), OR no dictionary entry exists yet for this exact `leg_id`
+    (true first appearance), OR the gap between this frame's
+    `frame_index` and the stored previous one exceeds
+    `LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES` (20) — treating a real
+    reappearance-after-a-gap the same as a fresh first frame, rather
+    than silently diffing across a physically-discontinuous jump. 20 was
+    chosen from real observed data (this session's own CSV pulls):
+    normal consecutive logged rows for one leg_id step `frame_index` by
+    roughly 2-4 (real-time cadence, not fixed-tick), while every genuine
+    gap observed (a via-point set actually dropping and later
+    re-forming) spanned hundreds of frames/multiple seconds — 20 sits
+    cleanly between the two with wide margin on both sides, using real
+    numbers rather than a guessed constant.
+  - A real, non-NAN 0.0 delta (kink genuinely unchanged frame to frame)
+    remains fully distinguishable from the NAN sentinel — NAN prints as
+    the literal text `nan` via the same `%.4f`-style formatting already
+    used elsewhere in this tracer for other NAN-sentinel fields, never
+    silently coerced to `0.0000`.
+
+- **`kink_angle_oscillation_range_deg`**: rolling max-min spread of
+  `kink_angle_deg` over the last `LEG_TRACE_KINK_OSCILLATION_WINDOW_SIZE`
+  (8) LOGGED samples for this `leg_id`, via a small fixed-size ring
+  buffer per leg_id (`_leg_trace_kink_history: Dictionary`, leg_id ->
+  `Array[float]`, capped at 8 entries, oldest dropped on push). Chosen
+  over a sign-reversal-count design (the task's other suggested option)
+  because it's simpler to implement correctly — no per-frame sign
+  bookkeeping, no ambiguity about what counts as a "reversal" when a
+  delta is exactly 0.0 — and it reports a single number in real degrees
+  that's immediately interpretable on its own ("43° of swing in the
+  recent window"), rather than a bare count that still needs
+  cross-referencing against magnitude to know if it's a big swing or
+  noise. A leg_id that vanishes (via-point dropped) and later reappears
+  gets a FRESH ring buffer (cleared using the same
+  `LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES` gap check as the delta field
+  above), not a spread computed across the gap.
+  - Window size 8 justified against the CONFIRMED real event, not
+    guessed: the free-flight screenshot #8 climb from 30.1° to its
+    76.19° peak spanned exactly 9 logged rows (~0.41s real time) for
+    that leg_id; a window of 8 captures effectively that entire rise
+    with one frame of margin, while staying short enough not to blur
+    together separate, unrelated maneuvers happening seconds apart. Sits
+    in the middle of this task's own suggested 5-10 range.
+  - With fewer than 8 samples collected so far for a given leg_id (early
+    in its life), the spread is computed over however many samples
+    exist — this is a real, correct value, not a placeholder (e.g.
+    genuinely `0.0` with exactly 1 sample collected, since a single
+    value has no spread) — distinct from the delta field's NAN case,
+    documented here explicitly so it isn't mistaken for the same kind of
+    "not yet available" sentinel.
+
+- New constants: `LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES` (20),
+  `LEG_TRACE_KINK_OSCILLATION_WINDOW_SIZE` (8) — both named/valued
+  exactly as this section names them, same convention every prior
+  stage's own named constants already follow.
+
 ## Deferred / only add if the above doesn't explain what we're seeing
 
 - Per-leg position delta since last frame (partially redundant with
