@@ -1123,6 +1123,131 @@ scoped from this answer.
 
 ---
 
+## Stage 6 first live-flight validation — live_flight_stage6_oscillation.csv (2026-08-07, read-only)
+
+71,441 rows, t=357.269-896.594s, full 63-column schema (Stage 6's
+`kink_angle_delta_deg`/`kink_angle_oscillation_range_deg` included), zero
+empty cells. Single live-piloted flight — per this branch's own standing
+rule, single-run findings below are reported as "this run showed," not
+established fact.
+
+**Timestamp-anchor mismatch (must be reported plainly, not worked
+around):** the task's 6 requested screenshot anchors (A-F, given as
+t~49.4s/76.3s/164.7s/195.5s/255.9s/447.6s) do NOT match this file.
+`elapsed_time_seconds`' own minimum in this file is 357.269s — anchors
+A/B/C/D (all <357s) predate the file's own earliest logged row entirely,
+not a matching-precision issue. Anchor E's member
+(`Valve6GuardCollision`) has ZERO rows anywhere in the whole file —
+confirmed absent, not a timestamp problem. Anchor F's literal time
+(447.6s) falls inside the file's range but the file shows a long
+TopFrameCollision-only stretch there, not `PostFrontRightCollision`. A
+constant-offset hypothesis (HUD "T+Ns" resets at undock, tracer's own
+clock doesn't) was tested and did not hold up either — it predicts
+anchor F's member near t=805s, but `PostFrontRightCollision` only ever
+appears once, briefly, at t=544.25-546.376s. Best-effort candidates below
+were found via member+clearance-value proximity search instead, NOT
+timestamp — clearly flagged as unconfirmed, not presented as verified
+matches.
+
+**Anchor D candidate (unconfirmed via timestamp) — `PostBackRightCollision`,
+closest `margin_to_threshold` match to -0.18: -0.187602 at t=521.732s.**
+±40-frame window (t=520.19-523.40s) shows a REPEATED transition pattern,
+not one clean flicker: `PostBackRightCollision` joins the via-point set
+(`INFERRED_NEW_CROSSING`) at t=521.184s — kink instantly jumps to 57.44°
+(a leg-identity artifact of the new leg being created, not the same leg
+swinging) — then the member drops out again at t=521.786s (another
+reset), then rejoins a second time at t=523.163s. BETWEEN transitions,
+the same leg's own kink climbs smoothly and monotonically (8.8°→19.5°
+over ~0.5s) — not wild back-and-forth swinging. IF this is the
+screenshotted event: it looks like ordinary insert/remove flicker (an
+already-understood mechanism, Phase A/B/C decision logic), not the
+"converged but violently oscillating with a stable via-point set"
+mystery pattern — consistent with Snyman's own "small flicker, then
+settled" read, though this cannot be confirmed as the actual screenshot
+without a working timestamp anchor.
+
+**Anchor F candidate (unconfirmed) — the one real `PostFrontRightCollision`
+window, t=544.25-546.38s, `margin_to_threshold` -0.095 to -0.140 (close
+to the claimed 0.09m).** After the transition settles, kink stays LOW
+and gently drifting throughout this member's entire engagement (6.8° to
+~15°, never wild) — a genuinely tight-but-stable pass, not an
+oscillation event, IF this is the right moment.
+
+**Anchor E: cannot be investigated.** `Valve6GuardCollision` was never
+engaged this flight (0 rows). `Valve5GuardCollision` (a different valve
+guard) does appear twice (t=546.94-552.30s, 772.35-776.49s) but
+substituting it would misrepresent what was actually asked — not done.
+
+**Step 3 — stationary payout/reel-in comparison, real segments found:**
+- PAYOUT (t=725.6-760.6s, ~35s): `rov_velocity_magnitude`≈0.0 essentially
+  the entire segment (two negligible ~0.27 blips), tether length rises
+  cleanly 60.5m→85.4m. This is genuinely ROV-stationary, tether-only.
+  `kink_angle_oscillation_range_deg`>30° rate: 3.57% of active rows
+  (57/1595) — HIGHER than the whole-flight baseline (2.00%) and close to
+  the most maneuvering-heavy stretch analyzed (5.73%, t=404.7-495.6s).
+  **A real, non-transition-driven event occurs mid-payout**: at
+  t=730.029s, kink jumps 17.39°→64.67° in ONE frame with NO via-point
+  transition (`insert_remove_reason=NONE`, stable 4x-duplicate
+  TopFrameCollision signature throughout) — but UNLIKE the pure prior-
+  session pattern, `converged` DOES flip to `false` for ~0.65s right at
+  the jump (`max_correction_this_iteration` rises to 0.060 before
+  clearing), then kink settles at a NEW plateau (~67.8°) rather than
+  returning to its prior ~17°. A third, distinct signature: no
+  transition, but not fully "always converged" either.
+- REEL-IN (t=762.9-820.7s, ~58s): tether length falls 81.3m→59.25m, but
+  `rov_velocity_magnitude` is NOT uniformly near-zero here (several
+  readings 0.2-0.9 m/s) — less cleanly isolated than the payout segment,
+  disclosed rather than treated as equally clean. `oscillation>30°` rate:
+  0.27% (6/2246) — the LOWEST of any window checked this session. The two
+  events found in this window (777.22s, 779.62s) are BOTH
+  transition-driven (`INFERRED_NEW_CROSSING` present) — the same
+  repeated reset-climb-settle flicker pattern as the anchor-D candidate,
+  not the stable-set mystery pattern.
+- **Direct comparison (as asked, reported plainly either way): MIXED,
+  not a clean support or contradict.** Payout (ROV fully stationary)
+  shows a large-oscillation rate (3.57%) well above the whole-flight
+  baseline and comparable to real maneuvering — proving tether-length
+  change ALONE, with zero ROV motion, CAN produce large kink swings, so
+  the pattern is not purely a motion artifact. But reel-in (also mostly
+  stationary) shows the LOWEST rate of any window (0.27%), and its two
+  events are ordinary transition flicker, not the mystery pattern.
+  Payout and reel-in do NOT behave the same as each other despite both
+  being "stationary" tests — direction/rate of length change may matter,
+  an open question this single test doesn't resolve.
+
+**Step 4 — whole-flight scan, Stage 6 already earning its keep:** 580
+rows (of 42,597 active) show `kink_angle_oscillation_range_deg`>30°,
+clustering into 20 distinct events (>2s gap) spanning t=404.7-823.2s —
+NOT confined to the (unreliable) anchor times. Classified all 20 by
+transition-context: 8 coincide with a real via-point transition
+(`INFERRED_NEW_CROSSING` — ordinary, already-understood flicker); of the
+remaining 12 with a STABLE via-point set throughout, 5 are fully
+converged the entire time (`converged=true`, `max_correction_this_
+iteration=0.000000`, `contact_multiplicity=1` throughout) — the EXACT
+signature confirmed twice before this session (free-flight screenshot
+#8, 76°; live 57.4m-dataset "bonus finding," 95.78°) — now reproducing a
+THIRD time, independently, with comparable magnitude: peak kinks of
+74.5°, 79.5°, 59.6°, 59.3°, 64.0° at t=471.10s/494.14s/702.39s/734.46s/
+748.19s (members: TopFrameCollision x4, BasePlatformCollision x1). NONE
+of these 5 were screenshotted by Snyman — Stage 6 caught real, large,
+previously-invisible events the flight itself didn't flag. The remaining
+7 (no transition, but WITH brief non-convergence) form the same third
+category the payout-phase t=730.029s event belongs to.
+
+**Verdict (Step 5):** the anchor-D candidate (unconfirmed) looks MILDER
+than the confirmed mystery pattern — ordinary transition flicker,
+consistent with "small flicker, then settled." But the mystery pattern
+itself is NOT absent from this flight — it reproduces a third time,
+independently, in 5 separate stable-via-point-set fully-converged events
+reaching 59-79.5°, none of which were screenshotted. Anchor F's
+candidate is a genuine tight-but-stable pass (kink stays under 15°
+throughout), no oscillation signature. Not forcing either the anchor-D
+candidate or anchor F into a false match with the mystery pattern — the
+data doesn't support that for either specific candidate, even as the
+broader pattern keeps reproducing elsewhere in the same flight.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
