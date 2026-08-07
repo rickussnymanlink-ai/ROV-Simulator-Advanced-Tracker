@@ -3233,15 +3233,33 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## full inference design and its disclosed INFERRED-not-literal
 	## limitation.
 	var default_events: Dictionary = _leg_trace_process_insert_remove_events("DEFAULT", default_via_point_members, false, frame_index, elapsed_time_seconds)
-	## Only diffed the frames NEW_SOLVER is actually computed (same
-	## condition the router call below already uses) -- diffing against an
+	## Only diffed the frames NEW_SOLVER is actually COMPUTED (gated on
+	## taut_solver_parallel_enabled alone) -- diffing against an
 	## artificial empty set on an un-computed frame would falsely tag
 	## every previously-active member as "DISAPPEARED" and desync the
 	## shadow from reality; skipping entirely leaves the shadow exactly
 	## where it was, so the diff correctly resumes from the real prior
 	## state whenever NEW_SOLVER genuinely runs again.
+	##
+	## FIX (empty-set silent gap, found live during the OPEN ITEM #1
+	## investigation, 2026-08-07): this used to ALSO require
+	## _parallel_taut_result.get("found", false), which meant a genuinely
+	## EMPTY via-point set (a real, valid outcome -- the route is clear)
+	## produced NO row/event at all for NEW_SOLVER, unlike DEFAULT (always
+	## diffed/traced, gets an explicit "EMPTY" via_point_set_signature
+	## when it has no via-points either). _parallel_taut_result is always
+	## the full, direct return of find_taut_via_points_sag_aware (with
+	## "via_points"/"via_point_members" always present, possibly empty)
+	## whenever taut_solver_parallel_enabled is true -- confirmed by
+	## reading _simulate_rope's own "if taut_solver_parallel_enabled:"
+	## block, which unconditionally assigns _parallel_taut_result to that
+	## call's return value every frame it runs, regardless of found --
+	## so it's safe to read via_point_members here without the found
+	## check. Gating on taut_solver_parallel_enabled alone now gives
+	## NEW_SOLVER the SAME "always diffed, EMPTY is a real state" treatment
+	## DEFAULT already had, closing the asymmetry.
 	var new_solver_events: Dictionary = {}
-	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
+	if taut_solver_parallel_enabled:
 		new_solver_events = _leg_trace_process_insert_remove_events("NEW_SOLVER", _parallel_taut_result["via_point_members"], true, frame_index, elapsed_time_seconds)
 
 	## contact_multiplicity/cumulative_correction_applied -- ONE shared,
@@ -3252,7 +3270,13 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	var contact_analysis: Dictionary = _leg_trace_contact_analysis(wrap_candidates)
 
 	_log_leg_trace_router("DEFAULT", anchor, end, total_length, default_via_points, default_via_point_members, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, default_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, default_events, contact_analysis)
-	if taut_solver_parallel_enabled and _parallel_taut_result.get("found", false):
+	## FIX (empty-set silent gap) -- gated on taut_solver_parallel_enabled
+	## alone now, same reasoning as new_solver_events' own comment above.
+	## A genuinely empty _parallel_taut_result["via_points"] (found=false)
+	## now produces a real row (an anchor-to-end direct leg, member_id=
+	## "NONE", via_point_set_signature="EMPTY") instead of no row at all --
+	## matching DEFAULT's own long-standing behavior for the same state.
+	if taut_solver_parallel_enabled:
 		_log_leg_trace_router("NEW_SOLVER", anchor, end, total_length, _parallel_taut_result["via_points"], _parallel_taut_result["via_point_members"], frame_index, elapsed_time_seconds, current_strength, current_direction_degrees, rov_velocity, new_solver_is_driving, delta, physics_dt, solver_iteration_count, max_correction_this_iteration, converged, hit_iteration_cap, segment_length, pre_substep_snapshot, post_substep_snapshot, new_solver_events, contact_analysis)
 
 	## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- segment_residual_error_meters/
