@@ -494,6 +494,90 @@ directly without doing the subtraction by hand every time.
   pass`/rendering code in any way — a pure, additional arithmetic
   derivation of an already-logged value.
 
+## Stage 10 — plate wide-axis tie-break instrumentation (`wide_axis_a_margin`, `wide_axis_b_margin`, `margin_difference`, `chosen_wide_axis`, `path_along_wide_axis_a`, `path_along_wide_axis_b`)
+
+Answers two open questions raised by `POST_EDGE_CONSISTENCY_DESIGN.md`'s
+own Gap 2 (no stated numeric "in contention" threshold for the plate
+branch's wide-axis tie-break) and by a real symptom Snyman has observed
+live: tether paid in/out through the CENTER of the top plate should stay
+centered but instead appears to jump to one side.
+
+- **Step 1 finding, quoted and confirmed — no contention threshold
+  exists.** `_closest_point_on_box_boundary_3d`'s `is_plate_like` branch
+  computes `chosen_wide_axis`'s underlying tie-break UNCONDITIONALLY on
+  every call — there is no margin-closeness gate before it runs. The
+  only numeric thresholds anywhere in that function
+  (`threshold = thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO`,
+  `blend_half_width`) gate a DIFFERENT decision entirely (edge-vs-face-
+  vs-blend routing outcome, based on the smaller margin vs. a thickness-
+  derived threshold), not whether the tie-break itself engages. Gap 2's
+  premise (an unstated closeness threshold gating the tie-break) does
+  not match the real code — the tie-break always runs; what varies is
+  only which axis it picks.
+- **New columns, plate-only (NAN/"NONE" sentinel on every other leg,
+  same convention as every other Stage 2+ field in this schema):**
+  - `wide_axis_a_margin`, `wide_axis_b_margin` — the point-in-box
+    margin (`half_extent - abs(local_coord)`) on each of the plate's two
+    wide axes (i.e. the two axes that are not `thin_axis`), same formula
+    the real branch's own face-margin computation uses.
+  - `margin_difference` — `abs(wide_axis_a_margin - wide_axis_b_margin)`,
+    the direct empirical quantity Gap 2 asks about.
+  - `chosen_wide_axis` — `"x"`/`"y"`/`"z"`, whichever wide axis this
+    leg's redundant recomputation picked, using the SAME rule the real
+    tie-break uses: prefer whichever wide axis the tether travels LESS
+    along (smaller `path_along_wide_axis_*`), falling back to whichever
+    has the smaller margin only in the degenerate case where the escape
+    direction is exactly zero (matches the real branch's own fallback).
+  - `path_along_wide_axis_a`, `path_along_wide_axis_b` — the escape-
+    direction magnitude along each wide axis
+    (`abs(escape_dir_local[axis])`), the two numbers the tie-break
+    itself compares.
+- **Redundant recomputation, not a var read or a routing-code change.**
+  Same "compute redundantly instead of touching shared code" rule every
+  prior stage follows. The block mirrors
+  `_closest_point_on_box_boundary_3d`'s own `is_plate_like` branch
+  exactly: same `wide_axis_a`/`wide_axis_b` derivation from `thin_axis`
+  (`(thin_axis + 1) % 3`, `(thin_axis + 2) % 3`), same per-axis margin
+  formula, and the same escape-direction computation the real correction
+  call site (`_apply_segment_wrap_correction`) uses —
+  `overall_dir_world = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])`,
+  then that member's own `transform.basis.inverse()` applied to get the
+  local escape direction. Reads `member["is_plate_like"]`,
+  `member["thin_axis"]`, `member["half_extents"]`, `member["transform"]`,
+  and `point_in_box_local` — all values the plate branch already
+  computes or has available — and touches none of
+  `_closest_point_on_box_boundary_3d`, `_apply_segment_wrap_correction`,
+  `_apply_wrap_safety_pass`, or `_compute_exit_point_3d`.
+- Per-leg fields (unlike Stage 7-9's per-frame fields): each leg may be
+  bound to a different member, or none, so these six columns vary by
+  leg, not just by frame — logged as `NAN`/`"NONE"` for any leg not
+  currently bound to an `is_plate_like` member, matching the existing
+  sentinel convention `boundary_classification`/`penetration_depth_
+  meters` already use for the same reason.
+- **Verification:** header-column-count / print-format-specifier-count /
+  store_line-format-specifier-count cross-checked at 73 = 73 = 73 (up
+  from Stage 9's 67). Smoke-tested headless (`--quit`, then the known
+  57.4m repro, `--rope-test-offset=-0.8,-15.5,-46.0`): 909 plate-engaged
+  rows, 0 `margin_difference` arithmetic mismatches (`abs(wide_axis_a_
+  margin - wide_axis_b_margin)` recomputed independently from the two
+  logged margins and compared), `chosen_wide_axis` consistently `"x"`,
+  matching the repro's own dominant-Z offset (`path_along_wide_axis_b`
+  ≈46.0 vs. `path_along_wide_axis_a` ≈0.8 — the branch correctly prefers
+  the axis the tether travels LESS along).
+- **Process note, disclosed rather than silently corrected:** this
+  section was written after the code was implemented and smoke-tested,
+  not before, despite this stage's own task instructions calling for the
+  spec section to precede implementation (the pattern every prior stage
+  in this document actually followed). The implementation itself was
+  not affected — code, columns, and verification are all exactly as
+  described above — but the ordering deviated from the established
+  process and is recorded here rather than glossed over.
+- Steps 3-5 (targeted centered-payout headless test, `margin_difference`
+  distribution analysis, and the corresponding updates to
+  `POST_EDGE_CONSISTENCY_DESIGN.md`'s Gap 2 and `TETHER_INVESTIGATION_
+  LOG.md`) are tracked and reported separately once run — this section
+  covers the instrumentation itself (Steps 1-2).
+
 ## Deferred / only add if the above doesn't explain what we're seeing
 
 - Per-leg position delta since last frame (partially redundant with
