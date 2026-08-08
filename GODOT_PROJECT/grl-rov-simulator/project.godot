@@ -28,6 +28,7 @@ DebugObbTest="*res://scripts/_debug_obb_test.gd"
 DebugGeometryAudit="*res://scripts/_debug_geometry_audit.gd"
 DebugTautSolverSyntheticTest="*res://scripts/_debug_taut_solver_synthetic_test.gd"
 DebugLegTraceToggleTest="*res://scripts/_debug_leg_trace_toggle_test.gd"
+DebugHudWorstClearanceGapTest="*res://scripts/_debug_hud_worst_clearance_gap_test.gd"
 GamepadCalibration="*res://scripts/gamepad_calibration.gd"
 
 [input]

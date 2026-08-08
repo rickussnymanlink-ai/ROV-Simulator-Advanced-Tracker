@@ -2021,6 +2021,7 @@ text = "1"
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -25, 20)
 script = ExtResource("20_tms")
 rov_path = NodePath("../ROV")
+hud_path = NodePath("../HUD/Control")
 tether_line_path = NodePath("TetherLine")
 seabed_path = NodePath("../Seabed")
 taut_solver_parallel_enabled = true
