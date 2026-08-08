@@ -982,6 +982,20 @@ var _prev_sag_aware_represented_members: Dictionary = {}
 ## stale/unbounded history.
 var _phase_a_drop_grace_streak: Dictionary = {}
 
+## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 3 -- REAL routing state (not
+## tracer-only), member-keyed, same shape as _phase_a_drop_grace_streak
+## above (a different, member-keyed persistent hysteresis need). Resolved
+## exactly once per frame per member in _simulate_rope (see that
+## function's own comment, right after wrap_candidates is built), BEFORE
+## any of the three real consumers run -- avoids the shared dictionary
+## being read/rewritten up to 18x within a single frame (8
+## ROPE_SUBSTEP_COUNT x 2 ROPE_SUBSTEP_CONSTRAINT_ITERATIONS calls from
+## _apply_segment_wrap_correction alone). Members no longer engaged this
+## frame have their entry erased, same "removed the moment it's no
+## longer relevant" convention _phase_a_drop_grace_streak already uses --
+## never a stale/unbounded history.
+var _wide_axis_hysteresis_state: Dictionary = {}
+
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot, not yet merged to main)
 ## -- segment-based multi-point contact (2026-07-15, replaces the
 ## single hard-pinned via-point from the two prior attempts on this
@@ -2587,6 +2601,58 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 	## and reused by every iteration's segment-vs-box pass below rather
 	## than re-testing all 12 members from scratch 16 times/frame.
 	var wrap_candidates: Array[Dictionary] = _build_wrap_candidates()
+
+	## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 3 -- once-per-frame wide-
+	## axis hysteresis resolution, authorized explicitly by Snyman (naming
+	## this design doc's own Step 5). Inserted here, BEFORE the first real
+	## consumer (_apply_wrap_correction_to_curve on reference_curve, right
+	## below) so every consumer this frame sees the same already-resolved
+	## answer. Uses (end - anchor), not _rope_points[ROPE_POINT_COUNT-1] -
+	## _rope_points[0] -- mathematically identical (both endpoints are
+	## always pinned to anchor/end) but doesn't depend on _rope_points'
+	## own in-progress state at this exact point in the frame, confirmed
+	## by reading rather than assumed.
+	var hysteresis_overall_dir_world: Vector3 = global_transform.basis * (end - anchor)
+	var hysteresis_engaged_members: Dictionary = {}
+	for hysteresis_member in wrap_candidates:
+		if not hysteresis_member["is_plate_like"]:
+			continue
+		var hysteresis_member_name: String = hysteresis_member["name"]
+		hysteresis_engaged_members[hysteresis_member_name] = true
+		var hysteresis_member_transform: Transform3D = hysteresis_member["transform"]
+		var hysteresis_path_direction_local: Vector3 = hysteresis_member_transform.basis.inverse() * hysteresis_overall_dir_world
+		if hysteresis_path_direction_local == Vector3.ZERO:
+			## Degenerate case, matches _closest_point_on_box_boundary_3d's
+			## own fallback-to-margin behavior when no path direction
+			## exists -- hysteresis has nothing meaningful to compare
+			## against, so this member's entry is dropped (falls back to
+			## the -1 sentinel, i.e. today's exact fresh-computation
+			## behavior) rather than caching a meaningless axis derived
+			## from an all-zero vector.
+			_wide_axis_hysteresis_state.erase(hysteresis_member_name)
+			continue
+		var hysteresis_thin_axis: int = hysteresis_member["thin_axis"]
+		var hysteresis_wide_axis_a: int = (hysteresis_thin_axis + 1) % 3
+		var hysteresis_wide_axis_b: int = (hysteresis_thin_axis + 2) % 3
+		var hysteresis_path_by_axis: PackedFloat32Array = PackedFloat32Array([hysteresis_path_direction_local.x, hysteresis_path_direction_local.y, hysteresis_path_direction_local.z])
+		var hysteresis_fresh_axis: int = hysteresis_wide_axis_a if absf(hysteresis_path_by_axis[hysteresis_wide_axis_a]) <= absf(hysteresis_path_by_axis[hysteresis_wide_axis_b]) else hysteresis_wide_axis_b
+		if not _wide_axis_hysteresis_state.has(hysteresis_member_name):
+			_wide_axis_hysteresis_state[hysteresis_member_name] = hysteresis_fresh_axis
+		else:
+			## Real per-choice hysteresis (a Schmitt-trigger-style
+			## deadband relative to the PRIOR choice, not a stateless
+			## single-boundary comparison) -- see this design doc's own
+			## Step 1 for why the stateful form was chosen over a
+			## stateless threshold.
+			var hysteresis_prior_axis: int = _wide_axis_hysteresis_state[hysteresis_member_name]
+			var hysteresis_alt_axis: int = hysteresis_wide_axis_b if hysteresis_prior_axis == hysteresis_wide_axis_a else hysteresis_wide_axis_a
+			var hysteresis_deadband: float = WIDE_AXIS_HYSTERESIS_MARGIN_FRACTION * hysteresis_path_direction_local.length()
+			if absf(hysteresis_path_by_axis[hysteresis_alt_axis]) < absf(hysteresis_path_by_axis[hysteresis_prior_axis]) - hysteresis_deadband:
+				_wide_axis_hysteresis_state[hysteresis_member_name] = hysteresis_alt_axis
+			## else: stay at hysteresis_prior_axis, already cached, no write needed
+	for hysteresis_stale_key in _wide_axis_hysteresis_state.keys():
+		if not hysteresis_engaged_members.has(hysteresis_stale_key):
+			_wide_axis_hysteresis_state.erase(hysteresis_stale_key)
 
 	var needs_reset: bool = (
 		_rope_points.size() != ROPE_POINT_COUNT
@@ -6667,7 +6733,10 @@ func _build_wrap_candidates() -> Array[Dictionary]:
 ## function's own call site for why passing the segment's own dir_local
 ## here (the pre-fix behavior) let adjacent segments disagree on escape
 ## axis.
-static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: Vector3, hit_test_half_extents: Vector3, target_half_extents: Vector3, tube_radius: float, ease: bool, ease_depth_meters: float, is_plate_like: bool, thin_axis: int, escape_tie_break_direction_local: Vector3 = Vector3.ZERO) -> Dictionary:
+## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 5 -- resolved_wide_axis
+## threaded straight through to _closest_point_on_box_boundary_3d, same
+## -1 "not supplied" sentinel.
+static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: Vector3, hit_test_half_extents: Vector3, target_half_extents: Vector3, tube_radius: float, ease: bool, ease_depth_meters: float, is_plate_like: bool, thin_axis: int, escape_tie_break_direction_local: Vector3 = Vector3.ZERO, resolved_wide_axis: int = -1) -> Dictionary:
 	var hit: Dictionary = _segment_intersects_box(seg_a_local, seg_b_local, -hit_test_half_extents, hit_test_half_extents)
 	if not hit["hit"]:
 		return {"hit": false}
@@ -6691,7 +6760,7 @@ static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: 
 	var t_closest: float = clampf((-seg_a_local).dot(dir_local) / maxf(dir_local.length_squared(), 0.000001), t_min, t_max)
 	var closest_on_segment_local: Vector3 = seg_a_local + dir_local * t_closest
 	var margined_half_extents: Vector3 = target_half_extents + Vector3.ONE * tube_radius
-	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, escape_tie_break_direction_local)
+	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, escape_tie_break_direction_local, resolved_wide_axis)
 	var correction_local: Vector3 = via_local - closest_on_segment_local
 
 	if ease and correction_local.length() > 0.00001:
@@ -6729,6 +6798,14 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			var member_transform_inverse: Transform3D = member["transform_inverse"]
 			var half_extents: Vector3 = member["half_extents"]
 			var escape_tie_break_direction_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
+			## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 5 -- reads THIS
+			## frame's already-resolved value (_simulate_rope's own once-
+			## per-frame pass, before the substep/iteration loop begins)
+			## instead of leaving the static chain to derive chosen_wide_
+			## axis/chosen_axis internally. -1 (unconditionally, not just
+			## "not found") for any non-plate member, matching the
+			## sentinel's own "not applicable" meaning.
+			var resolved_wide_axis: int = _wide_axis_hysteresis_state.get(member["name"], -1) if member["is_plate_like"] else -1
 
 			var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
 			var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
@@ -6760,7 +6837,7 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			## tether_tube_radius -- see that constant's own comment for
 			## why (a bare-tube-radius target reads as visible contact,
 			## not clipping, but contact all the same).
-			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], escape_tie_break_direction_local)
+			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], escape_tie_break_direction_local, resolved_wide_axis)
 			if not result["hit"]:
 				continue
 
@@ -7079,7 +7156,12 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## tie-break direction, so they can no longer independently
 				## pick different wide-axis escapes for the same box.
 				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
-				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
+				## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 5 -- reads
+				## THIS frame's already-resolved value, same convention
+				## _apply_segment_wrap_correction's own call site already
+				## uses.
+				var resolved_wide_axis: int = _wide_axis_hysteresis_state.get(member["name"], -1) if member["is_plate_like"] else -1
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local, resolved_wide_axis)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
@@ -7202,7 +7284,11 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## still used above for t_closest, which is genuinely
 				## per-segment math).
 				var seg_tangent_local: Vector3 = seg_member_transform.basis.inverse() * overall_dir_world
-				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], seg_tangent_local)
+				## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 5 -- same
+				## convention as this function's own point-loop call site
+				## above.
+				var seg_resolved_wide_axis: int = _wide_axis_hysteresis_state.get(member["name"], -1) if member["is_plate_like"] else -1
+				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], seg_tangent_local, seg_resolved_wide_axis)
 				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
 				if seg_correction_local.length() < 0.00001:
 					continue
@@ -7427,7 +7513,11 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## raw_t_closest, genuinely per-segment math; only the
 				## tie-break argument changes.
 				var raw_escape_tie_break_direction_local: Vector3 = raw_member_transform.basis.inverse() * overall_dir_world
-				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_escape_tie_break_direction_local)
+				## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 5 -- same
+				## convention as this function's own point-loop call site
+				## above.
+				var raw_resolved_wide_axis: int = _wide_axis_hysteresis_state.get(member["name"], -1) if member["is_plate_like"] else -1
+				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_escape_tie_break_direction_local, raw_resolved_wide_axis)
 				var raw_correction_local: Vector3 = raw_via_local - raw_closest_on_segment_local
 				if raw_correction_local.length() < 0.00001:
 					continue
@@ -7516,7 +7606,11 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 					continue
 
 				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
-				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
+				## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 5 -- same
+				## convention as _apply_segment_wrap_correction/_apply_
+				## wrap_safety_pass's own call sites.
+				var resolved_wide_axis: int = _wide_axis_hysteresis_state.get(member["name"], -1) if member["is_plate_like"] else -1
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local, resolved_wide_axis)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
@@ -7853,7 +7947,20 @@ const PLATE_EDGE_BLEND_HALF_WIDTH_RATIO: float = 0.15
 ## own already-validated dead-center convergence is untouched either
 ## way (there, both wide axes are comparably near-zero along the path,
 ## so this new criterion and the old one pick the same axis).
-static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0, path_direction_local: Vector3 = Vector3.ZERO) -> Vector3:
+## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 3/Step 5 -- resolved_wide_axis
+## is a new trailing parameter, -1 sentinel meaning "not supplied, fall
+## back to computing fresh from path_direction_local/margin" -- preserves
+## exact current behavior for every routing-side call site this task
+## does NOT touch (_try_live_clearance_triggered_insertion, _first_
+## crossing_in_segment, _bounded_plate_via_point_insertion, _compute_
+## exit_point_3d all keep calling with the default). When is_plate_like
+## and resolved_wide_axis != -1, BOTH chosen_wide_axis (decisive-edge
+## branch) and chosen_axis (fallback/corner branch) are set directly to
+## it, skipping their own fresh-computation formulas -- the two are
+## already forced identical on every live call site once path_direction_
+## local is supplied (confirmed by reading), so hysteresis only needs to
+## override this ONE shared decision.
+static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0, path_direction_local: Vector3 = Vector3.ZERO, resolved_wide_axis: int = -1) -> Vector3:
 	var clamped: Vector3 = Vector3(
 		clampf(point.x, -half_extents.x, half_extents.x),
 		clampf(point.y, -half_extents.y, half_extents.y),
@@ -7914,7 +8021,14 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		## fix (there are none left on the live path after this task, but
 		## the safe fallback costs nothing to keep).
 		var chosen_wide_axis: int
-		if path_direction_local != Vector3.ZERO:
+		if resolved_wide_axis != -1:
+			## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 3 -- hysteresis
+			## override. Skips the fresh-computation formula entirely
+			## rather than merely overriding its result, so a future
+			## reader can see at a glance this branch is authoritative,
+			## not a redundant recomputation that happens to agree.
+			chosen_wide_axis = resolved_wide_axis
+		elif path_direction_local != Vector3.ZERO:
 			var path_by_axis: PackedFloat32Array = PackedFloat32Array([path_direction_local.x, path_direction_local.y, path_direction_local.z])
 			var along_a: float = absf(path_by_axis[wide_axis_a])
 			var along_b: float = absf(path_by_axis[wide_axis_b])
@@ -7952,7 +8066,15 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
 		var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
 		var chosen_axis: int
-		if path_direction_local != Vector3.ZERO:
+		if resolved_wide_axis != -1:
+			## PLATE_TIEBREAK_HYSTERESIS_DESIGN.md Step 3 -- same
+			## hysteresis override as chosen_wide_axis above. These two
+			## are already forced identical on every live call site once
+			## path_direction_local is supplied (confirmed by reading),
+			## so overriding both with the identical resolved value keeps
+			## that same invariant true under hysteresis too.
+			chosen_axis = resolved_wide_axis
+		elif path_direction_local != Vector3.ZERO:
 			## Path-direction-aware tie-break (see this function's own
 			## header comment for the Manifold repro this fixes) --
 			## whichever wide axis the tether travels LESS along is the
