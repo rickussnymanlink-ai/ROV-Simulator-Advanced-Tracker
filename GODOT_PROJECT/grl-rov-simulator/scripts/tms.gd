@@ -1542,7 +1542,7 @@ func _ready() -> void:
 			## field's own header comment for why "acceleration," not
 			## "force," and why an EXACT redundant recomputation was possible
 			## instead of the spec's own anticipated rough estimate).
-			_leg_trace_csv_file.store_line("router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude,kink_angle_delta_deg,kink_angle_oscillation_range_deg,hud_run_elapsed_seconds,live_clearance_meters,live_clearance_member_name,live_clearance_surface_meters,wide_axis_a_margin,wide_axis_b_margin,margin_difference,chosen_wide_axis,path_along_wide_axis_a,path_along_wide_axis_b")
+			_leg_trace_csv_file.store_line(_leg_trace_csv_header_string())
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
@@ -1669,6 +1669,93 @@ func _ready() -> void:
 	RovState.tms_anchor_transform = global_transform
 
 
+## Single source of truth for the leg-trace CSV header -- used by both
+## _ready() (launch-time --leg-trace-csv=) and _toggle_leg_trace_logging
+## (the runtime F9 toggle) so the two file-opening call sites can never
+## drift apart on column set/order. See _ready()'s own long comment
+## block above (Stage 2-5 columns) for the header's own history; this
+## function is a pure extraction of that literal, not a new column
+## change.
+func _leg_trace_csv_header_string() -> String:
+	return "router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude,kink_angle_delta_deg,kink_angle_oscillation_range_deg,hud_run_elapsed_seconds,live_clearance_meters,live_clearance_member_name,live_clearance_surface_meters,wide_axis_a_margin,wide_axis_b_margin,margin_difference,chosen_wide_axis,path_along_wide_axis_a,path_along_wide_axis_b"
+
+
+## Runtime keyboard toggle for the leg-trace tracker (toggle_leg_trace_
+## logging, F9 -- see project.godot's own [input] entry for why that
+## key was picked: every letter/digit key on the left+right hand is
+## already bound to something else in this project, so a function key,
+## nowhere near WASD-style flight input or the many right-hand utility
+## keys already in use, was the only genuinely free, hard-to-fumble
+## choice). Lets logging be started/stopped DURING a flight instead of
+## only via the launch-time --leg-trace/--leg-trace-csv= flags.
+##
+## Design (real file I/O, not pure display, so handled with the same
+## care as any other runtime-behavior change):
+##   - OFF -> ON with no CSV path currently set (a cold launch with
+##     neither flag, OR a re-toggle after a previous OFF -- see below,
+##     OFF always clears the path): auto-generates a timestamped path
+##     under user:// (Godot's own per-user data directory -- there is
+##     no other "sensible default location" convention already
+##     established elsewhere in this project to reuse, and user:// is
+##     the standard Godot-native choice for a runtime-generated file
+##     with no operator-supplied path) and opens a NEW file there.
+##   - OFF -> ON with a CSV path already set but no file handle open
+##     (the one real way this happens: --leg-trace-csv=<path> was
+##     passed at launch but FileAccess.open failed there -- see the
+##     push_warning branch above in _ready() -- so _leg_trace_csv_path
+##     survived the failed attempt but _leg_trace_csv_file stayed
+##     null): reuses that SAME path, retrying the operator's own
+##     requested location rather than silently substituting a generated
+##     one.
+##   - Both cases above are one branch, keyed on `_leg_trace_csv_path ==
+##     ""` below -- "auto-generate" and "reuse the launch path" differ
+##     only in whether that var already holds something.
+##   - ON -> OFF: flush()s and drops the FileAccess reference.
+##     FileAccess is RefCounted, so releasing the last reference closes
+##     the underlying handle -- the SAME implicit-close mechanism this
+##     file already relied on everywhere else (there is no dedicated
+##     .close() call anywhere in tms.gd; every existing write site
+##     already just flush()es after each row/header and lets the
+##     RefCounted lifetime handle the rest). The flush() immediately
+##     before is redundant with the flush() already done after every
+##     row/header write, but cheap and removes any doubt. Also clears
+##     _leg_trace_csv_path -- not cosmetic: hud_telemetry.gd's
+##     _update_leg_trace_status_readout gates its "ACTIVE" display on
+##     `_leg_trace_csv_path != ""`, not on the file handle, so leaving a
+##     stale non-empty path here would make the HUD keep reporting
+##     ACTIVE with a path to a file no longer being written.
+##   - Re-toggling ON after an OFF: because OFF (above) always clears
+##     _leg_trace_csv_path, the next ON unconditionally falls into the
+##     auto-generate branch and gets a brand-new timestamp -- never
+##     appends to or overwrites a previous session's CSV.
+##   - The existing HUD indicator needs no changes to reflect this
+##     immediately: hud_telemetry.gd's _update_leg_trace_status_readout
+##     already re-reads _leg_trace_logging/_leg_trace_csv_path fresh via
+##     _tms.get(...) every frame (confirmed by reading that function),
+##     the same live-poll convention _process's own toggle_taut_solver_
+##     drive (Q) handling below already established for a different
+##     runtime toggle.
+func _toggle_leg_trace_logging() -> void:
+	if _leg_trace_logging or _leg_trace_csv_file != null:
+		if _leg_trace_csv_file != null:
+			_leg_trace_csv_file.flush()
+			_leg_trace_csv_file = null
+		_leg_trace_logging = false
+		_leg_trace_csv_path = ""
+		print("[LEG_TRACE_RUNTIME_TOGGLE] logging OFF")
+		return
+	if _leg_trace_csv_path == "":
+		_leg_trace_csv_path = "user://leg_trace_runtime_%d.csv" % Time.get_unix_time_from_system()
+	_leg_trace_csv_file = FileAccess.open(_leg_trace_csv_path, FileAccess.WRITE)
+	if _leg_trace_csv_file != null:
+		_leg_trace_csv_file.store_line(_leg_trace_csv_header_string())
+		_leg_trace_csv_file.flush()
+		print("[LEG_TRACE_RUNTIME_TOGGLE] logging ON -> %s" % _leg_trace_csv_path)
+	else:
+		push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
+	_leg_trace_logging = true
+
+
 func _process(delta: float) -> void:
 	## LIVE GUI TESTING (tether-taut-route-solver) -- toggle_taut_solver_
 	## drive (Q) flips taut_solver_drive_visible_rope at runtime, so which
@@ -1681,6 +1768,13 @@ func _process(delta: float) -> void:
 	## harmless either way.
 	if Input.is_action_just_pressed("toggle_taut_solver_drive"):
 		taut_solver_drive_visible_rope = not taut_solver_drive_visible_rope
+	## Stage 12 runtime leg-trace toggle (F9) -- see
+	## _toggle_leg_trace_logging's own header comment for the full
+	## design. Same "poll Input.is_action_just_pressed in this same
+	## per-frame _process" convention as toggle_taut_solver_drive
+	## immediately above.
+	if Input.is_action_just_pressed("toggle_leg_trace_logging"):
+		_toggle_leg_trace_logging()
 	_update_tether_visual(delta)
 	_update_base_platform_collision()
 
