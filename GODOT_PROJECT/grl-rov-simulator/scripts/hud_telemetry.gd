@@ -612,11 +612,15 @@ func _update_taut_solver_mode_readout() -> void:
 ## two flags are independent (console-only, CSV-only, or both are all
 ## real, valid combinations) and using only one would silently mislabel
 ## a CSV-only session as "OFF" while it was actively writing.
-## "(73 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 10 header
-## column count -- a literal, not derived from tms.gd's own header
-## string (adding a queryable accessor there was judged out of scope
-## for a purely-additive HUD display task) -- update this literal by
-## hand if a future stage changes the column count.
+## "(88 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 13 header
+## column count (updated from Stage 10's 73 -- Stage 13 added 15 new
+## columns: rov_position/heading/pitch/roll, tms_commanded_tether_
+## length_meters/payout_state/winch_speed, margin_x/y/z,
+## leg_allocated_length_delta, total_allocated_length_all_legs,
+## length_conservation_error) -- a literal, not derived from tms.gd's
+## own header string (adding a queryable accessor there was judged out
+## of scope for a purely-additive HUD display task) -- update this
+## literal by hand if a future stage changes the column count.
 func _update_leg_trace_status_readout() -> void:
 	var console_active: bool = _tms.get("_leg_trace_logging")
 	var csv_path: String = _tms.get("_leg_trace_csv_path")
@@ -626,7 +630,7 @@ func _update_leg_trace_status_readout() -> void:
 		leg_trace_status_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
 		return
 
-	var status_line: String = "TRACKER: ACTIVE (73 cols)"
+	var status_line: String = "TRACKER: ACTIVE (88 cols)"
 	if csv_active:
 		leg_trace_status_label.text = "%s\n%s" % [status_line, csv_path]
 	else:
