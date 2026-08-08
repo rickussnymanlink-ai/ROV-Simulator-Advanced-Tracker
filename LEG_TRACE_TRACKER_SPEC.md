@@ -812,6 +812,165 @@ added) + 3 (Item 4) + 1 (Item 5) + 2 (Item 6) + 0 (Item 7, not added)
 store_line-format-specifier-count cross-checked at 88 = 88 = 88 before
 running anything, same discipline as Stage 10's own verification.
 
+## Stage 14 — HUD worst-clearance mirror (`hud_worst_clearance_meters`, `hud_worst_clearance_member`, `hud_worst_clearance_elapsed_seconds`) (tether-taut-route-solver clone only)
+
+Clone-only, same as Stage 11-13. Fixes the ~1.9-2.0s gap a real flight's
+own screenshot correlation surfaced between the HUD's own displayed
+"WORST THIS RUN @ T+Ns" reading and this tracer's own logged clearance-
+record moment (`live_clearance_meters` + `hud_run_elapsed_seconds`,
+Stage 7/8). Diagnostic-side only — adds a read of existing HUD state,
+touches no routing/solver logic, same risk class as Stage 7's own
+clock fix.
+
+### Step 1 — exact mechanism, confirmed by reading both scripts side by side
+
+**Not a per-frame value staleness or a growing drift. A single,
+CONSTANT offset fixed at the undock moment, then carried unchanged for
+the rest of the run.** Both hypotheses considered up front, both ruled
+out by reading the real code:
+
+- **Same-frame value staleness between the two clearance readings?
+  Ruled out.** `_update_tether_visual` (tms.gd) calls `_simulate_rope`
+  (which runs `_log_leg_trace` — Stage 8's own redundant
+  `_leg_trace_live_clearance_meters` computation — internally, using
+  `_rope_points` in their final, fully-settled state for the frame)
+  and immediately, with the SAME unmutated `points` return value and
+  zero intervening mutation, calls `_update_live_clearance(points)`
+  (which sets the plain, non-underscore `live_clearance_meters` HUD
+  reads) — confirmed by reading `_update_tether_visual`'s own body:
+  `var points = _simulate_rope(...); _update_live_clearance(points)`,
+  back to back, nothing in between. Both values are computed from the
+  IDENTICAL frame's rope points via the IDENTICAL algorithm — bit-
+  identical within a frame, not one-frame-stale relative to each
+  other.
+- **Node processing order — does HUD ever read a previous frame's
+  cached value? Ruled out.** `TMS` and `HUD` are both direct children
+  of `Main` in `scenes/main.tscn`, with `TMS` declared BEFORE `HUD` —
+  Godot processes siblings in scene-declaration order, so `TMS._process`
+  (which includes the `_update_live_clearance` call above) always
+  completes before `HUD/Control._process` (which calls
+  `_update_clearance_readout`, reading `_tms.get("live_clearance_meters")`)
+  runs, in the SAME frame. HUD reads the current frame's already-
+  updated value, not a stale one.
+- **REAL cause, confirmed: the two "elapsed seconds since undock"
+  clocks reset at genuinely different real-world moments.**
+  `hud_telemetry.gd`'s own `_run_elapsed_seconds` resets to `0.0`
+  inside `_update_clearance_readout`, gated only on
+  `RovState.docked`'s falling edge, checked directly every `_process`
+  frame with no other precondition:
+  ```
+  var docked_now: bool = RovState.docked
+  if _prev_docked and not docked_now:
+      ...
+      _run_elapsed_seconds = 0.0
+  ```
+  `tms.gd`'s own Stage 7 mirror, `_leg_trace_hud_run_elapsed_seconds`,
+  resets the SAME way but the reset check only runs from INSIDE
+  `_log_leg_trace` — which is only ever reached when `_simulate_rope`
+  runs, which is gated by `_update_tether_visual`'s own
+  `if distance < MIN_VISIBLE_LENGTH (0.05m): ... return` at its very
+  top (confirmed by reading that function). Critically, confirmed by
+  reading `rov_controller.gd`'s own `_undock()`: it flips
+  `RovState.docked` to `false` and sets `tether_length_meters = 2.0`,
+  but does NOT move `global_position` at all — the ROV stays exactly
+  where it was (distance ≈ 0 from the anchor, well under 0.05m) until
+  real physics/thrust actually moves it. So there is a REAL, PILOT-
+  BEHAVIOR-DEPENDENT gap, on every single undock, between the instant
+  `RovState.docked` flips false (HUD's clock resets to 0.0 immediately)
+  and the instant the ROV's distance first exceeds 0.05m (tms.gd's own
+  mirror clock only gets its FIRST chance to reset then) — during which
+  HUD's clock is already ticking while tms.gd's own mirror clock hasn't
+  even reset yet. Once tms.gd's clock finally does reset, it lands at
+  `0.0` at a REAL moment that is already LATER, in HUD-clock terms,
+  than HUD's own `0.0` — and since both clocks then `+= delta` every
+  subsequent frame at the identical rate (same engine-supplied `delta`
+  every frame), that initial gap becomes a fixed, constant offset for
+  the rest of the run, never growing or shrinking again. This matches
+  the observed data exactly: ~1.9-2.0s offset at T~75s, T~122s, and
+  T~163s in the real flight this fix responds to — constant, not
+  proportional to elapsed time, exactly as this mechanism predicts.
+  Stage 7's own original comment already anticipated a version of this
+  gap ("the redundant accumulator here does NOT tick during the brief
+  docked-to-first-real-movement window right after undock") but
+  dismissed it as causing "zero practical discrepancy" on the
+  reasoning that no CSV rows exist DURING that brief window to compare
+  against a screenshot — true, but incomplete: it missed that the gap
+  doesn't just affect that window, it permanently shifts the zero-point
+  of tms.gd's own clock relative to HUD's for the ENTIRE rest of the
+  run.
+
+### Step 2 — fix chosen and why
+
+**Not a clock fix — read the HUD's own true values directly instead
+(the path this task's own context already pointed at, confirmed
+correct and necessary by Step 1).** A clock fix (e.g. back-dating
+tms.gd's own reset to account for the gap) was considered and rejected:
+it would touch Stage 7's own mirror clock, itself read by every single
+logged row's `hud_run_elapsed_seconds` column since Stage 7 shipped —
+a materially bigger, more central piece of shared tracer state to
+modify than adding a new, independent, read-only field. Reading HUD's
+own live values directly is smaller, safer, and permanently correct
+(zero possibility of a future clock-domain drift reintroducing this
+exact class of gap), and is the only way to answer the actual
+question this stage exists to answer — "what did the HUD ITSELF say"
+— since `_worst_clearance_meters` depends on accumulated stateful
+history (every past frame's reading, plus reset triggers on undock AND
+on the `K`/`B` reset keys) that cannot be redundantly recomputed
+without duplicating `hud_telemetry.gd`'s entire worst-tracking system
+a second time inside `tms.gd` — a bigger, more duplicative, MORE risky
+change than a one-way read-only reference.
+
+- **New columns**: `hud_worst_clearance_meters`,
+  `hud_worst_clearance_member`, `hud_worst_clearance_elapsed_seconds`
+  — direct reads of `hud_telemetry.gd`'s own
+  `_worst_clearance_meters`/`_worst_clearance_member`/
+  `_worst_clearance_elapsed_seconds`, the EXACT values
+  `_format_worst_label` formats into the literal "WORST THIS RUN"
+  label text. All three logged together (not just the two the task's
+  own "e.g." suggested) — a value+time pair with no member context
+  would be an incomplete comparison; the whole point is comparing
+  "what the HUD said" against the tracer's own row on equal footing.
+- **New reference direction: `tms.gd` -> HUD, NOT the existing
+  HUD -> `tms.gd` direction Stage 1-13 always used.** Checked
+  explicitly, per this stage's own instruction. This is a real,
+  deliberate departure from Stage 7's own established "don't add a new
+  tms.gd -> HUD reference" precedent — justified because Stage 7's
+  case (a stateless, trivially-reproducible clock computation) and
+  this stage's case (inherently stateful, HUD-owned bookkeeping with
+  no redundant-computation alternative) are genuinely different
+  situations, not the same one revisited. Implemented via the exact
+  same `@export var ..._path: NodePath` + `get_node(...)` pattern
+  `tms.gd` already uses for `rov_path`/`tether_line_path`/`seabed_path`,
+  and `hud_telemetry.gd` already uses for `tms_path`/`rov_path` — a
+  new `hud_path: NodePath` on `tms.gd`, wired in `scenes/main.tscn` to
+  `../HUD/Control` (TMS and HUD are both direct children of Main, HUD's
+  script sits on its own `Control` child — same sibling-relative-path
+  convention `rov_path = NodePath("../ROV")` already uses on this same
+  node). Read via `.get(...)` reflection, the same pattern every other
+  cross-script diagnostic read in this whole tracker already uses
+  (`_rov.get("current_strength")`, etc.) — not a new mechanism, just a
+  new direction.
+- **NAN sentinel, not INF.** `_worst_clearance_meters` defaults to
+  `INF` (not NAN) before any reading has ever been taken — converted
+  to `NAN` when logging (`is_inf(raw)` check), matching this schema's
+  own established "NAN means not yet available" convention everywhere
+  else, rather than introducing an `INF`-vs-`NAN` sentinel
+  inconsistency into the CSV. `hud_worst_clearance_elapsed_seconds` is
+  logged as `NAN` in the same case (a `0.0` elapsed-seconds reading
+  paired with "no data yet" would be misleading otherwise).
+- **Frame-level, computed independently inside `_log_leg_trace_router`**,
+  same "stateless point-in-time read, safe to compute twice a frame"
+  reasoning Stage 13's own Item 1/2 already established — no new
+  parameter threading needed.
+- Does not touch `_update_clearance_readout`, `_format_worst_label`, or
+  any of `hud_telemetry.gd`'s own reset/tracking logic — a pure
+  additional read of state that already exists and is already
+  correctly maintained.
+
+### Column count
+
+88 (Stage 13) + 3 (Stage 14) = **91 columns**.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
