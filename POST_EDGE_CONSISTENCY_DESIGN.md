@@ -178,6 +178,53 @@ by care during implementation.
      Vector3.ZERO`, for consistency with the already-established
      fallback convention — same reasoning, applied over the same
      contending set.
+**UPDATE (2026-08-08, Stage 10 tracer instrumentation, `LEG_TRACE_
+TRACKER_SPEC.md`'s own Stage 10 section / `TETHER_INVESTIGATION_LOG.md`'s
+OPEN ITEM #6) — item 3's own "close enough to the smallest margin to
+matter" premise was tested directly and does not match what actually
+causes contention, and the plate mechanism this section proposes reusing
+verbatim has a real, measured bug that would carry straight into the
+post branch if copied as-is.**
+
+- Empirically, MARGIN closeness was never the trigger for the plate
+  branch's own real instability: in a live-diagonal-approach headless
+  repro, margins stayed 1.18-1.39m apart (nowhere close) throughout an
+  episode where `chosen_wide_axis` still flipped on 823/1516 logged
+  frames (54%) in both routers. The actual trigger was a PATH-DIRECTION
+  tie (`abs(path_along_wide_axis_a - path_along_wide_axis_b)` at the
+  solver's own floating-point noise floor, empirically ~1e-6 in that
+  data) — i.e. exactly the tie-break formula this section's own item 3
+  already proposes reusing verbatim for posts
+  (`absf(path_by_axis[axis])`, smaller wins). **That formula has zero
+  deadband against noise-level ties in its existing, shipped plate
+  usage.** Reusing it unchanged for the post branch's own `cross_axis_a`/
+  `cross_axis_b` tie-break (and the new argmin-over-a-variable-set
+  extension in the third bullet above) would inherit the identical
+  failure mode: a post whose escape path sits near a genuine diagonal
+  between its own two cross-axes would flip its chosen escape face every
+  physics frame, on noise, exactly like the plate does today.
+- This means "genuinely in contention" (item 3's own opening question)
+  should be defined on PATH-DIRECTION closeness
+  (`abs(path_by_axis[axis_a] - path_by_axis[axis_b])` below some real
+  margin), not margin closeness — and, more importantly, whatever value
+  is chosen needs to function as a HYSTERESIS DEADBAND (retain the
+  previous frame's chosen axis unless the new frame's difference exceeds
+  it), not a one-shot classification computed fresh every call the way
+  item 3 currently describes it. A stateless "which axes are close
+  enough" check, however the threshold is chosen, cannot fix noise-level
+  flicker on its own — the plate's own current code already IS such a
+  stateless check (implicitly, via unconditional `<=`), which is exactly
+  what produces the 54% flip rate.
+- No concrete deadband value is validated yet — this session's ~1e-6
+  noise floor characterizes the PLATE's own solver/geometry, not a
+  proven-correct universal constant, and posts were never tested
+  directly (this update reports on plate evidence only, per Stage 10's
+  own diagnostic-only scope — no post-shaped repro was run). Before
+  implementing either the plate fix (OPEN ITEM #6) or this post design,
+  both need a real deadband value chosen and validated against a
+  synthetic near-tie repro for that specific shape, not assumed to
+  transfer from one to the other untested.
+
 4. Push the point to the face of the chosen axis directly (a single
    clamp to that axis's own half-extent, sign-matched to the point's
    own side) — return immediately. **No corner-blend, no threshold
