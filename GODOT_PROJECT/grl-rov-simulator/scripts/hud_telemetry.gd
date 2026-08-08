@@ -72,6 +72,11 @@ extends Control
 ## actually driving the visible rope this frame. See
 ## _update_taut_solver_mode_readout's own comment for the three states.
 @export var taut_solver_mode_label_path: NodePath
+## Experimental-clone-only HUD indicator -- shows whether the leg-trace
+## tracker (tms.gd's own --leg-trace/--leg-trace-csv= diagnostic
+## logging) is active this session. See
+## _update_leg_trace_status_readout's own comment.
+@export var leg_trace_status_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -158,6 +163,7 @@ var repeat_offender_label: Label
 var position_label: Label
 var rel_tms_label: Label
 var taut_solver_mode_label: Label
+var leg_trace_status_label: Label
 
 var _rov: Node3D
 var _tms: Node
@@ -309,6 +315,7 @@ func _ready() -> void:
 	position_label = get_node(position_label_path)
 	rel_tms_label = get_node(rel_tms_label_path)
 	taut_solver_mode_label = get_node(taut_solver_mode_label_path)
+	leg_trace_status_label = get_node(leg_trace_status_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -407,6 +414,7 @@ func _process(delta: float) -> void:
 
 	_update_clearance_readout(delta)
 	_update_taut_solver_mode_readout()
+	_update_leg_trace_status_readout()
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix) -- live tether-
@@ -586,6 +594,44 @@ func _update_taut_solver_mode_readout() -> void:
 	else:
 		taut_solver_mode_label.text = "ROUTER: NEW SOLVER -- LIVE\n%s" % clearance_line
 		taut_solver_mode_label.add_theme_color_override("font_color", TURNS_WARNING_COLOR)
+
+
+## Experimental-clone-only HUD indicator -- shows whether tms.gd's own
+## leg-trace tracker (LEG_TRACE_TRACKER_SPEC.md) is actively logging
+## this session. Pure display: reads tms.gd's own existing
+## _leg_trace_logging (set true only when --leg-trace was passed at
+## launch) and _leg_trace_csv_path (set independently, when
+## --leg-trace-csv=<path> was passed) via the same _tms.get(...)
+## reverse-reference pattern every other readout in this file already
+## uses (e.g. _update_clearance_readout's own live_clearance_meters
+## read) -- does not duplicate, recompute, or alter either flag.
+## "Active" is deliberately `_leg_trace_logging OR csv path set`, not
+## `_leg_trace_logging` alone -- matches tms.gd's own already-
+## established "is the tracer doing anything" gate (used at its own
+## _log_leg_trace/_log_leg_trace_router early-return checks), since the
+## two flags are independent (console-only, CSV-only, or both are all
+## real, valid combinations) and using only one would silently mislabel
+## a CSV-only session as "OFF" while it was actively writing.
+## "(73 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 10 header
+## column count -- a literal, not derived from tms.gd's own header
+## string (adding a queryable accessor there was judged out of scope
+## for a purely-additive HUD display task) -- update this literal by
+## hand if a future stage changes the column count.
+func _update_leg_trace_status_readout() -> void:
+	var console_active: bool = _tms.get("_leg_trace_logging")
+	var csv_path: String = _tms.get("_leg_trace_csv_path")
+	var csv_active: bool = csv_path != ""
+	if not console_active and not csv_active:
+		leg_trace_status_label.text = "TRACKER: OFF"
+		leg_trace_status_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
+		return
+
+	var status_line: String = "TRACKER: ACTIVE (73 cols)"
+	if csv_active:
+		leg_trace_status_label.text = "%s\n%s" % [status_line, csv_path]
+	else:
+		leg_trace_status_label.text = "%s\n(console only, no CSV)" % status_line
+	leg_trace_status_label.add_theme_color_override("font_color", TURNS_OK_COLOR)
 
 
 func _update_wrap_status_readout(live: float) -> void:
