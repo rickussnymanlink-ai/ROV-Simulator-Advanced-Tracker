@@ -1054,6 +1054,375 @@ ground truth instead of remaining indirect.
 
 91 (Stage 14) + 1 (`kink_nearest_sample_index`) = **92 columns**.
 
+## Stage 16 — Items 1-7 (Stage 15 follow-through + hysteresis validation groundwork) (tether-taut-route-solver clone only)
+
+Clone-only, same as Stage 11-15. Items 1-6 are diagnostic-only CSV/console
+additions in `tms.gd` (same discipline as every prior stage — additive,
+flag-gated, no routing/solver logic touched). Item 7 is a HUD-DISPLAY-ONLY
+addition in `hud_telemetry.gd` — confirmed by diff to touch zero lines of
+`tms.gd`. Item 8 (the actual hysteresis fix, `_closest_point_on_box_
+boundary_3d` and friends — real SHARED code, not diagnostic) is specified
+separately below, gated on Item 5's own real data and Snyman's explicit
+authorization (`PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s own Step 5).
+
+### Item 1 — `kink_angle_deg_pre_substep` / `kink_angle_deg_post_substep`
+
+Directly answers OPEN ITEM #7 (Stage 15's own disconfirming finding: 73%
+of big `kink_angle_deg` jumps happen with `kink_nearest_sample_index`
+completely unchanged, meaning the flanking points at a FIXED index are
+themselves relocating enough to swing the angle — mechanism unknown).
+This item narrows down WHEN in one physics frame that relocation happens.
+
+- **New columns**: `kink_angle_deg_pre_substep`, `kink_angle_deg_post_
+  substep` — the SAME angle-between-adjacent-segments formula `_leg_
+  trace_kink_angle_deg` already uses (`rad_to_deg(seg_in.angle_to(seg_
+  out))`, same 0.0001 degenerate-segment epsilon), applied to `pre_
+  substep_snapshot`/`post_substep_snapshot` at `nearest_rope_i` instead of
+  the final, fully-settled `_rope_points`. Both snapshot arrays are
+  ALREADY parameters to `_log_leg_trace_router` (already used for `leg_
+  correction_magnitude`/`correction_pre_safety_pass_magnitude`/
+  `correction_safety_pass_magnitude`, Stage 4) — zero new plumbing.
+- **New static helper, NOT a reuse of `_leg_trace_kink_angle_deg`
+  itself**: `_leg_trace_kink_angle_deg_from_points(points: PackedVector3Array,
+  nearest_i: int) -> float`, a small, independent duplicate of the same
+  5-line formula. Per this branch's own established "compute redundantly,
+  never touch shared code" rule (applied here even though `_leg_trace_
+  kink_angle_deg` is itself tracer-only, not solver code — the same
+  precedent Stage 15's own `_leg_trace_box_signed_distance`/`_leg_trace_
+  box_face_normal_local` already set: write fresh rather than reshape an
+  existing helper's signature) — this keeps Stage 3/15's own existing
+  `kink_angle_deg` column completely unaffected by this addition, zero
+  risk of an accidental behavior change to an already-shipped column.
+- **Gating**: computed inside the SAME existing `if is_driving and
+  nearest_rope_i < pre_substep_snapshot.size() and nearest_rope_i < post_
+  substep_snapshot.size() and nearest_rope_i < _rope_points.size():` block
+  Stage 4 already established (`leg_correction_magnitude`'s own bounds
+  check) — reuses that guard rather than duplicating it, plus the
+  additional `nearest_rope_i >= 1`/`nearest_rope_i <= size - 2` bounds
+  `_leg_trace_kink_angle_deg` itself already requires (an interior point
+  needs both neighbors in range). NAN otherwise, matching `kink_angle_
+  deg`'s own sentinel convention exactly.
+- **How to read the answer**: if `kink_angle_deg_pre_substep` already
+  shows the big swing relative to the PREVIOUS frame's own post-substep
+  value (i.e., the freshly-reseeded/reference-curve-driven shape is
+  already different before any correction runs this frame), that points
+  at curve construction/reseeding (Item 2, below) as the source. If pre-
+  substep stays consistent but post-substep diverges from it within the
+  SAME frame, that points at the correction/iteration loop itself
+  (`_apply_segment_wrap_correction`'s 16 substep×iteration calls, or the
+  safety pass) as the reshaping culprit.
+
+### Item 2 — `reseed_count` / `reseed_this_frame`
+
+Second, independent angle on the same open question — a full reference-
+curve regeneration is a plausible discrete-reshaping event Item 1's
+substep granularity alone might not distinguish from ordinary iterative
+correction.
+
+- **New columns**: `reseed_count` (direct, unmodified read of `_reseed_
+  count` — already a plain instance `int` on `tms.gd`, already externally
+  readable exactly the way `_debug_rope_test.gd`'s own `--rope-test-
+  jitter` mode already reads it via `_tms.get("_reseed_count")`, confirmed
+  by grep before writing this), `reseed_this_frame` (`"true"`/`"false"`,
+  a frame-to-frame diff against the previous frame's value).
+- **Computed ONCE per frame in `_log_leg_trace` (NOT in `_log_leg_trace_
+  router`), same reasoning `_leg_trace_hud_run_elapsed_seconds` itself
+  already establishes** — `_log_leg_trace_router` runs TWICE per frame
+  (once per router), so a naive diff-and-update placed there would
+  compare against a value the FIRST call already overwrote, corrupting
+  the second router's own row every single frame. New member vars: `_leg_
+  trace_prev_reseed_count: int = -1` (sentinel — never legitimately
+  negative, matching `hud_worst_clearance_meters`'s own NAN-vs-real-zero
+  sentinel discipline for a different type) and `_leg_trace_reseed_this_
+  frame: bool = false`, both updated once in `_log_leg_trace` (right after
+  the existing `hud_run_elapsed_seconds`/docked-edge block), then read
+  directly (plain member-var reads, same "stateless-enough to read twice"
+  reasoning Stage 13's Item 1/2 already used for genuinely stateless
+  values) from both router calls' own print/store_line lines.
+- Frame-level (repeated per row, same convention as `current_strength`),
+  not gated on `is_driving` — `_reseed_count` describes the ONE shared
+  `_rope_points`/reseed mechanism, not a per-router quantity.
+
+### Item 3 — absolute wall-clock session-start timestamp (console-only, NO new CSV column)
+
+Closes the residual half of the "timestamp gap" Stage 7/14 didn't reach:
+even after `hud_run_elapsed_seconds`/`hud_worst_clearance_elapsed_seconds`
+closed the ENGINE-clock correlation gap, every clock in this schema is
+still relative to process launch or undock — there is still no way to
+correlate a CSV file directly against an external tool (a screen
+recording's own timestamp, an OS-level screenshot file-modified time)
+without already knowing when the process launched.
+
+- **No new CSV column** — deliberately. A per-row absolute timestamp would
+  either be redundant with `elapsed_time_seconds` (same information, just
+  offset) or, if genuinely refreshed per row, would risk a naive CSV
+  reader treating a leading `#`-comment header row as data. Console-only
+  avoids both problems entirely.
+- **New console line, `[LEG_TRACE_SESSION_START]`, printed exactly once
+  per activation** (launch-time `--leg-trace`/`--leg-trace-csv=` in
+  `_ready()`, or the runtime F9 toggle's own "turning ON" branch in
+  `_toggle_leg_trace_logging`) — `unix_time=%.3f` (`Time.get_unix_time_
+  from_system()`, ALREADY used elsewhere in this exact file for the
+  runtime-toggle CSV filename itself, confirmed by grep, not a new API
+  introduced by this stage) plus `datetime_utc=%s`
+  (`Time.get_datetime_string_from_unix_time(unix_time, true)`), and the
+  resolved `_leg_trace_csv_path` (or `"console-only"` if none) for
+  completeness in the same line.
+- Gated by the same `_leg_trace_logging or _leg_trace_csv_file != null`
+  check `_update_leg_trace_status_readout` (HUD) already uses to decide
+  "is the tracker doing anything" — printed once per activation, not
+  once per frame, so it costs nothing ongoing and cannot spam the console.
+
+### Item 4 — `[POST_PENETRATION]` console tag
+
+Closes OPEN ITEM #5's own residual gap (`live_clearance_meters`/`live_
+clearance_surface_meters`, Stage 8/9, already measure the real rendered
+rope against every member including posts — but nothing calls this out
+for posts SPECIFICALLY, and no real flight has yet caught a negative
+reading against one; the existing 40,000+-row CSVs would need an
+after-the-fact filter to even notice if one occurred).
+
+- **New warning line, mirroring `[TENSION_STARVATION]`'s own exact
+  pattern** (Stage 2): fires whenever `_leg_trace_live_clearance_meters -
+  tether_tube_radius` (i.e. the already-computed `live_clearance_surface_
+  meters` value) is `< 0.0` AND the member it's against
+  (`_leg_trace_live_clearance_member_name`) resolves, via the already-
+  existing `_leg_trace_find_member` helper (Stage 3), to a member whose
+  `is_plate_like` is `false` — this system's own existing definition of
+  "post-shaped" (`_closest_point_on_box_boundary_3d`'s own "Post-like (or
+  non-plate) members" branch comment).
+- **Computed and printed ONCE per frame, in `_log_leg_trace`** (right
+  after Stage 8's own `_leg_trace_live_clearance_meters`/`_leg_trace_
+  live_clearance_member_name` finalize for the frame), not per leg/per
+  router — same "once per frame not per leg" convention `live_clearance_
+  meters` itself already establishes, avoiding duplicate warnings for the
+  same event.
+- Format: `[POST_PENETRATION] frame_index=%d t=%.3fs member=%s live_
+  clearance_surface_meters=%.4f` — everything a reader needs to jump
+  straight to the right CSV row, same self-sufficiency `[TENSION_
+  STARVATION]`'s own line already provides.
+
+### Item 5 — `would_be_chosen_wide_axis_with_hysteresis` (shadow diagnostic — validates Item 8's own M value BEFORE Item 8 exists)
+
+The whole point of this column: let a real headless/flight capture
+validate (or invalidate) `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s candidate
+`M = 0.001` BEFORE any shared routing code is touched, entirely from the
+diagnostic-only side. Deliberately does NOT read any real hysteresis
+state (none exists until Item 8 ships) — a fully independent, redundant
+shadow computation.
+
+- **New column**: `would_be_chosen_wide_axis_with_hysteresis`
+  (`"x"`/`"y"`/`"z"`/`"NONE"`), plate-only, same NAN/`"NONE"` sentinel
+  convention Stage 10's own `chosen_wide_axis` already uses for non-plate
+  legs.
+- **Reuses Stage 10's own existing locals** (`leg_trace_wide_axis_a`,
+  `leg_trace_wide_axis_b`, `leg_trace_path_by_axis`) computed inside the
+  SAME `if member["is_plate_like"]:` block Stage 10 already added — zero
+  new geometry computation, purely a new decision layered on values
+  already there.
+- **New tracer-only state**: `_leg_trace_wide_axis_hysteresis_shadow:
+  Dictionary` (`member_name -> {"axis": int, "frame_index": int}`), member-
+  keyed (NOT leg_id-keyed) — deliberately mirrors `PLATE_TIEBREAK_
+  HYSTERESIS_DESIGN.md`'s own Step 3 keying choice exactly (member
+  identity is the stable, meaningful key; leg_id is not, and the whole
+  point of this shadow column is previewing what Item 8's real per-
+  member mechanism will do) rather than following the tracer's own
+  Stage 6 `leg_id`-keyed convention.
+- **Once-per-frame-per-member resolution, replicated even in this
+  shadow/diagnostic version** — `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s
+  own Step 3 explicitly warns that resolving hysteresis independently at
+  every call site (here: every LEG row touching the same member this
+  frame, since DEFAULT's own known same-member-4x-duplicate quirk means
+  up to 4 rows can share one member in one frame) would let the cached
+  "prior" value drift within a single frame before any real external
+  input changed, corrupting the whole point of frame-to-frame memory.
+  Fix: the dictionary entry carries its own `frame_index` — on each leg
+  row, if the stored entry's `frame_index` already equals THIS frame's
+  `frame_index`, reuse its cached `axis` as-is (already resolved this
+  frame by an earlier leg row on the same member) rather than re-running
+  the prior-vs-fresh comparison a second time; only the FIRST leg row to
+  touch a given member each frame actually resolves and writes.
+- **Formula, identical to `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s own
+  Step 3 pseudocode**: no prior entry (or prior frame_index too stale —
+  reuses `LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES` (20) as the same "gap this
+  large means a fresh start, not a continuation" boundary Stage 6 already
+  established, rather than inventing a second gap constant) → `resolved
+  = fresh_axis`. Otherwise → switch to the other axis only if `abs(path_
+  by_axis[alt_axis]) < abs(path_by_axis[prior_axis]) - M * path_
+  direction_local.length()`, else stay at `prior_axis`. `M` is a new
+  constant, `WIDE_AXIS_HYSTERESIS_MARGIN_FRACTION` — set to the design
+  doc's own candidate `0.001` for this shadow diagnostic's first data
+  collection pass; Item 8 (below) re-validates this exact value against
+  real captured data before deciding whether to ship it, a different
+  value, or stop.
+- Does not create, read, or write any state Item 8 will later use as its
+  own real `_wide_axis_hysteresis_state` — completely parallel, disposable
+  tracer-only bookkeeping, exactly as diagnostic-only code on this branch
+  always is.
+
+### Item 6 — `command_line_args` (test/harness provenance)
+
+Closes a minor but real gap: no column currently self-documents which CLI
+harness/flags produced a given CSV — a reader has to infer from column
+patterns (e.g. "sees `tms_payout_state` values, so this wasn't `--rope-
+test`") or already know from the session's own notes.
+
+- **New column**: `command_line_args` — `" ".join(OS.get_cmdline_user_
+  args())`, the same `OS.get_cmdline_user_args()` API `_debug_rope_test.gd`
+  already uses for its own arg parsing (confirmed by grep, not a new
+  pattern) — i.e. only the flags after `--` (`--rope-test`, `--rope-test-
+  offset=...`, etc.), not the full engine command line (`--headless
+  --path .` and friends), which would be noise repeated unchanged on
+  every single row regardless of test scenario.
+- Frame-level, computed independently inside `_log_leg_trace_router`
+  itself (a plain, stateless read — same "safe to compute twice a frame"
+  reasoning Stage 13's Item 1/2 already established), logged once per
+  frame per router, repeated across every leg row that frame — same
+  convention `current_strength` already uses.
+
+### Item 7 — HUD-only smoothed kink display (`KinkSmoothedLabel`) — NO tms.gd changes
+
+Cosmetic only. The raw `kink_angle_deg` CSV column (Stage 3/15) remains
+completely unsmoothed and unchanged — this item only affects what an
+operator sees live on screen, in `hud_telemetry.gd`, and is confirmed via
+`git diff` to touch zero lines of `tms.gd`.
+
+- **Independent, redundant computation — NOT a read of any tms.gd leg-
+  trace/tracer state** (the tracer's own per-leg `kink_angle_deg` locals
+  only exist inside `_log_leg_trace_router`, gated behind `--leg-trace`,
+  and are never stored in an externally-readable member var — reading
+  them from the HUD would require a NEW tms.gd change, which this item's
+  own brief explicitly forbids). Instead, `hud_telemetry.gd` reads `_tms.
+  get("_rope_points")` directly (already externally readable — confirmed
+  the same way `_debug_rope_test.gd`'s own `--rope-test-incremental-
+  payout` mode already does this) and computes the exact same `max_kink_
+  angle_deg` formula that mode already uses (`rad_to_deg(seg_in.angle_to(
+  seg_out))` over every interior point, 0.0001 degenerate-segment epsilon,
+  `maxf` running maximum) — a byte-for-byte reuse of an established
+  formula, not a new one, just relocated to a different reader.
+- **New state, `hud_telemetry.gd` only**: `_smoothed_kink_angle_deg: float
+  = 0.0`, updated every `_process(delta)` via standard exponential
+  smoothing (`alpha = 1.0 - exp(-delta / KINK_SMOOTHING_TAU_SECONDS)`,
+  `_smoothed_kink_angle_deg = lerpf(_smoothed_kink_angle_deg, raw_max_
+  kink_angle_deg, alpha)`) — frame-rate-independent (unlike a fixed-alpha
+  lerp, which would smooth differently at 30fps vs 144fps), same rationale
+  every real-time filter on this branch already follows.
+  `KINK_SMOOTHING_TAU_SECONDS` new constant, `1.0` (a 1-second time
+  constant — smooths away the sub-second single-frame spikes Stage 15's
+  own investigation found without lagging so far behind that a genuine,
+  sustained new kink severity takes many seconds to show up).
+- **New label, `KinkSmoothedLabel`**, added to `scenes/main.tscn` as a
+  sibling of the existing `HUD/Control` telemetry labels (same `layout_
+  mode = 1`, offset-based positioning, `theme_override_font_sizes/
+  font_size = 16` convention every label in that column already uses),
+  placed directly below `LegTraceStatusLabel` (the last label in that
+  column) rather than overlapping or requiring a new column of its own.
+  `@export var kink_smoothed_label_path: NodePath` + `get_node()` in
+  `_ready()`, matching every other label's own exact wiring pattern —
+  no programmatic (`Label.new()`/`add_child()`) node creation, since that
+  would be a novel pattern nothing else in this HUD script uses.
+  Text: `"KINK (smoothed): %.1fdeg"`, shown only while the leg-trace
+  tracker itself is active (reads `_tms.get("_leg_trace_logging")` /
+  `_tms.get("_leg_trace_csv_path")`, same "is the tracker doing anything"
+  check `_update_leg_trace_status_readout` already uses) — dimmed/hidden
+  text otherwise, since `_rope_points` reads as a stale or default value
+  when the tracker (and thus the whole diagnostic display) isn't
+  meaningfully active. Label text updated inside the SAME `_update_leg_
+  trace_status_readout` this HUD script already calls per frame for the
+  tracker status line, not a new standalone `_process` hook — reuses an
+  existing per-frame call site rather than adding a second one for a
+  closely related concern.
+
+### Column count (Items 1-6; Item 7 adds zero CSV columns)
+
+92 (Stage 15) + 2 (Item 1) + 2 (Item 2) + 0 (Item 3, console-only) + 0
+(Item 4, console-only) + 1 (Item 5) + 1 (Item 6) = **98 columns**.
+
+## Stage 16, Item 8 — the real hysteresis fix (⚠ SHARED CODE — `_closest_point_on_box_boundary_3d` and callers, DEFAULT + NEW_SOLVER)
+
+**Authorized explicitly by Snyman, naming `PLATE_TIEBREAK_HYSTERESIS_
+DESIGN.md`'s own Step 5 — not diagnostic logging, a real simulation-
+behavior change.** Implements that document's own Step 3 mechanism
+precisely, gated on Item 5's own real shadow data confirming (or
+correcting) the candidate `M = 0.001`. If Item 5's real data instead
+reveals a problem with the design, implementation STOPS here and reports
+back rather than shipping a known-flawed value — see the handoff report
+for which outcome actually occurred.
+
+- **New instance state**: `var _wide_axis_hysteresis_state: Dictionary =
+  {}` on `TMS` itself — real routing state, not tracer-only — keyed by
+  member name, same shape/reasoning as the existing `_phase_a_drop_grace_
+  streak: Dictionary` precedent (member-keyed persistent cross-call
+  state), per the design doc's own Step 3.
+- **Once-per-frame resolution pass in `_simulate_rope`**, inserted
+  immediately after `wrap_candidates` is built (`_build_wrap_candidates()`)
+  and BEFORE the first of the three real consumers runs
+  (`_apply_wrap_correction_to_curve`, called on `reference_curve`) — every
+  consumer this frame sees the same already-resolved answer, instead of
+  the shared dictionary being read/rewritten up to 18x within one frame
+  (`_apply_segment_wrap_correction` alone calls the box-boundary function
+  8 (`ROPE_SUBSTEP_COUNT`) × 2 (`ROPE_SUBSTEP_CONSTRAINT_ITERATIONS`) = 16
+  times per frame, confirmed by reading the comment already documenting
+  this at that call site). Uses `global_transform.basis * (end - anchor)`
+  (the function's own `anchor`/`end` parameters, mathematically identical
+  to every real call site's own `_rope_points[ROPE_POINT_COUNT - 1] -
+  _rope_points[0]` since both endpoints are always pinned to anchor/end —
+  confirmed by reading, computed once here rather than depending on `_rope_
+  points`' own in-progress state at this point in the frame). Members no
+  longer engaged this frame (absent from `wrap_candidates`, or not `is_
+  plate_like`) have their entry erased, same "removed the moment it's no
+  longer relevant" convention `_phase_a_drop_grace_streak` already uses.
+- **Threading**: `_closest_point_on_box_boundary_3d` gains one new trailing
+  parameter, `resolved_wide_axis: int = -1` (sentinel: "not supplied, fall
+  back to computing fresh" — preserves exact current behavior for the
+  handful of routing-side call sites this task does NOT touch, per the
+  design doc's own Step 5 authorization list: `_try_live_clearance_
+  triggered_insertion`, `_first_crossing_in_segment`, `_bounded_plate_
+  via_point_insertion`, `_compute_exit_point_3d` all keep calling with the
+  default and are byte-identical to before). When `is_plate_like` and
+  `resolved_wide_axis != -1`, BOTH `chosen_wide_axis` (decisive-edge
+  branch) and `chosen_axis` (fallback/corner branch) are set directly to
+  it, skipping their own fresh-computation formulas entirely — matches the
+  design doc's own observation that these two are already forced identical
+  on every live call site once `path_direction_local` is supplied, so
+  hysteresis only needs to override this ONE shared decision.
+  `_compute_segment_wrap_correction` gains the same new trailing parameter,
+  threaded straight through to its own `_closest_point_on_box_boundary_3d`
+  call. **`chosen_wide_margin` needs NO change** — verified by reading:
+  it is already `minf(margin_by_axis[wide_axis_a], margin_by_axis[wide_
+  axis_b])`, independent of which axis the tie-break picks, so hysteresis
+  overriding the CHOSEN axis cannot desync it from the margin value already
+  used for the blend-zone decision (the design doc's own Step 3 flagged
+  this as a required correctness check, not an assumed-safe skip — checked
+  and confirmed genuinely already safe, not fixed because nothing needed
+  fixing).
+- **Call-site updates (exactly the design doc's own Step 5 list, nothing
+  beyond it)**: `_apply_segment_wrap_correction` (1 call site),
+  `_apply_wrap_safety_pass` (3 call sites — confirmed by reading, not the
+  1 the design doc's own prose implied; its own Step 3 narrative describes
+  the FUNCTION as one call site in the call-graph sense, but the function
+  body itself calls `_closest_point_on_box_boundary_3d` three separate
+  times for three different sub-passes, all three updated identically),
+  `_apply_wrap_correction_to_curve` (1 call site) — each looks up `_wide_
+  axis_hysteresis_state.get(member["name"], -1)` (only when `member["is_
+  plate_like"]` — `-1` unconditionally otherwise, matching the sentinel's
+  own "not applicable" meaning) and passes it down instead of leaving the
+  static chain to derive `chosen_wide_axis`/`chosen_axis` internally.
+- **NOT touched** (per the design doc's own explicit exclusion, this
+  branch's standing rule requiring separate, more elevated authorization):
+  `_find_via_points`, `_first_crossing_in_segment`.
+
+### Item 8 verification (mandatory five-pass, per this task's own instruction — shared-code change, not diagnostic logging)
+
+Reported in full in the handoff report for this task, not duplicated here
+— this section exists so a future reader knows the five-pass discipline
+was applied to Item 8 specifically (build; adversarial recheck via a
+genuinely different method than used during implementation; regression
+battery confirming zero unintended change to non-tie scenarios; the real
+45°-diagonal repro's own BEFORE/AFTER `chosen_wide_axis` flip-rate,
+measured, not assumed; a fresh audit re-deriving every number from
+scratch) before this item was considered done.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)

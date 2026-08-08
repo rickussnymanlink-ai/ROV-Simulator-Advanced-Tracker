@@ -1420,6 +1420,30 @@ var _leg_trace_prev_docked: bool = true
 ## every call site.
 var _leg_trace_live_clearance_meters: float = INF
 var _leg_trace_live_clearance_member_name: String = ""
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 2 -- reseed_count/reseed_
+## this_frame. Computed ONCE per frame in _log_leg_trace (not in _log_
+## leg_trace_router, which runs twice per frame -- see that stage's own
+## spec section for why a naive diff placed there would corrupt the
+## second router's own row). -1 sentinel for _leg_trace_prev_reseed_
+## count -- _reseed_count itself never legitimately goes negative, same
+## "impossible real value as first-frame sentinel" convention this
+## schema already uses elsewhere for different types.
+var _leg_trace_prev_reseed_count: int = -1
+var _leg_trace_reseed_this_frame: bool = false
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 5 -- would_be_chosen_wide_
+## axis_with_hysteresis shadow diagnostic. Member-keyed (NOT leg_id-keyed
+## -- see that stage's own spec section for why), value is {"axis": int,
+## "frame_index": int} so a member touched by multiple duplicate legs the
+## same frame (DEFAULT's own known quirk) resolves once and every other
+## leg row that frame reuses the cached result instead of re-deriving it
+## against an already-this-frame-mutated "prior".
+var _leg_trace_wide_axis_hysteresis_shadow: Dictionary = {}
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 5's own shadow M -- see that
+## stage's own spec section for the derivation (PLATE_TIEBREAK_HYSTERESIS_
+## DESIGN.md Step 2's candidate 0.001, a fraction of path_direction_
+## local's own magnitude, re-validated against real captured data before
+## Item 8 decides whether to actually ship this value).
+const WIDE_AXIS_HYSTERESIS_MARGIN_FRACTION: float = 0.001
 ## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- converged's own epsilon. Grepped
 ## for an existing solver convergence-epsilon before adding this (matches
 ## every prior stage's own "check before assuming" discipline) -- no such
@@ -1578,6 +1602,8 @@ func _ready() -> void:
 			_leg_trace_csv_file.flush()
 		else:
 			push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
+	if _leg_trace_logging or _leg_trace_csv_file != null:
+		_leg_trace_print_session_start()
 	_base_platform_collision = get_node("BasePlatformCollision")
 	_rov_rid = (_rov as CollisionObject3D).get_rid()
 	_seabed_rid = (get_node(seabed_path) as CollisionObject3D).get_rid()
@@ -1709,7 +1735,7 @@ func _ready() -> void:
 ## function is a pure extraction of that literal, not a new column
 ## change.
 func _leg_trace_csv_header_string() -> String:
-	return "router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,kink_nearest_sample_index,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude,kink_angle_delta_deg,kink_angle_oscillation_range_deg,hud_run_elapsed_seconds,live_clearance_meters,live_clearance_member_name,live_clearance_surface_meters,wide_axis_a_margin,wide_axis_b_margin,margin_difference,chosen_wide_axis,path_along_wide_axis_a,path_along_wide_axis_b,rov_position_x,rov_position_y,rov_position_z,rov_heading_deg,rov_pitch_deg,rov_roll_deg,tms_commanded_tether_length_meters,tms_payout_state,tms_winch_speed,margin_x,margin_y,margin_z,leg_allocated_length_delta,total_allocated_length_all_legs,length_conservation_error,hud_worst_clearance_meters,hud_worst_clearance_member,hud_worst_clearance_elapsed_seconds"
+	return "router,leg_id,frame_index,elapsed_time_seconds,current_strength,current_direction_degrees,rov_velocity_x,rov_velocity_y,rov_velocity_z,rov_velocity_magnitude,member_id,via_point_world_x,via_point_world_y,via_point_world_z,via_point_local_x,via_point_local_y,via_point_local_z,boundary_classification,penetration_depth_meters,leg_straight_line_distance,leg_allocated_length,tension_deficit,entry_angle_deg,departure_angle_deg,kink_angle_deg,kink_nearest_sample_index,collision_normal_dot,margin_to_threshold,physics_dt,solver_iteration_count,max_correction_this_iteration,converged,hit_iteration_cap,leg_correction_magnitude,correction_pre_safety_pass_magnitude,correction_safety_pass_magnitude,implicit_verlet_velocity_x,implicit_verlet_velocity_y,implicit_verlet_velocity_z,implicit_verlet_velocity_magnitude,tunneling_risk_displacement_meters,tunneling_risk_thinnest_dimension_meters,tunneling_risk_ratio,segment_residual_error_meters,segment_overstretch_pct,via_point_set_signature,insert_remove_reason,is_grace_bridging,grace_remaining_ms,contact_multiplicity,cumulative_correction_applied_x,cumulative_correction_applied_y,cumulative_correction_applied_z,cumulative_correction_applied_magnitude,position_delta_x,position_delta_y,position_delta_z,position_delta_magnitude,estimated_current_acceleration_x,estimated_current_acceleration_y,estimated_current_acceleration_z,estimated_current_acceleration_magnitude,kink_angle_delta_deg,kink_angle_oscillation_range_deg,hud_run_elapsed_seconds,live_clearance_meters,live_clearance_member_name,live_clearance_surface_meters,wide_axis_a_margin,wide_axis_b_margin,margin_difference,chosen_wide_axis,path_along_wide_axis_a,path_along_wide_axis_b,rov_position_x,rov_position_y,rov_position_z,rov_heading_deg,rov_pitch_deg,rov_roll_deg,tms_commanded_tether_length_meters,tms_payout_state,tms_winch_speed,margin_x,margin_y,margin_z,leg_allocated_length_delta,total_allocated_length_all_legs,length_conservation_error,hud_worst_clearance_meters,hud_worst_clearance_member,hud_worst_clearance_elapsed_seconds,kink_angle_deg_pre_substep,kink_angle_deg_post_substep,reseed_count,reseed_this_frame,would_be_chosen_wide_axis_with_hysteresis,command_line_args"
 
 
 ## Runtime keyboard toggle for the leg-trace tracker (toggle_leg_trace_
@@ -1786,6 +1812,25 @@ func _toggle_leg_trace_logging() -> void:
 	else:
 		push_warning("tms.gd: could not open leg-trace CSV at %s (error %d) -- this session will not be logged to CSV" % [_leg_trace_csv_path, FileAccess.get_open_error()])
 	_leg_trace_logging = true
+	_leg_trace_print_session_start()
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 3 -- absolute wall-clock
+## session-start timestamp, console-only, NO new CSV column (see this
+## stage's own spec section for why: a per-row timestamp would either be
+## redundant with elapsed_time_seconds or risk a naive CSV reader
+## mistaking a leading comment line for the header). Time.get_unix_time_
+## from_system() is ALREADY used elsewhere in this exact file (the
+## runtime-toggle CSV filename itself, _toggle_leg_trace_logging above) --
+## not a new API introduced by this stage. Printed once per activation
+## (launch-time _ready() and the runtime F9 toggle's own "turning ON"
+## branch both call this), not once per frame, so it costs nothing
+## ongoing.
+func _leg_trace_print_session_start() -> void:
+	var unix_time: float = Time.get_unix_time_from_system()
+	var datetime_utc: String = Time.get_datetime_string_from_unix_time(int(unix_time), true)
+	var csv_path_label: String = _leg_trace_csv_path if _leg_trace_csv_path != "" else "console-only"
+	print("[LEG_TRACE_SESSION_START] unix_time=%.3f datetime_utc=%s csv_path=%s" % [unix_time, datetime_utc, csv_path_label])
 
 
 func _process(delta: float) -> void:
@@ -3372,6 +3417,14 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	if _leg_trace_prev_docked and not docked_now:
 		_leg_trace_hud_run_elapsed_seconds = 0.0
 	_leg_trace_prev_docked = docked_now
+	## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 2 -- reseed_count/reseed_
+	## this_frame. Computed ONCE here (not in _log_leg_trace_router, which
+	## runs twice per frame -- see this stage's own spec section for why
+	## a naive diff placed there would corrupt the second router's own
+	## row). _reseed_count is a plain, already-existing instance int, read
+	## directly -- not a new value, just a new exposure of one.
+	_leg_trace_reseed_this_frame = _leg_trace_prev_reseed_count != -1 and _reseed_count != _leg_trace_prev_reseed_count
+	_leg_trace_prev_reseed_count = _reseed_count
 	## LEG_TRACE_TRACKER_SPEC.md Stage 8 -- live_clearance_meters/
 	## live_clearance_member_name. REDUNDANT recomputation, NOT a read of
 	## the cached live_clearance_meters member var -- see this stage's
@@ -3397,6 +3450,26 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 			if leg_trace_clearance_value < _leg_trace_live_clearance_meters:
 				_leg_trace_live_clearance_meters = leg_trace_clearance_value
 				_leg_trace_live_clearance_member_name = leg_trace_clearance_member["name"]
+	## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 4 -- [POST_PENETRATION]
+	## console tag, mirroring [TENSION_STARVATION]'s own exact pattern
+	## (Stage 2). Computed/printed ONCE per frame here (same "once per
+	## frame not per leg" convention live_clearance_meters itself already
+	## establishes), not per leg/per router, to avoid duplicate warnings
+	## for the same event. "Post-shaped" = this system's own existing
+	## is_plate_like == false definition (_closest_point_on_box_boundary_
+	## 3d's own "Post-like (or non-plate) members" branch), looked up via
+	## the already-existing _leg_trace_find_member helper (Stage 3) --
+	## empty Dictionary (member not found / member_name == "") is falsy
+	## for .get("is_plate_like", true) below, so a "no member" case reads
+	## as NOT post-shaped and is correctly skipped rather than misfiring.
+	if _leg_trace_logging and _leg_trace_live_clearance_member_name != "":
+		var leg_trace_post_check_surface_meters: float = _leg_trace_live_clearance_meters - tether_tube_radius
+		if leg_trace_post_check_surface_meters < 0.0:
+			var leg_trace_post_check_member: Dictionary = _leg_trace_find_member(_leg_trace_live_clearance_member_name)
+			if not leg_trace_post_check_member.is_empty() and not bool(leg_trace_post_check_member.get("is_plate_like", true)):
+				print("[POST_PENETRATION] frame_index=%d t=%.3fs member=%s live_clearance_surface_meters=%.4f" % [
+					frame_index, elapsed_time_seconds, _leg_trace_live_clearance_member_name, leg_trace_post_check_surface_meters,
+				])
 	## LEG_TRACE_TRACKER_SPEC.md Stage 9 -- live_clearance_surface_meters
 	## is computed inline at the print/store_line call sites below as
 	## `_leg_trace_live_clearance_meters - tether_tube_radius`, not a
@@ -3715,6 +3788,32 @@ func _leg_trace_kink_angle_deg(nearest_i: int, is_driving: bool) -> float:
 		return NAN
 	var seg_in: Vector3 = _rope_points[nearest_i] - _rope_points[nearest_i - 1]
 	var seg_out: Vector3 = _rope_points[nearest_i + 1] - _rope_points[nearest_i]
+	if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
+		return NAN
+	return rad_to_deg(seg_in.angle_to(seg_out))
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 1 -- kink_angle_deg_pre_
+## substep/kink_angle_deg_post_substep. A deliberately SEPARATE, freshly-
+## written duplicate of _leg_trace_kink_angle_deg's own formula (rather
+## than adding a "which points array" parameter to that existing,
+## already-shipped function) -- same "compute redundantly instead of
+## touching shared code" rule this branch applies even to its own tracer-
+## internal helpers (Stage 15's _leg_trace_box_signed_distance/_leg_
+## trace_box_face_normal_local already set this precedent), so this
+## addition carries zero risk of an accidental behavior change to Stage
+## 3/15's own existing kink_angle_deg column. Static + points-array
+## parameter (not tied to _rope_points specifically) so the identical
+## formula can run against pre_substep_snapshot and post_substep_snapshot
+## alike from the same call site. is_driving/bounds gating is the
+## CALLER's responsibility (mirrors _leg_trace_kink_angle_deg's own
+## nearest_i bounds check, done once by the caller for both pre and post
+## rather than duplicated inside this static twice).
+static func _leg_trace_kink_angle_deg_from_points(points: PackedVector3Array, nearest_i: int) -> float:
+	if points.size() < 3 or nearest_i < 1 or nearest_i > points.size() - 2:
+		return NAN
+	var seg_in: Vector3 = points[nearest_i] - points[nearest_i - 1]
+	var seg_out: Vector3 = points[nearest_i + 1] - points[nearest_i]
 	if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
 		return NAN
 	return rad_to_deg(seg_in.angle_to(seg_out))
@@ -4108,6 +4207,14 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 	## or a pure derivation of one, so computing it twice a frame (once
 	## per router call) is idempotent. See this stage's own spec
 	## section for the full design/rationale on each field.
+	## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 6 -- command_line_args.
+	## Only the flags after "--" (OS.get_cmdline_user_args(), the same API
+	## _debug_rope_test.gd's own arg parsing already uses), not the full
+	## engine command line -- avoids repeating unchanging engine-launch
+	## noise on every single row. Stateless, safe to compute twice a frame
+	## (once per router call), same reasoning every other Stage 13+
+	## frame-level field here already uses.
+	var command_line_args: String = " ".join(OS.get_cmdline_user_args())
 	var rov_position: Vector3 = _rov.global_position
 	var rov_heading_deg: float = RovState.heading_degrees
 	var rov_pitch_deg: float = RovState.pitch_degrees
@@ -4186,6 +4293,13 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		## check but NOT additionally gated on kink_angle_deg's own
 		## separate degenerate-segment NAN case.
 		var kink_nearest_sample_index: float = NAN
+		## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 1 -- kink_angle_deg
+		## computed at the pre-/post-substep snapshots instead of the
+		## final, fully-settled _rope_points -- see that stage's own spec
+		## section for how this narrows down OPEN ITEM #7. Same NAN
+		## sentinel/is_driving gating as kink_angle_deg itself.
+		var kink_angle_deg_pre_substep: float = NAN
+		var kink_angle_deg_post_substep: float = NAN
 		var collision_normal_dot: float = NAN
 		var margin_to_threshold: float = NAN
 		## LEG_TRACE_TRACKER_SPEC.md Stage 13, Item 4 -- generalizes Stage
@@ -4206,6 +4320,11 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var chosen_wide_axis: String = "NONE"
 		var path_along_wide_axis_a: float = NAN
 		var path_along_wide_axis_b: float = NAN
+		## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 5 -- shadow hysteresis
+		## diagnostic. "NONE" sentinel for any leg not bound to an is_
+		## plate_like member, same convention every Stage 10+ plate-only
+		## field already uses.
+		var would_be_chosen_wide_axis_with_hysteresis: String = "NONE"
 		var leg_correction_magnitude: float = NAN
 		var correction_pre_safety_pass_magnitude: float = NAN
 		var correction_safety_pass_magnitude: float = NAN
@@ -4298,6 +4417,57 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 						1: chosen_wide_axis = "y"
 						_: chosen_wide_axis = "z"
 
+					## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 5 -- shadow
+					## hysteresis diagnostic. Reuses leg_trace_wide_axis_a/b,
+					## leg_trace_path_by_axis, leg_trace_escape_dir_local,
+					## path_along_wide_axis_a/b, all already computed just
+					## above for chosen_wide_axis -- no new geometry, only a
+					## new decision layered on top. Skipped (stays "NONE")
+					## when leg_trace_escape_dir_local is exactly zero, same
+					## degenerate case the real tie-break formula already
+					## has no meaningful signal for.
+					if leg_trace_escape_dir_local != Vector3.ZERO:
+						var leg_trace_shadow_member_name: String = member["name"]
+						var leg_trace_fresh_axis_index: int = leg_trace_wide_axis_a if path_along_wide_axis_a <= path_along_wide_axis_b else leg_trace_wide_axis_b
+						var leg_trace_shadow_entry: Dictionary = _leg_trace_wide_axis_hysteresis_shadow.get(leg_trace_shadow_member_name, {})
+						var leg_trace_shadow_prev_frame: int = int(leg_trace_shadow_entry.get("frame_index", -999999)) if not leg_trace_shadow_entry.is_empty() else -999999
+						var leg_trace_resolved_axis_index: int
+						if leg_trace_shadow_entry.is_empty() or (frame_index - leg_trace_shadow_prev_frame) > LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES:
+							## First time this member has ever been seen, or
+							## the gap since it was last seen is large enough
+							## to treat as a fresh start (same
+							## LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES boundary
+							## Stage 6 already established for the same
+							## "continuation vs. fresh start" question).
+							leg_trace_resolved_axis_index = leg_trace_fresh_axis_index
+						elif leg_trace_shadow_prev_frame == frame_index:
+							## Already resolved THIS exact frame by an
+							## earlier leg row touching the same member
+							## (DEFAULT's own known same-member-4x-duplicate
+							## quirk) -- reuse as-is rather than re-running
+							## the comparison against an already-this-frame-
+							## mutated "prior", per this stage's own spec
+							## section.
+							leg_trace_resolved_axis_index = int(leg_trace_shadow_entry["axis"])
+						else:
+							## Real per-choice hysteresis, PLATE_TIEBREAK_
+							## HYSTERESIS_DESIGN.md's own Step 3 formula:
+							## only switch away from the prior choice when
+							## the alternative axis clears a relative
+							## deadband, not on any smaller difference.
+							var leg_trace_prior_axis_index: int = int(leg_trace_shadow_entry["axis"])
+							var leg_trace_alt_axis_index: int = leg_trace_wide_axis_b if leg_trace_prior_axis_index == leg_trace_wide_axis_a else leg_trace_wide_axis_a
+							var leg_trace_deadband: float = WIDE_AXIS_HYSTERESIS_MARGIN_FRACTION * leg_trace_escape_dir_local.length()
+							if absf(leg_trace_path_by_axis[leg_trace_alt_axis_index]) < absf(leg_trace_path_by_axis[leg_trace_prior_axis_index]) - leg_trace_deadband:
+								leg_trace_resolved_axis_index = leg_trace_alt_axis_index
+							else:
+								leg_trace_resolved_axis_index = leg_trace_prior_axis_index
+						_leg_trace_wide_axis_hysteresis_shadow[leg_trace_shadow_member_name] = {"axis": leg_trace_resolved_axis_index, "frame_index": frame_index}
+						match leg_trace_resolved_axis_index:
+							0: would_be_chosen_wide_axis_with_hysteresis = "x"
+							1: would_be_chosen_wide_axis_with_hysteresis = "y"
+							_: would_be_chosen_wide_axis_with_hysteresis = "z"
+
 				## Face normal -- box-local -> world (member's own
 				## transform, rotation only) -> TMS-local (this node's own
 				## global_transform, rotation only) -- matching space with
@@ -4350,6 +4520,13 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 					leg_correction_magnitude = pre_pt.distance_to(final_pt)
 					correction_pre_safety_pass_magnitude = pre_pt.distance_to(post_pt)
 					correction_safety_pass_magnitude = post_pt.distance_to(final_pt)
+					## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 1 -- see
+					## this stage's own spec section for how comparing
+					## these two against each other and against the
+					## PREVIOUS frame's own kink_angle_deg narrows down
+					## OPEN ITEM #7.
+					kink_angle_deg_pre_substep = _leg_trace_kink_angle_deg_from_points(pre_substep_snapshot, nearest_rope_i)
+					kink_angle_deg_post_substep = _leg_trace_kink_angle_deg_from_points(post_substep_snapshot, nearest_rope_i)
 
 				if is_driving and _leg_trace_prev_rope_points_valid and nearest_rope_i < _leg_trace_prev_rope_points.size() and nearest_rope_i < _rope_points.size():
 					var raw_displacement: Vector3 = _rope_points[nearest_rope_i] - _leg_trace_prev_rope_points[nearest_rope_i]
@@ -4494,7 +4671,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		_leg_trace_prev_leg_allocated_length_frame_index[leg_id] = frame_index
 
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f kink_nearest_sample_index=%.0f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f kink_angle_delta_deg=%.4f kink_angle_oscillation_range_deg=%.4f hud_run_elapsed_seconds=%.4f live_clearance_meters=%.4f live_clearance_member_name=%s live_clearance_surface_meters=%.4f wide_axis_a_margin=%.4f wide_axis_b_margin=%.4f margin_difference=%.4f chosen_wide_axis=%s path_along_wide_axis_a=%.4f path_along_wide_axis_b=%.4f rov_position=(%.4f,%.4f,%.4f) rov_heading_deg=%.2f rov_pitch_deg=%.2f rov_roll_deg=%.2f tms_commanded_tether_length_meters=%.4f tms_payout_state=%s tms_winch_speed=%.4f margin_x=%.4f margin_y=%.4f margin_z=%.4f leg_allocated_length_delta=%.4f total_allocated_length_all_legs=%.4f length_conservation_error=%.4f hud_worst_clearance_meters=%.4f hud_worst_clearance_member=%s hud_worst_clearance_elapsed_seconds=%.4f" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f kink_nearest_sample_index=%.0f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f kink_angle_delta_deg=%.4f kink_angle_oscillation_range_deg=%.4f hud_run_elapsed_seconds=%.4f live_clearance_meters=%.4f live_clearance_member_name=%s live_clearance_surface_meters=%.4f wide_axis_a_margin=%.4f wide_axis_b_margin=%.4f margin_difference=%.4f chosen_wide_axis=%s path_along_wide_axis_a=%.4f path_along_wide_axis_b=%.4f rov_position=(%.4f,%.4f,%.4f) rov_heading_deg=%.2f rov_pitch_deg=%.2f rov_roll_deg=%.2f tms_commanded_tether_length_meters=%.4f tms_payout_state=%s tms_winch_speed=%.4f margin_x=%.4f margin_y=%.4f margin_z=%.4f leg_allocated_length_delta=%.4f total_allocated_length_all_legs=%.4f length_conservation_error=%.4f hud_worst_clearance_meters=%.4f hud_worst_clearance_member=%s hud_worst_clearance_elapsed_seconds=%.4f kink_angle_deg_pre_substep=%.2f kink_angle_deg_post_substep=%.2f reseed_count=%d reseed_this_frame=%s would_be_chosen_wide_axis_with_hysteresis=%s command_line_args=%s" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -4518,6 +4695,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				margin_x, margin_y, margin_z,
 				leg_allocated_length_delta, total_allocated_length_all_legs, length_conservation_error,
 				hud_worst_clearance_meters, hud_worst_clearance_member, hud_worst_clearance_elapsed_seconds,
+				kink_angle_deg_pre_substep, kink_angle_deg_post_substep, _reseed_count, _leg_trace_reseed_this_frame, would_be_chosen_wide_axis_with_hysteresis, command_line_args,
 			])
 			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
 			## "impossible to miss even skimming console output" tagged
@@ -4550,7 +4728,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			else:
 				_leg_trace_shallow_departure_streaks.erase(leg_id)
 		if _leg_trace_csv_file != null:
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -4574,6 +4752,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				margin_x, margin_y, margin_z,
 				leg_allocated_length_delta, total_allocated_length_all_legs, length_conservation_error,
 				hud_worst_clearance_meters, hud_worst_clearance_member, hud_worst_clearance_elapsed_seconds,
+				kink_angle_deg_pre_substep, kink_angle_deg_post_substep, _reseed_count, _leg_trace_reseed_this_frame, would_be_chosen_wide_axis_with_hysteresis, command_line_args,
 			])
 			_leg_trace_csv_file.flush()
 

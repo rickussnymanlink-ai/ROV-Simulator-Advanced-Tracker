@@ -77,6 +77,9 @@ extends Control
 ## logging) is active this session. See
 ## _update_leg_trace_status_readout's own comment.
 @export var leg_trace_status_label_path: NodePath
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 7 -- HUD-only smoothed kink
+## display. See _update_leg_trace_status_readout's own comment.
+@export var kink_smoothed_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -164,10 +167,20 @@ var position_label: Label
 var rel_tms_label: Label
 var taut_solver_mode_label: Label
 var leg_trace_status_label: Label
+var kink_smoothed_label: Label
 
 var _rov: Node3D
 var _tms: Node
 var _turns_dot_color: Color = TURNS_OK_COLOR
+## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 7 -- HUD-only smoothed kink
+## display. Time constant for the frame-rate-independent exponential
+## smoothing (1 second -- smooths away the sub-second single-frame
+## spikes the "converged-but-oscillating kink" investigation found,
+## without lagging so far behind that a genuine sustained new severity
+## takes many seconds to show up). Purely cosmetic -- never read by any
+## solver/routing/tracer-logging code, only this HUD readout.
+const KINK_SMOOTHING_TAU_SECONDS: float = 1.0
+var _smoothed_kink_angle_deg: float = 0.0
 
 ## Elapsed seconds since THIS SCRIPT's own _ready() (i.e. since the game
 ## session started) -- unlike _run_elapsed_seconds below, this never
@@ -316,6 +329,7 @@ func _ready() -> void:
 	rel_tms_label = get_node(rel_tms_label_path)
 	taut_solver_mode_label = get_node(taut_solver_mode_label_path)
 	leg_trace_status_label = get_node(leg_trace_status_label_path)
+	kink_smoothed_label = get_node(kink_smoothed_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -414,7 +428,7 @@ func _process(delta: float) -> void:
 
 	_update_clearance_readout(delta)
 	_update_taut_solver_mode_readout()
-	_update_leg_trace_status_readout()
+	_update_leg_trace_status_readout(delta)
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix) -- live tether-
@@ -612,7 +626,7 @@ func _update_taut_solver_mode_readout() -> void:
 ## two flags are independent (console-only, CSV-only, or both are all
 ## real, valid combinations) and using only one would silently mislabel
 ## a CSV-only session as "OFF" while it was actively writing.
-## "(92 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 15 header
+## "(98 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 16 header
 ## column count -- a literal, not derived from tms.gd's own header
 ## string (adding a queryable accessor there was judged out of scope
 ## for a purely-additive HUD display task) -- update this literal by
@@ -623,25 +637,55 @@ func _update_taut_solver_mode_readout() -> void:
 ## margin_x/y/z, leg_allocated_length_delta, total_allocated_length_
 ## all_legs, length_conservation_error) -> 91 (Stage 14: hud_worst_
 ## clearance_meters/member/elapsed_seconds) -> 92 (Stage 15: kink_
-## nearest_sample_index). Found ALREADY STALE at "(88 cols)" before
-## Stage 15 started -- Stage 14 changed the real count to 91 but did
-## not update this hand-maintained literal, despite its own comment
-## (unchanged since Stage 13) explicitly instructing exactly that.
-## Corrected here as part of Stage 15's own column-count change, same
-## "leave the codebase no more stale than found" reasoning the earlier
-## 73->88 fix (c1779ca) already established as precedent on this
-## branch -- disclosed rather than silently folded in as a Stage 15
-## column of its own.
-func _update_leg_trace_status_readout() -> void:
+## nearest_sample_index) -> 98 (Stage 16 Items 1/2/5/6: kink_angle_deg_
+## pre_substep/post_substep, reseed_count/reseed_this_frame, would_be_
+## chosen_wide_axis_with_hysteresis, command_line_args). Kept in sync
+## THIS time (see Stage 15's own comment above for the 88-cols staleness
+## this exact literal was found with before) -- updated in the same
+## task that changed the real count, not left for a future fix.
+func _update_leg_trace_status_readout(delta: float) -> void:
 	var console_active: bool = _tms.get("_leg_trace_logging")
 	var csv_path: String = _tms.get("_leg_trace_csv_path")
 	var csv_active: bool = csv_path != ""
+	## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 7 -- HUD-only smoothed
+	## kink display. See this stage's own spec section for why this is a
+	## fully independent, redundant computation (reading _tms.get("_rope_
+	## points") directly, the same byte-for-byte max_kink_angle_deg
+	## formula _debug_rope_test.gd's own --rope-test-incremental-payout
+	## mode already uses) rather than a read of any tms.gd tracer/CSV
+	## state -- the raw kink_angle_deg CSV column (Stage 3/15) is
+	## completely untouched by this addition. Only computed/shown while
+	## the tracker itself is active (same console_active/csv_active check
+	## above) -- _rope_points reads as stale/default otherwise and this
+	## whole diagnostic display wouldn't be meaningful.
+	if console_active or csv_active:
+		var kink_rope_points: PackedVector3Array = _tms.get("_rope_points")
+		var kink_raw_max_deg: float = 0.0
+		for kink_i in range(1, kink_rope_points.size() - 1):
+			var kink_seg_in: Vector3 = kink_rope_points[kink_i] - kink_rope_points[kink_i - 1]
+			var kink_seg_out: Vector3 = kink_rope_points[kink_i + 1] - kink_rope_points[kink_i]
+			if kink_seg_in.length() < 0.0001 or kink_seg_out.length() < 0.0001:
+				continue
+			kink_raw_max_deg = maxf(kink_raw_max_deg, rad_to_deg(kink_seg_in.angle_to(kink_seg_out)))
+		## Frame-rate-independent exponential smoothing (alpha derived
+		## from delta and KINK_SMOOTHING_TAU_SECONDS, not a fixed lerp
+		## weight) -- smooths identically whether running at 30fps or
+		## 144fps, same rationale every real-time filter on this branch
+		## already follows.
+		var kink_alpha: float = 1.0 - exp(-delta / KINK_SMOOTHING_TAU_SECONDS)
+		_smoothed_kink_angle_deg = lerpf(_smoothed_kink_angle_deg, kink_raw_max_deg, kink_alpha)
+		kink_smoothed_label.text = "KINK (smoothed): %.1f°" % _smoothed_kink_angle_deg
+		kink_smoothed_label.add_theme_color_override("font_color", TURNS_OK_COLOR)
+		kink_smoothed_label.visible = true
+	else:
+		kink_smoothed_label.visible = false
+
 	if not console_active and not csv_active:
 		leg_trace_status_label.text = "TRACKER: OFF"
 		leg_trace_status_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
 		return
 
-	var status_line: String = "TRACKER: ACTIVE (92 cols)"
+	var status_line: String = "TRACKER: ACTIVE (98 cols)"
 	if csv_active:
 		leg_trace_status_label.text = "%s\n%s" % [status_line, csv_path]
 	else:

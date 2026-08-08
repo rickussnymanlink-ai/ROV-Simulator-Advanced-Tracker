@@ -2396,6 +2396,7 @@ position_label_path = NodePath("PositionLabel")
 rel_tms_label_path = NodePath("RelTmsLabel")
 taut_solver_mode_label_path = NodePath("TautSolverModeLabel")
 leg_trace_status_label_path = NodePath("LegTraceStatusLabel")
+kink_smoothed_label_path = NodePath("KinkSmoothedLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2613,6 +2614,17 @@ offset_bottom = 742.0
 theme_override_colors/font_color = Color(0.91, 0.3, 0.24, 1)
 theme_override_font_sizes/font_size = 16
 text = "TRACKER: OFF"
+
+[node name="KinkSmoothedLabel" type="Label" parent="HUD/Control"]
+layout_mode = 1
+offset_left = 290.0
+offset_top = 748.0
+offset_right = 700.0
+offset_bottom = 770.0
+theme_override_colors/font_color = Color(0.7, 0.7, 0.7, 1)
+theme_override_font_sizes/font_size = 16
+visible = false
+text = "KINK (smoothed): --"
 
 [node name="DockedStatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
