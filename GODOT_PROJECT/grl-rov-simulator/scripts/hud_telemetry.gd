@@ -612,15 +612,26 @@ func _update_taut_solver_mode_readout() -> void:
 ## two flags are independent (console-only, CSV-only, or both are all
 ## real, valid combinations) and using only one would silently mislabel
 ## a CSV-only session as "OFF" while it was actively writing.
-## "(88 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 13 header
-## column count (updated from Stage 10's 73 -- Stage 13 added 15 new
-## columns: rov_position/heading/pitch/roll, tms_commanded_tether_
-## length_meters/payout_state/winch_speed, margin_x/y/z,
-## leg_allocated_length_delta, total_allocated_length_all_legs,
-## length_conservation_error) -- a literal, not derived from tms.gd's
-## own header string (adding a queryable accessor there was judged out
-## of scope for a purely-additive HUD display task) -- update this
-## literal by hand if a future stage changes the column count.
+## "(92 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 15 header
+## column count -- a literal, not derived from tms.gd's own header
+## string (adding a queryable accessor there was judged out of scope
+## for a purely-additive HUD display task) -- update this literal by
+## hand if a future stage changes the column count.
+##
+## History: 73 (Stage 10) -> 88 (Stage 13: rov_position/heading/pitch/
+## roll, tms_commanded_tether_length_meters/payout_state/winch_speed,
+## margin_x/y/z, leg_allocated_length_delta, total_allocated_length_
+## all_legs, length_conservation_error) -> 91 (Stage 14: hud_worst_
+## clearance_meters/member/elapsed_seconds) -> 92 (Stage 15: kink_
+## nearest_sample_index). Found ALREADY STALE at "(88 cols)" before
+## Stage 15 started -- Stage 14 changed the real count to 91 but did
+## not update this hand-maintained literal, despite its own comment
+## (unchanged since Stage 13) explicitly instructing exactly that.
+## Corrected here as part of Stage 15's own column-count change, same
+## "leave the codebase no more stale than found" reasoning the earlier
+## 73->88 fix (c1779ca) already established as precedent on this
+## branch -- disclosed rather than silently folded in as a Stage 15
+## column of its own.
 func _update_leg_trace_status_readout() -> void:
 	var console_active: bool = _tms.get("_leg_trace_logging")
 	var csv_path: String = _tms.get("_leg_trace_csv_path")
@@ -630,7 +641,7 @@ func _update_leg_trace_status_readout() -> void:
 		leg_trace_status_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
 		return
 
-	var status_line: String = "TRACKER: ACTIVE (88 cols)"
+	var status_line: String = "TRACKER: ACTIVE (92 cols)"
 	if csv_active:
 		leg_trace_status_label.text = "%s\n%s" % [status_line, csv_path]
 	else:

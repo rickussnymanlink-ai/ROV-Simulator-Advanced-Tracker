@@ -971,6 +971,89 @@ change than a one-way read-only reference.
 
 88 (Stage 13) + 3 (Stage 14) = **91 columns**.
 
+## Stage 15 — `kink_nearest_sample_index` (direct confirmation of the nearest-sample index-flip hypothesis) (tether-taut-route-solver clone only)
+
+Clone-only, same as Stage 11-14. Closes the last gap in this session's
+own "converged-but-oscillating kink" root-cause investigation (see the
+cross-flight aggregation report this stage responds to): `kink_angle_deg`
+(Stage 3) is computed by `_leg_trace_kink_angle_deg(nearest_i, is_driving)`
+from whichever pair of `_rope_points` segments flank `nearest_i` —
+itself the return value of `_leg_trace_nearest_rope_point_index(via_
+point_local)`, a plain nearest-neighbor scan over only `ROPE_POINT_
+COUNT` (27) uniform-arc-length-resampled samples. That function's own
+header comment already discloses this scan has "no ... stable 'this
+index IS via-point N' guarantee" frame to frame. The prior investigation
+inferred, from indirect evidence only (duplicate-leg same-frame
+disagreement, decoupled entry/departure angles, implausible implicit_
+verlet_velocity spikes), that this index silently flips between adjacent
+samples near a real bend and that THIS — not a genuine physical
+oscillation — is what drives `kink_angle_deg`'s wild swings. This stage
+exposes the raw index directly so that inference can be checked against
+ground truth instead of remaining indirect.
+
+- **New column: `kink_nearest_sample_index`.** The exact, unmodified
+  `nearest_rope_i` local `_log_leg_trace_router` already computes at its
+  existing call site (`tms.gd`, the `nearest_rope_i` used to call
+  `_leg_trace_kink_angle_deg` immediately afterward) — zero new
+  computation, a pure exposure of a value that already exists and is
+  already used, same "zero-new-computation exposure of an intermediate
+  value this block already computed" pattern Stage 5's own `position_
+  delta` used.
+- **Type: `float`, not `int`, NAN sentinel — same reasoning as
+  `contact_multiplicity` (Stage 5).** GDScript has no NAN for `int`, and
+  this schema's own established convention is NAN for "not yet
+  available/not applicable," never a magic integer (e.g. `-1`) that a
+  careless filter could mistake for real data. Logged as `%.0f` (print)
+  /`%.6f` (CSV, matching `contact_multiplicity`'s own exact formatting
+  choice) — an integer value prints as a whole number either way; NAN
+  prints as the literal text `nan`, fully distinguishable.
+- **Gating: identical to `kink_angle_deg`'s own `is_driving` gate, NOT
+  additionally gated on whether `kink_angle_deg` itself further
+  degenerates to NAN.** `nearest_rope_i` is a well-defined index the
+  moment a via-point is bound and this router is the one actually
+  driving `_rope_points` — regardless of whether the two flanking
+  segments THEMSELVES then turn out to be degenerate (near-zero length,
+  `_leg_trace_kink_angle_deg`'s own separate NAN case). Keeping the index
+  visible in that edge case is deliberate: it lets a reader tell "index
+  looked up successfully, angle degenerate for a separate reason" apart
+  from "index itself unavailable (non-driving router)" — collapsing both
+  into one NAN would hide exactly the kind of distinction this stage
+  exists to make visible. NAN for the non-driving router, matching `kink_
+  angle_deg`'s own established "only meaningful for whichever router is
+  ACTUALLY driving `_rope_points` this frame" reasoning — `nearest_rope_i`
+  computed against the non-driving router's own hypothetical via-point
+  position would be a search against a rope that isn't even the one that
+  via-point logically belongs to, the same category of meaningless cross-
+  domain value `kink_angle_deg`'s own header comment already rejected.
+- **Column placement: immediately after `kink_angle_deg`** in header /
+  print / CSV row order — keeps the two logically-paired fields adjacent,
+  same "related fields sit next to each other" convention every prior
+  stage's placement already follows (e.g. Stage 9's `live_clearance_
+  surface_meters` placed directly after Stage 8's `live_clearance_
+  meters`).
+- Does not touch `_leg_trace_kink_angle_deg`, `_leg_trace_nearest_rope_
+  point_index`, `_apply_segment_wrap_correction`, `_apply_wrap_safety_
+  pass`, or any other shared solver/routing code — a pure additional
+  exposure of an already-computed local variable at an existing call
+  site.
+- **Found, and fixed as part of this stage: `hud_telemetry.gd`'s own
+  `TRACKER: ACTIVE (88 cols)` HUD literal was ALREADY stale before this
+  stage started** — Stage 14 (the prior, parallel session) changed the
+  real column count from 88 to 91 but did not update this hand-
+  maintained literal (confirmed by reading `_update_leg_trace_status_
+  readout`'s own comment, which explicitly instructs "update this
+  literal by hand if a future stage changes the column count" — Stage 14
+  did not). Corrected to the true post-Stage-15 count (92) as part of
+  this stage's own column-count change, on the same "leave the codebase
+  no more stale than you found it" reasoning the earlier `c1779ca` fix
+  (73→88) already established as precedent on this branch. Disclosed
+  here rather than silently folded in as if it were a Stage 15 column of
+  its own — it is a pre-existing staleness fix, not a new field.
+
+### Column count
+
+91 (Stage 14) + 1 (`kink_nearest_sample_index`) = **92 columns**.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)

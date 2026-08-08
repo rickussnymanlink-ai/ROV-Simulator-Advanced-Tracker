@@ -1773,6 +1773,80 @@ as every other shared-code touch on this branch).
 
 ---
 
+## Stage 15 (`kink_nearest_sample_index`) — "converged-but-oscillating kink" leading hypothesis DIRECTLY TESTED, LARGELY DISCONFIRMED (2026-08-08)
+
+**Context:** a same-day cross-flight aggregation (4 independently confirmed
+live/headless occurrences, peaks 52-106.3°) proposed a leading hypothesis
+purely from indirect evidence: `kink_angle_deg` is computed from whichever
+of only `ROPE_POINT_COUNT` (27) uniform-arc-length-resampled `_rope_points`
+samples is nearest a via-point's local position
+(`_leg_trace_nearest_rope_point_index`), and that index was suspected to
+silently flip between adjacent samples near a real bend, producing a
+completely different angle from a barely-changed rope. Stage 15, additive
+tracer logging only (new column `kink_nearest_sample_index`, see
+`LEG_TRACE_TRACKER_SPEC.md`'s own Stage 15 section — zero routing/solver
+code touched), exposes that raw index directly so the hypothesis could be
+checked against ground truth instead of remaining indirect.
+
+**Direct test, three independent headless captures, honest result: the
+hypothesis is the MINORITY explanation, not the primary one.** Frame-by-
+frame comparison of `kink_angle_deg` jumps (≥5° between consecutive logged
+samples for the same `leg_id`) against `kink_nearest_sample_index` changes,
+across a frozen 57.4m repro (`--rope-test-offset=-0.8,-15.5,-46.0`), a
+physics-driven jitter repro (`--rope-test-jitter`), and a slow-drift sweep
+repro (same offset, `--rope-test-sweep-to=-0.8,-15.5,-40.0
+--rope-test-sweep-seconds=35`):
+
+- **30 total big-kink-jump events captured across all three runs. Only 8
+  (26.7%) coincided with `kink_nearest_sample_index` changing. The other
+  22 (73.3%) occurred with the index EXACTLY UNCHANGED.**
+- **Cleanest, most characteristic disproof instance, quoted directly**
+  (sweep repro, `DEFAULT_1_ManifoldStructure TopFrameCollision_to_
+  ManifoldStructure TopFrameCollision`): `kink_angle_deg` climbed smoothly
+  52.93°→52.93° then JUMPED to 82.93° (frame 520→523, t=9.132s→9.180s),
+  held near there one more logged frame (83.23°), then dropped back to
+  48.79° (frame 526→529) — the exact "converged-but-oscillating" shape the
+  original 4 events showed — while `kink_nearest_sample_index` read
+  **exactly `22.0` for every single one of those frames, before, during,
+  and after the jump-and-return.** Not a near-miss — the index did not
+  move by even one sample through the entire episode.
+- Where the index DID change, it did coincide with some jump every time
+  (0 cases of "index changed but kink stayed stable") — so the originally-
+  proposed mechanism is real and does happen; it just is not the dominant
+  cause of these swings.
+
+**What this rules in/out, stated plainly:** `kink_angle_deg`'s formula
+itself and the identity of which two `_rope_points` samples it reads
+(`nearest_i - 1`, `nearest_i`, `nearest_i + 1`) are NOT the primary driver
+of the swings the original investigation was trying to explain — the
+majority of big jumps happen with that identity held perfectly fixed. That
+means the swing is coming from the ACTUAL WORLD POSITIONS of those
+(unchanging-index) flanking points moving enough, frame to frame, to swing
+the angle by 15-35°+, while `max_correction_this_iteration` stays ~0 and
+`converged` stays `true` throughout (both still independently confirmed in
+this same data) — i.e. the rope's own resolved shape near that bend is
+itself changing substantially frame to frame in a way the existing Stage 4
+convergence columns don't see, for a reason Stage 15 has not yet
+identified. **Genuinely inconclusive on the deeper "why" — this is a real,
+important negative result, not a new confirmed root cause**, and is
+reported as such rather than forcing the original hypothesis to fit.
+
+**Regression:** additive-only (`git diff --stat` confirmed before smoke
+test); 5-scenario battery (S1 tether-test winch recovery, S2 debounce, S3
+pay-out cap, S4 the 57.4m rope-test repro, S5 rope-test-with-current), flag
+OFF, before (`git stash`) vs. after: 4/5 bit-for-bit identical, S4 matches
+on every physically-meaningful metric (`chain_length`, `max_vertical_sag`,
+`max_kink_angle_deg`, `kinks_over_20deg`, `detour_length`,
+`max_jitter_seen`, `time_to_visible_sag`) with only the real-time-driven
+`safety_pass_engaged_count` running counter differing slightly (243 vs
+253) — the same class of wall-clock jitter Stage 10's own regression note
+already established as an accepted, pre-existing tolerance on this branch,
+structurally impossible to attribute to this change since `_log_leg_
+trace`'s own early-return gate means none of Stage 15's new code executes
+at all when `--leg-trace`/`--leg-trace-csv=` isn't passed.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -2007,3 +2081,26 @@ Unresolved, in rough priority order:
    ~0.14% relative) — not yet validated against a long-span (25m+)
    scenario. Design-only, no code written — the explicit authorization
    requirement above still applies before any implementation.
+
+7. **NEW, OPEN (Stage 15, 2026-08-08): `kink_angle_deg`'s "converged-but-
+   oscillating" swings (52-106.3° peaks across 4 flights) are NOT
+   primarily explained by the nearest-rope-sample index flipping — that
+   leading hypothesis was directly tested (new `kink_nearest_sample_
+   index` column) and DISCONFIRMED as the dominant mechanism: 73% (22/30)
+   of captured big jumps happened with the index completely unchanged,
+   including the single cleanest, most characteristic jump-and-return
+   instance captured (52.9°→82.9°→48.8° in 3 logged frames, index frozen
+   at 22 throughout).** The real driver is therefore that the flanking
+   `_rope_points` samples at a FIXED index are themselves moving enough,
+   frame to frame, to swing the angle by 15-35°+, for a reason not yet
+   identified — `max_correction_this_iteration`/`converged` stay
+   near-zero/`true` throughout regardless, so whatever is moving those
+   points is invisible to every existing Stage 4 solver-health column.
+   Next step, if resumed: log the raw flanking point world positions
+   (`_rope_points[nearest_i-1/nearest_i/nearest_i+1]`) and `reseed_count`/
+   reference-curve-regeneration state per frame to see directly whether
+   the points are genuinely relocating (real curve reshaping) or whether
+   something else (e.g. a discrete branch change inside the piecewise-
+   catenary solve, independent of via-point identity) is the actual
+   cause — see Stage 15's own entry above and its Step 6 tracking-gap
+   proposals for specifics.
