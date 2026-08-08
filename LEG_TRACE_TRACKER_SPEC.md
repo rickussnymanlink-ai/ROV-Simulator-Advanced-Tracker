@@ -455,6 +455,45 @@ that gap.
   additional, independent read of `_rope_points` after it's already
   finalized for the frame.
 
+## Stage 9 — `live_clearance_surface_meters` (visible-tube-surface clearance)
+
+Closes the exact gap identified at the end of the operator-witnessed
+flicker investigation: `live_clearance_meters` (Stage 8) measures the
+tracked rope CENTERLINE's distance to the nearest structure surface —
+but the RENDERED, VISIBLE tube has its own radius
+(`@export var tether_tube_radius: float = 0.05`, tms.gd), so the tube's
+own outer surface sits `tether_tube_radius` closer to any obstacle than
+the centerline reading alone shows. A centerline reading of 0.07-0.09m
+(the closest approaches recorded to date) leaves only 2-4cm of TRUE
+visible clearance — close enough to plausibly explain a real visual
+"brush" an operator could see, that centerline math alone can't surface
+directly without doing the subtraction by hand every time.
+
+- **New column: `live_clearance_surface_meters` = `live_clearance_
+  meters` - `tether_tube_radius`.** Trivial, no new geometry computation
+  — both operands are already available at the exact point in
+  `_log_leg_trace` where Stage 8's `_leg_trace_live_clearance_meters` is
+  computed: `tether_tube_radius` is an existing `@export var` on this
+  same script, read directly, no cross-file coupling, no redundant
+  recomputation loop needed (simpler than every prior stage in this
+  respect — Stage 8 needed a fresh geometry loop only because of its own
+  frame-ordering problem; this stage just does arithmetic on a value
+  Stage 8 already produced correctly-timed).
+- Sign convention carries through unchanged: negative =
+  `live_clearance_surface_meters` says the tube's own rendered surface
+  is estimated to already be past (inside) the obstacle's surface —
+  still an ESTIMATE (a sphere-radius offset from a single centerline
+  point, not a true tube-vs-box collision query), disclosed as such
+  rather than presented as a second, equally rigorous ground-truth
+  measurement. `live_clearance_meters` remains the authoritative
+  centerline reading; this column is a cheap, useful derived visual-
+  plausibility indicator layered on top of it, not a replacement.
+- Logged once per frame (not per leg), same convention every prior
+  per-frame-repeated field in this schema already uses.
+- Does not touch `_apply_segment_wrap_correction`/`_apply_wrap_safety_
+  pass`/rendering code in any way — a pure, additional arithmetic
+  derivation of an already-logged value.
+
 ## Deferred / only add if the above doesn't explain what we're seeing
 
 - Per-leg position delta since last frame (partially redundant with
