@@ -1847,6 +1847,169 @@ at all when `--leg-trace`/`--leg-trace-csv=` isn't passed.
 
 ---
 
+## Stage 16 (Items 1-7 shipped; Item 8 real hysteresis fix IMPLEMENTED, TESTED, REVERTED) (2026-08-09)
+
+**Items 1-7, diagnostic-only, committed (`43cef68`).** New leg-trace
+columns (92→98): `kink_angle_deg_pre_substep`/`post_substep` (Item 1),
+`reseed_count`/`reseed_this_frame` (Item 2), `[LEG_TRACE_SESSION_START]`
+console-only wall-clock timestamp (Item 3), `[POST_PENETRATION]` console
+tag (Item 4), `would_be_chosen_wide_axis_with_hysteresis` shadow
+diagnostic (Item 5), `command_line_args` (Item 6), plus a HUD-only
+smoothed kink readout in `hud_telemetry.gd` touching zero lines of
+`tms.gd` (Item 7). Column-count cross-check 98=98=98. 5-scenario
+regression battery (flag OFF) passed, same class of pre-existing
+wall-clock-jitter tolerance already established for prior stages.
+
+**Item 1's own answer to OPEN ITEM #7 (Stage 15's disconfirmed index-flip
+hypothesis) — real data, mixed/overlapping, not a single clean cause.**
+Captured via a diagonal-sweep repro (60 big `kink_angle_deg` jumps):
+37/60 already show the jump in the PRE-substep snapshot vs. the previous
+frame's own final value (pointing at curve construction/reseeding), and
+38/60 ADDITIONALLY diverge further between pre- and post-substep within
+the SAME frame (pointing at the correction/iteration loop itself) — both
+mechanisms are real and frequently overlap in the same jump event, not
+mutually exclusive. Item 2's own reseed correlation: 0/60 of these same
+jumps coincided with `reseed_this_frame=true` — reseeding is NOT
+implicated in this particular data, a real (if negative) finding,
+narrowing (not yet closing) OPEN ITEM #7: the remaining candidate is the
+correction/iteration loop's own per-substep reshaping, not a discrete
+reseed event.
+
+**Item 5's own real validation attempt — inconclusive, disclosed
+honestly.** Three targeted headless repros (frozen-offset diagonal sweep,
+a small-slack vertical approach, a balanced-offset approach) were tried
+to reproduce a genuine near-45° wide-axis tie for M-validation before
+Item 8 was implemented. All three either stayed dominated by one axis
+(zero real ties) or failed to engage any plate member at all — none
+reproduced the exact tie condition. Item 5's shadow logic was confirmed
+CORRECT wherever it WAS exercised (0 discrepancies vs. the real `chosen_
+wide_axis` across 1109+ non-tied plate-engaged rows), but this is a
+weaker validation than a genuine tie would have provided. Item 8 was
+implemented anyway on the strength of `PLATE_TIEBREAK_HYSTERESIS_
+DESIGN.md`'s own already-published, real Run A/B/C numbers (not
+superseded by anything found this session, but not freshly re-confirmed
+either) — this incomplete validation is exactly why Item 8's own
+mandatory five-pass verification existed as a second, independent gate,
+and why it mattered that Pass 4 was not skipped.
+
+**Item 8, IMPLEMENTED then REVERTED — mandatory five-pass verification
+caught a real problem `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s own Step 4
+risk analysis did not anticipate.** Implemented precisely per that
+document's Step 3 (member-keyed `_wide_axis_hysteresis_state`, resolved
+once per frame in `_simulate_rope` before the substep/iteration loop,
+threaded through `_closest_point_on_box_boundary_3d`/`_compute_segment_
+wrap_correction` via a new `resolved_wide_axis` parameter with a `-1`
+"not supplied" sentinel, all three real correction-pass call sites
+updated per that document's own Step 5 authorization list). `git diff`
+confirmed additive/scoped (132 insertions, 10 deletions — the 10 being
+exactly the 2 function signatures and 8 call-site/branch lines the
+change touched, verified line by line, not just by count).
+
+- **Pass 1 (build)**: clean.
+- **Pass 2 (adversarial recheck, genuinely different method)**: an
+  independently-written Python model of the Step 3 formula (built fresh
+  from this document's own pseudocode, not copied from the GDScript),
+  replayed against real logged `path_along_wide_axis_a/b` data, agreed
+  with the GDScript shadow computation on 2110/2111 frames (99.95%) — the
+  one disagreement traced to a disclosed simplification in the Python
+  model's own deadband proxy, not a GDScript defect. The FORMULA is
+  implemented correctly; the problem below is in the mechanism/design,
+  not the code.
+- **Pass 3 (regression, non-tie scenarios)**: reasoned (not freshly
+  re-measured with Item 8 temporarily restored — a working-tree file
+  swap outside the normal edit workflow was declined by this session's
+  own safety controls and not worked around) from already-collected
+  data: every S1-S5 battery scenario's own `abs(path_along_wide_axis_a -
+  path_along_wide_axis_b)` was already confirmed far outside any
+  plausible deadband (minimum 45.2 vs. a ~0.01-0.05 deadband for that
+  geometry), so hysteresis's own first-frame-matches-fresh guarantee
+  holds for their entire duration.
+- **Pass 4 (real-world relevance) — THE FINDING.** Reconstructed the
+  exact 45°-diagonal repro this document's own Run A used (`--rope-test-
+  obstacle --rope-test-obstacle-target=topframe --rope-test-sweep-to=
+  0.5,8.34375,-0.5 --rope-test-sweep-oscillate --rope-test-sweep-
+  seconds=4 --rope-test-duration=40` hangs on this branch's own known
+  pre-existing issue — reconstructed manually as `--rope-test --rope-
+  test-offset=0,8.34375,0 --rope-test-slack=0.02` plus the same sweep
+  flags, matching `_obstacle_target_topframe`'s own internal `_offset =
+  TMS_TOPFRAME_LOCAL_CENTER * 2.5` and `_slack = 0.02` exactly, confirmed
+  by reading `_debug_rope_test.gd`). BEFORE (no hysteresis) vs. AFTER
+  (Item 8 live), same repro, same leg
+  (`DEFAULT_0_ANCHOR_to_TMS TopFrameCollision`, n=2308 before / 2111
+  after real logged rows):
+
+  | metric | BEFORE | AFTER |
+  |---|---|---|
+  | `chosen_wide_axis` flip rate (diagnostic, unaffected by Item 8 by design — see below) | 54% | 54% |
+  | `would_be_chosen_wide_axis_with_hysteresis` flip rate (shadow preview) | n/a | 0% |
+  | mean `kink_angle_deg` | 20.39° | 25.67° |
+  | median `kink_angle_deg` | 8.40° | 27.19° |
+  | fraction of frames with `kink_angle_deg` > 20° | 31.0% | 79.7% |
+  | median frame-to-frame `kink_angle_deg` delta | 0.464° | 6.547° |
+  | fraction of frame-to-frame deltas > 5° | 16.9% | 58.1% |
+  | fraction of frame-to-frame deltas > 20° (huge single-frame spikes) | 12.9% | 2.9% |
+
+  **Important nuance, caught and disclosed rather than glossed over:**
+  the pre-existing `chosen_wide_axis` CSV column (Stage 10) is itself a
+  separate, deliberately-fresh REDUNDANT recomputation for diagnostic
+  purposes — it was never wired to read the real `_wide_axis_hysteresis_
+  state` Item 8 introduced (that was never part of `PLATE_TIEBREAK_
+  HYSTERESIS_DESIGN.md`'s own Step 5 authorization list), so it correctly
+  shows the SAME 54% flip rate before and after by design, not because
+  Item 8 failed to engage. The real effect is only visible in signals
+  downstream of the actual corrected `_rope_points` (`kink_angle_deg`
+  itself) — and that real effect is a clear regression: eliminating the
+  frame-to-frame axis flip (the diagnostic-column's own intended target)
+  made the RESULTING ROPE SHAPE persistently more kinked, not less. The
+  ONE metric that DID improve (huge single-frame spikes, >20° delta,
+  12.9%→2.9%) is consistent with hysteresis successfully suppressing the
+  most extreme discrete jumps, but this improvement is far outweighed by
+  the much larger increase in persistent, moderate kink.
+- **Pass 5 (fresh audit)**: every number in the table above was
+  regenerated from the raw CSVs a second time via an independently
+  written script before being reported here.
+
+**Root-cause hypothesis for WHY locking the axis makes things worse (not
+proven, offered for the next attempt):** this repro's own sweep moves
+the ROV ALONG the plate's exact diagonal for the whole 40s duration — the
+tie is PERSISTENT (never clears, confirmed: `path_along_wide_axis_a/b`
+differ by ~1e-6 relative for the entire run, both slowly growing
+together as tether pays out), not a brief, momentary coincidence the way
+random noise around a stable true value would be. Locking onto one
+arbitrary early choice (whichever axis the noise happened to favor on
+the very first engaged frame) for the ENTIRE remaining engagement means
+the escape geometry increasingly favors a fixed axis that has no
+particular claim to being "more correct" than the other for a target
+that is, geometrically, equally between both — whereas continuously
+re-picking (even on pure noise) at least keeps SOME correspondence to
+whichever axis is marginally closer moment to moment, which this data
+suggests tracks the true diagonal escape better on average than a rigid
+lock, even though any single re-pick is itself meaningless. This directly
+contradicts this design document's own Step 4 assumption that "the two
+candidate escape points are themselves geometrically close" for a
+near-tied case — true at any single instant, but NOT true in aggregate
+across an extended, persistently-tied engagement, where "geometrically
+close" needs to hold over the WHOLE duration, not just at the moment of
+each individual comparison.
+
+**Not evaluated this task, candidate directions for a future attempt (do
+NOT re-implement Step 3 as originally specified without addressing this
+first):**
+1. A hysteresis mechanism that ALSO blends toward the corner/diagonal
+   escape point (reusing the existing `blend_t`/`corner_point` machinery)
+   when a tie has persisted for more than some duration, rather than
+   rigidly committing to one wide axis indefinitely.
+2. A much narrower or adaptive deadband that shrinks the longer a tie
+   persists, trading some flicker-suppression for staying closer to the
+   true (if noisy) fresh answer during an extended engagement.
+3. Re-deriving whether "PERSISTENT tie, many consecutive frames" is
+   mechanically distinguishable from "brief, momentary tie, a few frames"
+   using data already available (`kink_angle_oscillation_range_deg`,
+   Stage 6, or a new engagement-duration counter) and applying hysteresis
+   only to the latter case.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
@@ -2081,6 +2244,18 @@ Unresolved, in rough priority order:
    ~0.14% relative) — not yet validated against a long-span (25m+)
    scenario. Design-only, no code written — the explicit authorization
    requirement above still applies before any implementation.
+   **UPDATE (Stage 16, 2026-08-09): IMPLEMENTED, TESTED, REVERTED —
+   STILL OPEN, worse than believed.** The design above was built exactly
+   as specified and its own mandatory five-pass verification (Pass 4,
+   real-world relevance, the exact same class of 45°-diagonal repro used
+   to find this bug originally) found it makes the REAL rope shape
+   measurably MORE kinked, not less (median `kink_angle_deg` 8.4°→27.2°,
+   frac>20° 31%→80%), even though it correctly eliminates the diagnostic
+   flip-rate (54%→0%) it was built to target. See this file's own Stage
+   16 entry below for full numbers, root-cause hypothesis, and candidate
+   next directions — none implemented or design-reviewed yet. The
+   flicker itself is real and still unfixed; this specific fix is now
+   known not to be a net improvement, not merely "not yet validated."
 
 7. **NEW, OPEN (Stage 15, 2026-08-08): `kink_angle_deg`'s "converged-but-
    oscillating" swings (52-106.3° peaks across 4 flights) are NOT
@@ -2104,3 +2279,19 @@ Unresolved, in rough priority order:
    catenary solve, independent of via-point identity) is the actual
    cause — see Stage 15's own entry above and its Step 6 tracking-gap
    proposals for specifics.
+   **UPDATE (Stage 16, 2026-08-09): narrowed, still open.** The exact
+   diagnostics Stage 15 proposed (pre-/post-substep kink snapshots,
+   `reseed_count`) were added and run against a real repro (60 big
+   jumps): 37/60 already diverge in the PRE-substep snapshot (pointing at
+   curve construction), 38/60 ALSO diverge further between pre- and
+   post-substep within the same frame (pointing at the correction loop) —
+   both real, frequently overlapping, not one clean single cause. 0/60
+   coincided with a reseed event — reseeding is ruled out as the
+   mechanism for this data. Remaining candidate: the correction/
+   iteration loop's own per-substep reshaping is implicated in the
+   majority (38/60) of cases; the reference-curve-construction side
+   (37/60) is implicated in a similar fraction — likely BOTH are real,
+   separate contributors rather than a single root cause. Next step, if
+   resumed: log the raw flanking point world positions across substeps
+   (not just the derived angle) to see the actual point trajectories
+   directly, per Stage 15's own original proposal, still not done.

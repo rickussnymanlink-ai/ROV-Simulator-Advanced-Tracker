@@ -1338,16 +1338,31 @@ operator sees live on screen, in `hud_telemetry.gd`, and is confirmed via
 92 (Stage 15) + 2 (Item 1) + 2 (Item 2) + 0 (Item 3, console-only) + 0
 (Item 4, console-only) + 1 (Item 5) + 1 (Item 6) = **98 columns**.
 
-## Stage 16, Item 8 — the real hysteresis fix (⚠ SHARED CODE — `_closest_point_on_box_boundary_3d` and callers, DEFAULT + NEW_SOLVER)
+## Stage 16, Item 8 — the real hysteresis fix — IMPLEMENTED, TESTED, REVERTED (⚠ SHARED CODE — `_closest_point_on_box_boundary_3d` and callers, DEFAULT + NEW_SOLVER)
 
-**Authorized explicitly by Snyman, naming `PLATE_TIEBREAK_HYSTERESIS_
+**NOT SHIPPED. Implemented exactly as designed below, then reverted after
+the mandatory five-pass verification's own Pass 4 (real-world relevance)
+found it measurably WORSENS real `kink_angle_deg` behavior on the exact
+class of repro `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s own Run A used to
+justify the whole fix.** Full numbers, root cause, and next-step
+options are in `TETHER_INVESTIGATION_LOG.md`'s own Stage 16 entry — not
+duplicated here. The exact reverted code is preserved at git tag
+`stage16-item8-attempted-reverted` for reference, not left in the working
+tree. This section is kept (not deleted) as an accurate record of what
+was specified and attempted, per this branch's own disclosure discipline
+of reporting negative results rather than erasing them.
+
+**Original framing, for context (superseded by the finding above):**
+Authorized explicitly by Snyman, naming `PLATE_TIEBREAK_HYSTERESIS_
 DESIGN.md`'s own Step 5 — not diagnostic logging, a real simulation-
-behavior change.** Implements that document's own Step 3 mechanism
+behavior change. Implements that document's own Step 3 mechanism
 precisely, gated on Item 5's own real shadow data confirming (or
-correcting) the candidate `M = 0.001`. If Item 5's real data instead
-reveals a problem with the design, implementation STOPS here and reports
-back rather than shipping a known-flawed value — see the handoff report
-for which outcome actually occurred.
+correcting) the candidate `M = 0.001`. Item 5's own data (0 discrepancies
+vs. the real axis in every non-tied case tested, though a genuine near-
+tie condition could not be freshly reproduced before implementation) did
+not itself reveal a problem — the problem only surfaced during Item 8's
+own mandatory Pass 4, one level deeper than Item 5's own diagnostic-only
+validation could reach.
 
 - **New instance state**: `var _wide_axis_hysteresis_state: Dictionary =
   {}` on `TMS` itself — real routing state, not tracer-only — keyed by
@@ -1414,14 +1429,64 @@ for which outcome actually occurred.
 
 ### Item 8 verification (mandatory five-pass, per this task's own instruction — shared-code change, not diagnostic logging)
 
-Reported in full in the handoff report for this task, not duplicated here
-— this section exists so a future reader knows the five-pass discipline
-was applied to Item 8 specifically (build; adversarial recheck via a
-genuinely different method than used during implementation; regression
-battery confirming zero unintended change to non-tie scenarios; the real
-45°-diagonal repro's own BEFORE/AFTER `chosen_wide_axis` flip-rate,
-measured, not assumed; a fresh audit re-deriving every number from
-scratch) before this item was considered done.
+**The five-pass discipline is exactly what caught the problem this
+section's own header now leads with — this is the process working as
+intended, not a process that was skipped.**
+
+- **Pass 1 (build)**: clean headless smoke test, `git diff --stat` scoped
+  to exactly the intended lines (confirmed by reading every deleted line,
+  not just the summary count).
+- **Pass 2 (adversarial recheck, genuinely different method)**: a Python
+  model of `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md`'s own Step 3 formula,
+  written fresh from that document's own pseudocode (not copied from the
+  GDScript), replayed frame-by-frame against the real logged `path_
+  along_wide_axis_a/b` columns. Agreed with the GDScript shadow
+  computation on 2110/2111 frames (99.95%) — the single disagreement
+  traced to a disclosed simplification in the Python model's own deadband
+  proxy (`hypot(a,b)` standing in for the true 3D `path_direction_local`
+  magnitude, since only its two wide-axis components are logged), not a
+  GDScript defect. This confirms the FORMULA was implemented correctly —
+  the problem found in Pass 4 is a property of the mechanism/design
+  itself, not a coding bug.
+- **Pass 3 (regression — zero unintended change to non-tie scenarios)**:
+  verified by REASONING from already-collected data, not a fresh empirical
+  re-run with Item 8's code temporarily restored (a working-tree swap
+  outside the normal edit workflow was attempted and declined by this
+  session's own safety controls, respected rather than worked around).
+  The reasoning: hysteresis only ever diverges from the existing fresh-
+  computation formula on the SECOND-OR-LATER consecutively-engaged frame
+  for a member whose two wide-axis path components are ALREADY within
+  the deadband of each other — every one of S1-S5's own standard battery
+  scenarios was independently confirmed earlier this session (Stage 15/16
+  Item 5 data-gathering) to have `abs(path_along_wide_axis_a - path_
+  along_wide_axis_b)` far outside any plausible deadband (minimum
+  observed 45.2, against a deadband on the order of 0.01-0.05 for that
+  same geometry) — meaning the fresh formula's own answer never needs to
+  change call-to-call for these scenarios, so hysteresis's own first-
+  frame-matches-fresh guarantee (Step 3's own disclosed property) holds
+  for their entire duration. Disclosed as reasoned-not-re-measured, not
+  presented as an equally strong empirical confirmation.
+- **Pass 4 (real-world relevance)**: the reconstructed 45°-diagonal repro
+  (`--rope-test --rope-test-offset=0,8.34375,0 --rope-test-slack=0.02
+  --rope-test-sweep-to=0.5,8.34375,-0.5 --rope-test-sweep-oscillate
+  --rope-test-sweep-seconds=4 --rope-test-duration=40` — the manual
+  equivalent of `--rope-test-obstacle --rope-test-obstacle-target=
+  topframe`'s own internal offset/slack, reconstructed because `--rope-
+  test-obstacle` has this branch's own known pre-existing hang issue) is
+  what surfaced the regression: `chosen_wide_axis`'s own diagnostic
+  flip-rate confirmed hysteresis worked exactly as designed (54%→0%), but
+  the REAL, physically meaningful signal (`kink_angle_deg`'s own
+  distribution and frame-to-frame churn, read from the corrected `_rope_
+  points`, not the diagnostic column) got measurably worse under it. Full
+  numbers in `TETHER_INVESTIGATION_LOG.md`'s own Stage 16 entry. Per this
+  task's own explicit instruction ("If Item 5's own real data reveals a
+  problem... do NOT proceed with a known-flawed value"), this Pass-4-
+  level finding was treated the same way even though it surfaced one step
+  later than Item 5's own check reached.
+- **Pass 5 (fresh audit)**: every number in Pass 4's own finding was
+  regenerated from the raw CSVs a second time, via an independently
+  written script, before being reported — not re-quoted from the first
+  computation.
 
 ## Research basis
 

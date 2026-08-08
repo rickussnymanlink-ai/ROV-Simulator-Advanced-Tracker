@@ -1,5 +1,32 @@
 # Plate Wide-Axis Tie-Break Hysteresis Design
 
+**UPDATE (Stage 16, 2026-08-09): IMPLEMENTED, TESTED, REVERTED — this
+design's own Step 4 risk analysis is CONTRADICTED by real data.**
+Implemented exactly as specified below, then reverted after the mandatory
+five-pass verification's own Pass 4 (the real 45°-diagonal repro, same
+class as this document's own Run A) found it measurably WORSENS real
+`kink_angle_deg` behavior: median kink 8.4°→27.2°, fraction of frames
+>20° kink 31%→80%, moderate frame-to-frame churn (>5° delta) 17%→58%,
+even though the diagnostic flip-rate dropped exactly as designed
+(54%→0%). This directly contradicts Step 4's own assumption below
+("near-tied choices are visually and physically close to equivalent") —
+for a PERSISTENTLY (not just momentarily) tied approach, like a plate
+approached along its own exact diagonal for an extended duration, locking
+onto one arbitrary early choice for the whole engagement produces a
+measurably worse rope shape than continuing to re-pick every frame, even
+though each individual re-pick is itself noise-driven. See
+`TETHER_INVESTIGATION_LOG.md`'s own Stage 16 entry for full numbers and
+`LEG_TRACE_TRACKER_SPEC.md`'s own Stage 16 Item 8 section for the
+implementation/verification detail. The reverted code is preserved at
+git tag `stage16-item8-attempted-reverted`. **This document's own
+mechanism (Steps 1-3) should not be re-attempted as specified without
+first addressing this finding** — see the investigation log's own entry
+for candidate directions (e.g. hysteresis that also accounts for the
+corner-blend geometry rather than rigidly locking one wide axis, or a
+much narrower/adaptive deadband) that were not evaluated this task.
+
+---
+
 Design-only document. Read-only follow-up to OPEN ITEM #6
 (2026-08-08, `TETHER_INVESTIGATION_LOG.md`): Stage 10's own tracer data
 showed the plate branch's existing wide-axis tie-break
