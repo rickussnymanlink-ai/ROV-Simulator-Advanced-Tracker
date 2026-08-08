@@ -586,6 +586,232 @@ centered but instead appears to jump to one side.
   computation, not just observation of existing state — higher cost,
   lower confidence of value until proven necessary)
 
+## Stage 11/12 — HUD status indicator + runtime keyboard toggle (tether-taut-route-solver clone only)
+
+Not part of this master spec's own staging (both are clone-only, outside
+`tether-taut-route-solver`'s shared history) — recorded here only as a
+pointer so Stage 13's own numbering below doesn't look like it skips
+11/12. Stage 11 added `hud_telemetry.gd`'s `TRACKER: ACTIVE/OFF` status
+label; Stage 12 added the `toggle_leg_trace_logging` (F9) runtime
+on/off toggle in `tms.gd`. See those commits' own messages for full
+detail — this section is a pointer, not a duplicate spec.
+
+## Stage 13 — comprehensive gap-fill (ROV state, TMS commanded state, generalized per-axis margins, length-delta/conservation) (tether-taut-route-solver clone only)
+
+Clone-only, same as Stage 11/12. Full inventory pass requested to close
+every remaining tracked gap this session identified. Same global rules
+as every prior stage (diagnostic-only, zero cost when the flag is off,
+additive-only column ordering, redundant computation instead of
+touching shared solver code). Explicitly out of bounds for this stage:
+`_apply_segment_wrap_correction`, `_apply_wrap_safety_pass`,
+`_closest_point_on_box_boundary_3d`, `_first_crossing_in_segment`,
+`_find_via_points` — every item below is a pure read or a redundant
+recomputation of values those functions already produce, never a
+change to them.
+
+### Item 1 — ROV world position + orientation
+
+New columns: `rov_position_x/y/z`, `rov_heading_deg`, `rov_pitch_deg`,
+`rov_roll_deg`. Frame-level (repeated per row, same convention as
+`current_strength`) but computed independently inside
+`_log_leg_trace_router` itself rather than threaded down as a new
+parameter from `_log_leg_trace` — safe because, unlike
+`_leg_trace_hud_run_elapsed_seconds` (a stateful `+=` accumulator that
+would double-count if run once per router per frame), these are plain
+point-in-time reads with no accumulated state, so computing them twice
+a frame (once per router call) is idempotent and produces the exact
+same value both times.
+
+- **Position**: `_rov.global_position` — the SAME node/property
+  `rov_velocity` (Stage 1) already reads
+  (`_leg_trace_prev_rov_position`/`_rov.global_position` in
+  `_log_leg_trace`), confirmed by grep before writing this rather than
+  assumed.
+- **Heading/pitch/roll**: `RovState.heading_degrees` /
+  `RovState.pitch_degrees` / `RovState.roll_degrees`, NOT a redundant
+  Euler-angle re-derivation from `_rov.rotation`. `rov_state.gd`'s own
+  header comment states its heading/pitch/roll fields are "the" data
+  and instructs "do not duplicate this data locally in the controller
+  or HUD" — reading (not mutating) these existing autoload fields is
+  fully consistent with that, and avoids introducing a second angle
+  convention that could silently disagree with what the HUD compass
+  already shows for the same moment (different sign/axis-order
+  choices are an easy way for a from-scratch Euler extraction to
+  subtly diverge from an existing one).
+
+### Item 2 — TMS commanded state
+
+New columns: `tms_commanded_tether_length_meters`, `tms_payout_state`,
+`tms_winch_speed`. Frame-level, same "computed independently inside
+`_log_leg_trace_router`" reasoning as Item 1 — all three are stateless
+reads/derivations, safe to compute twice a frame.
+
+- `tms_commanded_tether_length_meters` = `RovState.tether_length_meters`
+  directly — confirmed via `rov_controller.gd`'s own
+  `_apply_tether_system` this IS the real commanded total (what
+  pay-out/reel-in/the taut-distance clamp all read and write), not a
+  per-leg sum.
+- `tms_payout_state` = `"PAYING_OUT"` / `"REELING_IN"` / `"HOLDING"`,
+  derived from **raw** `Input.is_action_pressed("tether_pay_out")` /
+  `("tether_reel_in")` — deliberately the raw action state, not a
+  redundant mirror of `rov_controller.gd`'s own
+  `TETHER_INPUT_DEBOUNCE_FRAMES` (3-frame) debounce counters. Those
+  counters are local variables inside `_apply_tether_system`, not
+  externally readable, and reimplementing a SECOND stateful debounce
+  mirror in `tms.gd` (which would have to be computed exactly once
+  per frame, not once per router call, to avoid double-incrementing)
+  was judged materially more implementation risk for a diagnostic
+  field than the alternative the task itself explicitly allowed
+  ("derived from whatever tether_pay_out/tether_reel_in input actions
+  **or** their resulting state already drive" — raw input is the
+  first of those two, not a fallback). **Disclosed limitation**: for
+  up to 2 frames after a fresh press, this column can read
+  `PAYING_OUT`/`REELING_IN` while `tms_commanded_tether_length_meters`
+  hasn't moved yet, because the real system is still inside its own
+  debounce window — a reader cross-referencing both columns should
+  expect that short lag, not read it as a contradiction.
+- `tms_winch_speed` = the real COMMANDED rate for whichever state is
+  active this row: `tether_pay_rate_meters_per_sec` (an existing
+  `@export` on the ROV script, read via the same `_rov.get(...)`
+  reflection pattern `current_strength` already uses — this IS the
+  live TETHER PAYOUT SPEED slider value, confirmed via
+  `speed_control_panel.gd`) when `PAYING_OUT`; a new
+  `LEG_TRACE_REEL_IN_RATE_METERS_PER_SEC` const (5.0) when
+  `REELING_IN`; `0.0` when `HOLDING`. The reel-in rate is NOT
+  slider-adjustable in this project (`rov_controller.gd`'s own
+  `TETHER_REEL_RATE_METERS_PER_SEC` is a plain `const`, not an
+  `@export`) and GDScript consts aren't reflectable cross-script via
+  `.get()` (confirmed the same way the Stage 12 CSV-header-string
+  extraction already worked around this for a different constant) —
+  so this is a manually-mirrored literal, disclosed as such rather
+  than silently assumed to stay in sync; if `rov_controller.gd`'s own
+  const ever changes, this one needs a matching update.
+
+### Item 3 — actual applied current force (investigated, NOT added)
+
+**Finding: no daylight exists between "estimate" and "actual" for this
+system — confirmed by reading, not assumed.** `_simulate_rope`'s own
+`current_accel` (the REAL, applied value: `Vector3(sin(dir_rad), 0,
+-cos(dir_rad)) * current_strength`, combined with gravity into
+`acceleration`, scaled by `perturbation_scale`, and actually integrated
+into the Verlet substep) and Stage 5's existing
+`estimated_current_acceleration` use the exact same formula AND the
+exact same inputs (`total_length`/`anchor`/`end`, from which both
+`slack` and `estimated_current_slack` independently derive an
+identical `direct_distance`) — already disclosed as such in that
+field's own header comment ("REDUNDANT, EXACT recomputation of the
+real formula... not a new estimative model with real uncertainty").
+`perturbation_scale` is a single per-frame scalar (not per-point), and
+is confirmed applied "to every free point identically" (same comment)
+— so the real applied force truly is uniform across the whole rope,
+with nothing a genuinely-separate `actual_current_force_applied_x/y/z`
+column could show that `estimated_current_acceleration` doesn't
+already show exactly. **No column added** — would be a pure duplicate
+of an existing column, which this stage's own task explicitly said not
+to add.
+
+### Item 4 — per-axis margins for ALL engaged members (`margin_x`, `margin_y`, `margin_z`)
+
+Generalizes Stage 10's plate-only `wide_axis_a_margin`/
+`wide_axis_b_margin` (NAN for every non-plate member, including valve
+guards and posts — both repeatedly the worst-clearance member this
+session) to all three axes, for any engaged member regardless of shape
+classification.
+
+- **Confirmed reusable piece exists, per this stage's own instruction
+  to check first**: `_closest_point_on_box_boundary_3d`'s own
+  `margin_x`/`margin_y`/`margin_z` locals
+  (`half_extents.axis - absf(point.axis)`, per axis) are exactly this
+  formula already, and Stage 10's own redundant recomputation block
+  already mirrors it for two of the three axes on plates. This stage
+  is a direct, mechanical generalization of that same already-proven
+  redundant-recomputation block to all three axes, unconditionally
+  (not gated on `is_plate_like`) — computed right where
+  `point_in_box_local`/`member["half_extents"]` are already in scope
+  (the same `if not member.is_empty():` block Stage 2's
+  `penetration_depth_meters` and Stage 10's own block already use),
+  immediately after `margin_to_threshold`, before Stage 10's own
+  plate-only block.
+- NAN sentinel for any leg not bound to a member (`member_id ==
+  "NONE"`), same convention every other per-leg field in this schema
+  already uses.
+- **Cross-check built into the validation step**: for any plate-like
+  engaged row, two of `margin_x/y/z` (whichever two correspond to that
+  plate's own `wide_axis_a`/`wide_axis_b`) must equal
+  `wide_axis_a_margin`/`wide_axis_b_margin` EXACTLY (not just
+  approximately) — both are now computed from the identical
+  `point_in_box_local`/`half_extents` inputs via the identical
+  formula, so any mismatch would indicate a bug, not expected
+  floating-point noise.
+
+### Item 5 — `leg_allocated_length_delta`
+
+Exact same pattern as Stage 6's `kink_angle_delta_deg`, reusing that
+stage's own established gap-detection constant
+(`LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES`, 20) rather than defining a new
+one, per this stage's own instruction. Two new `leg_id`-keyed
+dictionaries, same "keyed by leg_id, never explicitly pruned"
+convention Stage 6/3 already established:
+`_leg_trace_prev_leg_allocated_length`,
+`_leg_trace_prev_leg_allocated_length_frame_index`. Unlike
+`kink_angle_deg`, `leg_allocated_length` is never itself NAN (every
+leg index always has a real geometric length in `leg_lengths`,
+bound or not), so the only NAN case is the delta itself on first
+appearance or a >20-frame gap — no `is_nan(current)` guard needed,
+just the gap check.
+
+### Item 6 — whole-rope length conservation check
+
+New columns: `total_allocated_length_all_legs`,
+`length_conservation_error`. Spec's own Stage 2 deferred item, finally
+added.
+
+- `total_allocated_length_all_legs` = `sum(leg_lengths)` for THIS
+  router this frame, computed once near the top of
+  `_log_leg_trace_router` (where `leg_lengths` is already pulled from
+  `split["leg_lengths"]`, before the per-leg loop) and repeated across
+  every leg row for that router — **per-router, not summed across both
+  routers together**: DEFAULT and NEW_SOLVER route independently and
+  can have different leg counts/lengths the same frame, so a
+  combined total would conflate two unrelated routings into one
+  meaningless number. Router tagging (`router` column, Stage 1) already
+  lets a reader separate the two if a combined view is ever wanted.
+- `length_conservation_error` = `total_allocated_length_all_legs -
+  tms_commanded_tether_length_meters` (Item 2's own new column, read
+  directly rather than re-fetched).
+
+### Item 7 — tension at TMS end vs. ROV end (investigated, NOT added)
+
+**Finding: this physics model has no force-based tension anywhere —
+confirmed by reading, not assumed.** Grepped for
+tension/spring/stiffness-as-extension-force first, per this stage's
+own instruction. The only "stiffness" constant in `tms.gd`,
+`BEND_STIFFNESS`, is an angular bend-correction strength
+(`correction_strength = clampf(angle/PI, 0, 1) * BEND_STIFFNESS`,
+nudging a point based on the ANGLE between its neighboring segments) —
+unrelated to axial stretch/extension along the rope's own length.
+`tension_deficit` (Stage 2) is already explicitly documented in this
+file as "a length-based proxy," and `collision_normal_dot`'s own
+existing header comment discloses the model's "equal-tension
+simplification" — i.e. tension is ASSUMED equal on both sides of a
+via-point for that approximation's purposes, never actually computed
+as a force anywhere. `rov_controller.gd`'s `TETHER_WINCH_FORCE` (8N)
+is a real, distinct force, but it's a fixed constant applied only
+while reel-in is held — not derived from extension/slack, so it isn't
+"tension" in the sense this item asks about (a force that responds to
+how taut the tether currently is). **No columns added** — this is a
+genuine "not trackable without a real physics model change" finding,
+not a failure to find an existing value, exactly as this stage's own
+task anticipated as a legitimate possible outcome.
+
+### Column count
+
+73 (Stage 10 baseline) + 6 (Item 1) + 3 (Item 2) + 0 (Item 3, not
+added) + 3 (Item 4) + 1 (Item 5) + 2 (Item 6) + 0 (Item 7, not added)
+= **88 columns**. Header / print-format-specifier-count /
+store_line-format-specifier-count cross-checked at 88 = 88 = 88 before
+running anything, same discipline as Stage 10's own verification.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
