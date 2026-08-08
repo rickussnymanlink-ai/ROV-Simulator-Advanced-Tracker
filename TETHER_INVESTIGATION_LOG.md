@@ -1996,3 +1996,14 @@ Unresolved, in rough priority order:
    value (this session's ~1e-6 noise floor and the flip test's own
    geometry are a starting point, not a validated threshold) via the
    same synthetic diagonal-approach repro used to find this.
+   **UPDATE (2026-08-08, design-only): full mechanism design now exists
+   — see `PLATE_TIEBREAK_HYSTERESIS_DESIGN.md` (repo root).** Verdict:
+   stateful, per-member hysteresis (not a stateless threshold — reasoned
+   through concretely, a stateless rule would pass this session's own
+   measured repro but is architecturally a permanent axis-index bias,
+   not real hysteresis). Concrete candidate M = 0.001 (0.1%) of
+   `path_direction_local`'s own magnitude, derived from fresh headless
+   data (noise floor ~1e-7 relative, smallest real separation observed
+   ~0.14% relative) — not yet validated against a long-span (25m+)
+   scenario. Design-only, no code written — the explicit authorization
+   requirement above still applies before any implementation.
