@@ -1638,6 +1638,15 @@ for what "consistent escape axis" even means for a tall-thin post shape
 before any code is written — not a straightforward extension of the
 existing task.
 
+**UPDATE (2026-08-08, `019cca9`):** the design work this section called
+for now exists — see `POST_EDGE_CONSISTENCY_DESIGN.md` (repo root) for
+the full geometric design (a separate, parallel `is_post_like` branch,
+not a shared/generalized one; core mechanism reused from the plate fix,
+generalized to a variable-size contending-axis set to handle a post's
+own end caps, which have no plate analog). Design-only, no code written
+— the explicit authorization requirement above still applies before any
+implementation.
+
 ---
 
 ## STANDING PRACTICES
