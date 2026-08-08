@@ -1647,6 +1647,130 @@ own end caps, which have no plate analog). Design-only, no code written
 — the explicit authorization requirement above still applies before any
 implementation.
 
+## Stage 10 (`wide_axis_a_margin`+, plate tie-break instrumentation) — Gap 2 resolved, centered-payout-jump ROOT-CAUSED (2026-08-08)
+
+**Stage 10, additive tracer logging, committed.** Six new per-leg columns
+(`wide_axis_a_margin`, `wide_axis_b_margin`, `margin_difference`,
+`chosen_wide_axis`, `path_along_wide_axis_a`, `path_along_wide_axis_b`)
+redundantly recompute the plate branch's own wide-axis tie-break
+(`_closest_point_on_box_boundary_3d`'s `is_plate_like` branch) for
+logging only — see `LEG_TRACE_TRACKER_SPEC.md`'s own Stage 10 section
+for full column definitions and verification. Regression battery
+(5-scenario, before/before2/after, flag OFF) passed, bit-identical
+except one already-established jitter-tolerance difference
+(`time_to_visible_sag` 0.03 vs 0.04 on S2, same tolerance every prior
+stage's battery has accepted).
+
+**Step 1: no numeric "in contention" threshold exists** — confirmed by
+direct code read. The wide-axis tie-break runs unconditionally on every
+call; the only real thresholds in the function
+(`PLATE_EDGE_ROUTE_MAX_RATIO`, `blend_half_width`) gate a different
+decision (edge/face/blend routing), not whether the tie-break itself
+engages.
+
+**Step 3, direct finding: does `chosen_wide_axis` flip during centered
+payout/reel-in? Literal test: NO. Closely-related test: YES, constantly,
+823 times.**
+
+- **Literal Step 3 test** (`--rope-test-obstacle --rope-test-obstacle-
+  target=topframe --rope-test-incremental-payout --rope-test-
+  incremental-start=8.4 --rope-test-incremental-end=14`): ROV held
+  perfectly stationary directly above TMS's own anchor, X=Z=0 relative
+  to `TopFrameCollision`'s own geometric center (dead vertical line
+  through the plate's own middle), `tether_length_meters` swept 8.4m →
+  14m → 8.4m (2976 frames, 1920 plate-engaged rows, both routers).
+  `chosen_wide_axis` did NOT flip once — stayed `"z"` for the entire
+  sweep in both DEFAULT and NEW_SOLVER. But it also did NOT stay
+  symmetric: the via-point settled at exactly `via_point_local_x=0.0`
+  (true center) but `via_point_local_z=1.3875` (0.075m PAST the plate's
+  own 1.3125m half-extent) — `wide_axis_a_margin=-0.075`,
+  `wide_axis_b_margin=1.3125`, a large, one-sided, constant margin gap,
+  not a near-tie. Root cause of the no-flip result: with the ROV frozen
+  and the anchor/end geometry unchanged, the crossing/via-point
+  computation is a pure function of that fixed geometry — sweeping
+  `tether_length_meters` alone (slack/allocated length) changes nothing
+  about it. A single unique combination of every Stage 10 column was
+  observed across all 2976 frames. **Length-only sweeps at a frozen,
+  perfectly centered position cannot exercise the tie-break at all** —
+  Step 3's own literal scenario was the wrong test shape for this bug.
+- **Follow-up test, closely related, NOT literally specified by Step 3
+  but directly diagnostic** (`--rope-test-obstacle --rope-test-obstacle-
+  target=topframe --rope-test-sweep-to=0.5,8.34375,-0.5 --rope-test-
+  sweep-oscillate --rope-test-sweep-seconds=4 --rope-test-duration=40`):
+  ROV oscillates from the plate's dead center toward a point offset
+  equally in +X and -Z (a 45°-diagonal lateral move relative to the
+  plate's own two wide axes), re-deriving `tether_length_meters` from
+  live distance + slack each frame — i.e. genuinely "paying tether
+  in/out" as it moves, much closer to an operator's real stick input
+  than a frozen-position length-only sweep. Result: **823 `chosen_wide_
+  axis` flips out of 1516 plate-engaged rows in DEFAULT (54%), 823/1516
+  in NEW_SOLVER (54%) — flipping on more than half of all logged
+  frames**, `via_point_local_x`/`via_point_local_z` swapping between
+  ~(1.3875, 0) and ~(0, -1.3875) — a ~1.9m via-point relocation — nearly
+  every single frame, with `kink_angle_deg` swinging 8°-38°+ in the same
+  window (DEFAULT), a magnitude fully consistent with a visible "jump."
+- **Root cause, precisely quantified:** during this diagonal approach,
+  `path_along_wide_axis_a` and `path_along_wide_axis_b` (the two values
+  the tie-break's `<=` comparison actually decides between, when the
+  escape direction is nonzero) are **not close — they are equal to
+  within 1e-6**, across all 1516 rows (`min`/`max` of
+  `abs(path_along_wide_axis_a - path_along_wide_axis_b)` = `0.0` /
+  `1.0000000000287557e-06`; median exactly `0.0`; p99 still `0.000001`)
+  — because the test's own diagonal sweep direction makes the two
+  components genuinely, mathematically equal by construction, and the
+  observed ~1e-6 "difference" is pure floating-point noise from the
+  physics solver, not real geometric asymmetry. The tie-break has **zero
+  deadband/hysteresis**: `sign(path_along_wide_axis_a - path_along_wide_
+  axis_b)` flips 964 times across the same 1516 rows, and `chosen_wide_
+  axis` tracks that sign flip almost exactly (823 of those translate to
+  an actual axis change — not all sign flips move the axis, since
+  ties-within-margin still resolve consistently frame to frame in some
+  windows, but the overwhelming majority do). **This is the mechanism
+  behind Snyman's live-witnessed "paid in/out through the center, jumps
+  to one side" report**: not the length-sweep Step 3 literally asked
+  about, but any real motion (which naturally has near-equal X/Z
+  components whenever it isn't purely axis-aligned relative to the
+  plate) landing the escape direction near a genuine 45° tie between the
+  plate's two wide axes, where the current `<=` comparison has nothing
+  to prevent it from re-deciding every physics frame based on noise
+  alone.
+
+**Step 4 / Gap 2 resolution — real numeric answer, not a guess:** Gap
+2's original premise (an unstated MARGIN-closeness threshold gating the
+tie-break) does not match the evidence — margins were never close in
+either test (1.18-1.39m apart throughout the flipping episode). The
+genuine "in contention" zone is a **PATH-DIRECTION tie** (`abs(path_
+along_wide_axis_a - path_along_wide_axis_b)` at or below the solver's own
+noise floor, empirically ~1e-6 in this data), not a margin tie. A
+concrete fix (NOT implemented — would require touching
+`_closest_point_on_box_boundary_3d`, shared/protected code, out of
+Stage 10's diagnostic-only scope) would need a hysteresis deadband on
+that comparison — e.g. retain the previous frame's `chosen_wide_axis`
+unless the new frame's path-direction difference exceeds a real margin
+(a candidate starting point, not validated: on the order of centimeters
+of `path_along_wide_axis` difference, informed by this data's own noise
+floor being ~6 orders of magnitude smaller) — rather than re-deciding
+from scratch, noise-sensitive, every frame.
+
+**Relationship to `POST_EDGE_CONSISTENCY_DESIGN.md`: same code region,
+DIFFERENT bug from what that document's Gap 2 originally assumed, and
+NOT the post-shaped problem that document's own main proposal (a
+separate `is_post_like` branch) addresses.** This is a PLATE-only defect
+in the existing, already-shipped wide-axis tie-break itself (zero
+deadband on a path-direction near-tie), independent of whether posts
+ever get their own edge-consistency branch. Logged here as its own
+finding per this task's own instruction, and the design doc's Gap 2
+section updated (`POST_EDGE_CONSISTENCY_DESIGN.md`, this commit) to
+reflect the real mechanism instead of the original unquantified guess.
+
+**Scope discipline maintained:** all of the above is diagnostic
+(redundant recomputation + synthetic headless tests) — no routing/
+correction code was modified to reach this finding, per this task's own
+explicit constraint. Implementing a fix is a SEPARATE task requiring
+fresh authorization naming `_closest_point_on_box_boundary_3d`
+specifically (shared between DEFAULT and NEW_SOLVER, same standing rule
+as every other shared-code touch on this branch).
+
 ---
 
 ## STANDING PRACTICES
@@ -1854,3 +1978,21 @@ Unresolved, in rough priority order:
    retroactively checked. Needs either a new live-flight capture or a
    repro that actually achieves negative `penetration_depth_meters` for
    a post before this item can close.
+
+6. **NEW, root-caused (Stage 10, 2026-08-08): the plate wide-axis tie-
+   break has zero deadband against noise-level path-direction ties,
+   producing rapid `chosen_wide_axis` flicker (823/1516 rows, 54%) and
+   ~1.9m via-point relocations whenever the tether's escape direction
+   sits near a genuine 45-degree tie between a plate's two wide axes** —
+   the likely mechanism behind Snyman's live-witnessed "paid in/out
+   through the center, jumps to one side" report. Root cause and a
+   candidate fix direction (hysteresis deadband on the tie-break
+   comparison) are both identified with real numbers (see Stage 10
+   entry above) — but NOT implemented, since the fix requires touching
+   `_closest_point_on_box_boundary_3d`, shared code between DEFAULT and
+   NEW_SOLVER, needing its own explicit fresh authorization before any
+   code changes. Next step, if resumed: authorize touching that
+   function specifically, then design and validate a real deadband
+   value (this session's ~1e-6 noise floor and the flip test's own
+   geometry are a starting point, not a validated threshold) via the
+   same synthetic diagonal-approach repro used to find this.
