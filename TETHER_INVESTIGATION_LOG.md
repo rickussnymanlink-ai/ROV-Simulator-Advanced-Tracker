@@ -2010,6 +2010,124 @@ first):**
 
 ---
 
+## Session close (2026-08-09) — handoff pointer, banked idea recorded
+
+**Full session handoff and orientation: see `SESSION_HANDOFF_2026-08-09.md`
+(repo root)** — three-repo situation (this clone, the original branch's
+own worktree, and an unrelated third repo discovered mid-session), exact
+launch commands, standing rules, key-file list. Not duplicated here —
+`TETHER_INVESTIGATION_LOG.md` stays the primary living log per this
+project's own established pattern; the handoff file supplements it, it
+does not replace it.
+
+**TOP WARNING, repeated here because it matters more than anything else
+in this entry: the original goal — OPEN ITEM #5, the tether visibly
+cutting through vertical posts — has NOT been fixed.** Stages 11-16 (the
+leg-trace tracker's own expansion from 73 to 98 columns, the kink-
+oscillation investigation, and the plate wide-axis hysteresis attempt)
+were all legitimate, real work, but none of it advanced OPEN ITEM #5.
+**Recommend the next task return to OPEN ITEM #5 directly**, not continue
+down either side-investigation that grew out of it.
+
+**Current git state, this repo, actually run — not assumed:**
+
+```
+$ git log --oneline -5
+4eafec8 Stage 16, Item 8: real plate wide-axis hysteresis fix -- implemented, tested, REVERTED (not shipped)
+43cef68 Stage 16, Items 1-7: substep kink snapshots, reseed tracking, session timestamp, post-penetration tag, hysteresis shadow diagnostic, harness provenance, HUD-only kink smoothing
+2164010 Stage 15: kink_nearest_sample_index -- direct test of the index-flip hypothesis, largely disconfirmed
+24bcc2c Stage 14: implement HUD worst-clearance mirror -- 88 to 91 columns
+4517005 Stage 14 design: HUD worst-clearance mirror, root-causing the ~2s WORST THIS RUN offset
+
+$ git tag -l
+leg-trace-tracker-complete-pre-physics-changes
+pre-stage16-hysteresis-live
+stage16-item8-attempted-reverted
+```
+
+(This entry's own commit, plus `345cc20` — `SESSION_HANDOFF_2026-08-09.md`
+itself, added earlier this session — will sit on top of `4eafec8` once
+committed; the log above is the state as of writing, before this entry's
+own commit lands.)
+
+**OPEN ITEMS status, this session's close — pointers only, numbers not
+duplicated:**
+
+- **#5 (post penetration): UNCHANGED, still OPEN.** See #5's own entry
+  above — the original goal, not touched this session.
+- **#6 (plate wide-axis hysteresis): implemented, five-pass verified,
+  REVERTED.** Full numbers in this file's own Stage 16 entry above and
+  in #6's own OPEN ITEMS update — not repeated here.
+- **#7 (`kink_angle_deg` oscillation): narrowed by Stage 16 Item 1, NOT
+  closed.** See #7's own OPEN ITEMS update above — both curve-
+  construction and correction-loop reshaping implicated, no single root
+  cause isolated yet.
+
+**Banked idea, REQUIRED to record, not optional background — Snyman's
+own explicit instruction this session was that this must be built and
+tested at some point, not just an idea that might get dropped:**
+
+**Taut-string / elastic-band path tightening with dense uniform
+resampling.** A real, established algorithm family (conceptually: pull
+the tether taut like a string or elastic band around obstacles, then
+resample it to a dense, roughly-uniform point spacing, rather than
+routing via a small number of discrete per-member via-points with
+axis/edge tie-breaks). The concrete correctness bound Snyman specified:
+**sample spacing must be `<= half the minimum obstacle gap`** in the
+scene, so no real obstacle feature can ever be thinner than the
+resampling can resolve between two adjacent points — a checkable design
+constraint, not a vague "enough samples" heuristic.
+
+**Why this is directly relevant, not just a generic alternative:** this
+system's own final rendered rope (`_rope_points`, `ROPE_POINT_COUNT` =
+27, confirmed by reading `tms.gd`) uses only 27 samples across real
+spans this branch's own regression battery routinely exercises at
+50-90m. On a 90m span, 27 samples average ~3.3m apart — plausibly far
+coarser than the taut-string bound above near a tight corner (a Manifold
+post's own half-extents are ~0.15m; TMS's own post half-extents are
+~0.1125m — the bound would require sub-meter spacing near either, not
+the multi-meter spacing 27 samples actually provides at these ranges).
+**This may be directly connected to OPEN ITEM #7's own Stage 15/16
+finding**: the disconfirmed index-flip hypothesis and its Stage 16
+follow-up both point at the SAME 27-sample discretization as the thing
+whose behavior near a real bend is hard to explain with the existing
+per-substep/per-reseed diagnostics — a resampling-density problem is a
+plausible unifying explanation neither Stage 15 nor Stage 16 tested
+directly, since both investigated WHEN the shape changes (substep vs.
+reseed) rather than WHETHER 27 samples is simply too coarse to represent
+the true shape near a tight corner in the first place.
+
+**NOT pursued, NOT designed, NOT attempted this session** — flagged here
+so it isn't lost, not because it was tried and stalled. **Same routing-
+code authorization tier as OPEN ITEM #5/#6**: any real attempt touches
+the same class of shared, DEFAULT+NEW_SOLVER code these items already
+require explicit, function-named authorization for, and — given this
+would very likely mean replacing the via-point model's own discretization
+rather than patching it — is probably a LARGER undertaking than either
+open item's existing candidate fixes. Needs its own read-only design-
+investigation task FIRST (same process this branch has used for every
+other shared-code change this session — see `PLATE_TIEBREAK_HYSTERESIS_
+DESIGN.md`/`POST_EDGE_CONSISTENCY_DESIGN.md` for the established
+pattern), not a direct implementation attempt. **Per Snyman's own explicit
+instruction, this is a committed future task, not optional** — it should
+not be silently dropped even if #5/#6/#7 are eventually resolved by other
+means.
+
+**Standing rules — confirmed still accurate and present**: DEFAULT
+protection (`_find_via_points`/`_first_crossing_in_segment` need their
+own separately-named authorization), mandatory five-pass verification
+for any real behavior change, explicit-pathspec-only commits, auto
+permission mode (reasonable calls proceed, destructive/workaround-style
+actions get declined by the environment's own controls rather than
+worked around), screenshot verification unreliable in this environment
+(the headless `--screenshot` harness times out combined with `--leg-
+trace`), `--rope-test-obstacle` has a known pre-existing hang (reconstruct
+its own internal offset/slack manually instead) — all confirmed current
+in `SESSION_HANDOFF_2026-08-09.md`'s own Section 6, not re-derived from
+scratch here.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
