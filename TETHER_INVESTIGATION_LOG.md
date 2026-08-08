@@ -1586,6 +1586,60 @@ either way.
 
 ---
 
+## Stage 9 (`live_clearance_surface_meters`) + post edge-consistency scope check — B1 STOPPED before implementation (2026-08-08)
+
+**Stage 9, additive, committed (`06ab7ed`):** new column `live_clearance_
+surface_meters` = `live_clearance_meters` - `tether_tube_radius` (0.05m),
+answering "did the rendered tube's own visible surface come close to or
+touch geometry" directly, rather than requiring the subtraction by hand
+against the centerline-only Stage 8 reading. Pure arithmetic on two
+already-correctly-timed vars on the same script — no new geometry
+computation. Verified exact (0 mismatches, 1134 rows) against a smoke
+test. Regression battery (5-scenario, before/before2/after, flag OFF)
+passed.
+
+**Extend plate edge-consistency refinement to posts — SCOPE
+INVESTIGATION ONLY, STOPPED before any implementation, per this task's
+own explicit instruction.** Traced the real call graph, not assumed:
+`_closest_point_on_box_boundary_3d`'s `is_plate_like` branch is reached
+via `_compute_exit_point_3d` (tms.gd ~6039), which is called directly
+from `_first_crossing_in_segment` (~5734) — and `_first_crossing_in_
+segment` is called from BOTH `_find_via_points` (DEFAULT's own main
+entry point, line ~4735/4749) AND `find_taut_via_points_sag_aware`
+(NEW_SOLVER's own main entry point, line ~5152) — confirmed by reading
+the actual function-boundary line ranges, not inferred from naming.
+**`_first_crossing_in_segment`/`_compute_exit_point_3d`/`_closest_
+point_on_box_boundary_3d` are literally shared code between both
+routers — there is no way to extend `is_plate_like` coverage to posts
+that affects NEW_SOLVER only.** DEFAULT's own protected routing path IS
+involved. Per this branch's own standing rule (explicit fresh
+authorization required specifically for touching `_find_via_points`/
+`_first_crossing_in_segment`, separate from general task authorization)
+and the task's own B1 instruction ("if DEFAULT is involved at all, STOP
+and report clearly before proceeding") — stopped here. No B2
+implementation, no B3 verification, no B4 commit/tag for this half of
+the task — there is nothing to commit.
+
+**Second, independent reason this needs real design, not a flag flip
+(found during the same B1 read):** the plate branch's own internal
+logic (`wide_axis_a`/`wide_axis_b` derived from a single `thin_axis`,
+i.e. ONE thin dimension + TWO wide dimensions) has no direct semantic
+equivalent for a post's own proportions (TWO thin dimensions + ONE long
+axis, the opposite shape) — "route around whichever wide-axis edge is
+closer" doesn't have an obvious post-shaped analog. Confirmed via the
+same adversarial read this task's own B1 instructions asked for, not
+assumed to transfer cleanly just because the goal (consistent escape
+axis) sounds shape-independent.
+
+If this work is picked up again: needs (1) explicit fresh authorization
+naming `_find_via_points`/`_first_crossing_in_segment` specifically, not
+just "extend the plate refinement," and (2) a genuine geometric design
+for what "consistent escape axis" even means for a tall-thin post shape
+before any code is written — not a straightforward extension of the
+existing task.
+
+---
+
 ## STANDING PRACTICES
 
 These apply to all future work on this branch (and this file/investigation
