@@ -2397,6 +2397,7 @@ rel_tms_label_path = NodePath("RelTmsLabel")
 taut_solver_mode_label_path = NodePath("TautSolverModeLabel")
 leg_trace_status_label_path = NodePath("LegTraceStatusLabel")
 kink_smoothed_label_path = NodePath("KinkSmoothedLabel")
+diagnostics_panel_label_path = NodePath("DiagnosticsPanel/DiagnosticsPanelLabel")
 
 [node name="DepthLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
@@ -2831,7 +2832,7 @@ layout_mode = 1
 offset_left = 10.0
 offset_top = 10.0
 offset_right = 280.0
-offset_bottom = 365.0
+offset_bottom = 441.0
 script = ExtResource("12_speedpanel")
 rov_path = NodePath("../../../ROV")
 tms_path = NodePath("../../../TMS")
@@ -2843,6 +2844,8 @@ current_strength_slider_path = NodePath("CurrentStrengthSlider")
 current_direction_slider_path = NodePath("CurrentDirectionSlider")
 sag_amount_slider_path = NodePath("SagAmountSlider")
 tether_payout_slider_path = NodePath("TetherPayoutSlider")
+deadzone_slider_path = NodePath("DeadzoneSlider")
+curve_slider_path = NodePath("CurveSlider")
 forward_value_label_path = NodePath("ForwardLabel")
 lateral_value_label_path = NodePath("LateralLabel")
 vertical_value_label_path = NodePath("VerticalLabel")
@@ -2851,6 +2854,8 @@ current_strength_value_label_path = NodePath("CurrentStrengthLabel")
 current_direction_value_label_path = NodePath("CurrentDirectionLabel")
 sag_amount_value_label_path = NodePath("SagAmountLabel")
 tether_payout_value_label_path = NodePath("TetherPayoutLabel")
+deadzone_value_label_path = NodePath("DeadzoneLabel")
+curve_value_label_path = NodePath("CurveLabel")
 
 [node name="TitleLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
@@ -3022,6 +3027,47 @@ max_value = 10.0
 step = 0.1
 value = 5.0
 
+[node name="DeadzoneLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 338.0
+offset_right = 260.0
+offset_bottom = 354.0
+theme_override_font_sizes/font_size = 14
+text = "DEADZONE: 0.15"
+
+[node name="DeadzoneSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 356.0
+offset_right = 260.0
+offset_bottom = 374.0
+focus_mode = 0
+max_value = 0.3
+step = 0.01
+value = 0.15
+
+[node name="CurveLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 376.0
+offset_right = 260.0
+offset_bottom = 392.0
+theme_override_font_sizes/font_size = 14
+text = "CURVE: 1.0"
+
+[node name="CurveSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 394.0
+offset_right = 260.0
+offset_bottom = 412.0
+focus_mode = 0
+min_value = 1.0
+max_value = 3.0
+step = 0.1
+value = 1.0
+
 [node name="TmsCameraLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
 anchors_preset = 1
@@ -3097,3 +3143,33 @@ offset_bottom = 502.0
 grow_horizontal = 0
 expand_mode = 1
 stretch_mode = 6
+
+[node name="DiagnosticsPanel" type="Panel" parent="HUD/Control"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -644.0
+offset_top = 12.0
+offset_right = -324.0
+offset_bottom = 250.0
+grow_horizontal = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_monitor_bezel")
+
+[node name="DiagnosticsPanelTitle" type="Label" parent="HUD/Control/DiagnosticsPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 8.0
+offset_right = 310.0
+offset_bottom = 28.0
+theme_override_font_sizes/font_size = 16
+text = "FLIGHT DATA"
+
+[node name="DiagnosticsPanelLabel" type="Label" parent="HUD/Control/DiagnosticsPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 34.0
+offset_right = 310.0
+offset_bottom = 232.0
+theme_override_font_sizes/font_size = 16
+text = "POS: --\nMEMBER: --\nCLEARANCE: --\nCLEARANCE (SURF): --\nTETHER: --\nKINK: --\nFPS: --"

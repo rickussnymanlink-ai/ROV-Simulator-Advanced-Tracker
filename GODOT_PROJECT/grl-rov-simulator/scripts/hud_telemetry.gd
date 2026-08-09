@@ -80,6 +80,11 @@ extends Control
 ## LEG_TRACE_TRACKER_SPEC.md Stage 16, Item 7 -- HUD-only smoothed kink
 ## display. See _update_leg_trace_status_readout's own comment.
 @export var kink_smoothed_label_path: NodePath
+## HUD-only diagnostic panel (Phase 1) -- compact grouped "flight data
+## recorder"-style block (see _update_diagnostics_panel's own comment
+## for exactly which already-established values it reuses, and why
+## none of it is new tms.gd state).
+@export var diagnostics_panel_label_path: NodePath
 
 const TURNS_DOT_RADIUS: float = 5.0
 const TURNS_DOT_GAP: float = 8.0
@@ -168,6 +173,7 @@ var rel_tms_label: Label
 var taut_solver_mode_label: Label
 var leg_trace_status_label: Label
 var kink_smoothed_label: Label
+var diagnostics_panel_label: Label
 
 var _rov: Node3D
 var _tms: Node
@@ -181,6 +187,19 @@ var _turns_dot_color: Color = TURNS_OK_COLOR
 ## solver/routing/tracer-logging code, only this HUD readout.
 const KINK_SMOOTHING_TAU_SECONDS: float = 1.0
 var _smoothed_kink_angle_deg: float = 0.0
+
+## Diagnostic-panel Phase 1 -- the "visible" (actually-routed) tether
+## length, shared between _update_wrap_status_readout's own existing
+## ROUTE/STRAIGHT line and the new diagnostics panel's TETHER line, set
+## ONCE per frame inside _update_wrap_status_readout (the function that
+## already computes it) rather than recomputed a second time here --
+## same "compute once, share via instance state" pattern
+## _compute_safety_pass_status()'s own comment already established for
+## engaged_this_frame/this_run_count. -1.0 sentinel (never a real route
+## length at this project's scale) means "no rope this frame" (docked/
+## near-dock, is_inf(live) in _update_wrap_status_readout's own early-
+## return), distinct from a real, if small, positive length.
+var _route_length_meters: float = -1.0
 
 ## Elapsed seconds since THIS SCRIPT's own _ready() (i.e. since the game
 ## session started) -- unlike _run_elapsed_seconds below, this never
@@ -330,6 +349,7 @@ func _ready() -> void:
 	taut_solver_mode_label = get_node(taut_solver_mode_label_path)
 	leg_trace_status_label = get_node(leg_trace_status_label_path)
 	kink_smoothed_label = get_node(kink_smoothed_label_path)
+	diagnostics_panel_label = get_node(diagnostics_panel_label_path)
 
 	depth_reset_flash_label.visible = false
 	turns_reset_flash_label.visible = false
@@ -429,6 +449,12 @@ func _process(delta: float) -> void:
 	_update_clearance_readout(delta)
 	_update_taut_solver_mode_readout()
 	_update_leg_trace_status_readout(delta)
+	## Called last -- reads _route_length_meters (set inside
+	## _update_wrap_status_readout, called from _update_clearance_readout
+	## above) and _smoothed_kink_angle_deg (set inside
+	## _update_leg_trace_status_readout above), so both are already fresh
+	## for this frame by the time the panel reads them.
+	_update_diagnostics_panel(delta)
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix) -- live tether-
@@ -693,16 +719,71 @@ func _update_leg_trace_status_readout(delta: float) -> void:
 	leg_trace_status_label.add_theme_color_override("font_color", TURNS_OK_COLOR)
 
 
+## HUD-only diagnostic panel, Phase 1 (compact "flight data recorder"-
+## style block, mirroring the STYLE of the Gemini-clone screenshot
+## Snyman referenced -- not its content, which is a different project's
+## own tracked data). Every field below is either a raw property read
+## (pos, same single `_rov.global_position` read position_label's own
+## code in _process already does), an existing tms.gd @export/state
+## already read elsewhere in this file via the same `_tms.get(...)`
+## reflection pattern (live_clearance_meters/live_clearance_member_name,
+## same as _update_clearance_readout; tether_tube_radius, a plain
+## @export in tms.gd; _leg_trace_logging/_leg_trace_csv_path, same as
+## _update_leg_trace_status_readout), a value this file already computes
+## once per frame for another label and shares via instance state
+## (_route_length_meters, set in _update_wrap_status_readout;
+## _smoothed_kink_angle_deg, set in _update_leg_trace_status_readout --
+## both called earlier in _process than this function), or a pure Godot
+## engine API (Engine.get_frames_per_second(), the frame's own delta) --
+## zero new tms.gd state, zero recomputation of anything tms.gd itself
+## already owns. Phase 2 fields (margin_x/margin_z, penetration_depth_
+## meters, contact_multiplicity, is_plate_like/is_post_like) are NOT
+## included here -- see this task's own report for the readability
+## findings on those, not added to the panel without separate
+## authorization per this task's own brief.
+func _update_diagnostics_panel(delta: float) -> void:
+	var pos: Vector3 = _rov.global_position
+	var live: float = _tms.get("live_clearance_meters")
+	var live_member: String = _tms.get("live_clearance_member_name")
+	var tube_radius: float = _tms.get("tether_tube_radius")
+
+	var member_field: String = live_member if live_member != "" else "--"
+	var clearance_field: String = "--" if is_inf(live) else "%.2fm" % live
+	var surface_field: String = "--" if is_inf(live) else "%.2fm" % (live - tube_radius)
+	var visible_field: String = "--" if _route_length_meters < 0.0 else "%.1fm" % _route_length_meters
+	var total_field: String = "%.1fm" % RovState.tether_length_meters
+
+	## Same console_active/csv_active gate _update_leg_trace_status_readout
+	## already uses to decide whether _smoothed_kink_angle_deg means
+	## anything this frame -- read a second time here (cheap reflection,
+	## same repeated-read convention this file already established for
+	## e.g. live_clearance_member_name, read independently by both
+	## _update_clearance_readout and _update_wrap_status_readout) rather
+	## than threading a third value through, so this function stays
+	## self-contained and reads its own gate directly.
+	var console_active: bool = _tms.get("_leg_trace_logging")
+	var csv_active: bool = (_tms.get("_leg_trace_csv_path") as String) != ""
+	var kink_field: String = ("%.1f°" % _smoothed_kink_angle_deg) if (console_active or csv_active) else "--"
+
+	diagnostics_panel_label.text = "POS: %.1f, %.1f, %.1f\nMEMBER: %s\nCLEARANCE: %s\nCLEARANCE (SURF): %s\nTETHER: %s / %s\nKINK: %s\nFPS: %d  DT: %.1fms" % [
+		pos.x, pos.y, pos.z, member_field, clearance_field, surface_field,
+		visible_field, total_field, kink_field,
+		Engine.get_frames_per_second(), delta * 1000.0,
+	]
+
+
 func _update_wrap_status_readout(live: float) -> void:
 	if is_inf(live):
 		tether_wrap_status_label.text = "WRAP: --\nROUTE -- / STRAIGHT --"
 		tether_wrap_status_label.add_theme_color_override("font_color", STATUS_IDLE_COLOR)
+		_route_length_meters = -1.0
 		return
 
 	var detour_length: float = RovState.wrap_detour_length_meters
 	var straight_length: float = _tms.get("_last_direct_distance")
 	var wrap_active: bool = detour_length >= 0.0
 	var route_length: float = detour_length if wrap_active else straight_length
+	_route_length_meters = route_length
 
 	if wrap_active:
 		var live_member: String = _tms.get("live_clearance_member_name")

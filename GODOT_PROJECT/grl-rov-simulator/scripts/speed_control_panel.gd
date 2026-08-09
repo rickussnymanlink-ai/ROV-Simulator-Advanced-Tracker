@@ -27,7 +27,17 @@ extends Control
 ## m/s in the headless harness is a separate, unrelated constant) can
 ## be tuned during play instead of only through a code round-trip, same
 ## reasoning as Sag Amount above. Reel-in rate stays fixed -- only
-## pay-out was asked for.
+## pay-out was asked for. Deadzone (0.0-0.3, default 0.15) and Curve
+## (1.0-3.0, default 1.0) drive GamepadCalibration's own exported
+## `deadzone`/`curve` vars directly -- GamepadCalibration is an
+## autoload singleton, so it's passed to _wire_slider as `target`
+## without a NodePath, unlike _rov/_tms. Those two vars only affect
+## GamepadCalibration.get_sway()/get_heave() (lateral/vertical gamepad
+## axes) -- get_surge()/get_yaw() keep the original fixed 0.15/linear
+## deadzone behavior untouched. Defaults match the old hardcoded
+## deadzone value, and GamepadCalibration._read()'s remap is a true
+## identity at curve=1.0 (see that function's own comment), so nothing
+## on any axis changes until these two sliders are actually moved.
 ##
 ## Every slider here has focus_mode = FOCUS_NONE in the scene. Godot's
 ## built-in ui_left/ui_right/ui_up/ui_down actions carry default
@@ -56,6 +66,8 @@ extends Control
 @export var current_direction_slider_path: NodePath
 @export var sag_amount_slider_path: NodePath
 @export var tether_payout_slider_path: NodePath
+@export var deadzone_slider_path: NodePath
+@export var curve_slider_path: NodePath
 
 @export var forward_value_label_path: NodePath
 @export var lateral_value_label_path: NodePath
@@ -65,6 +77,8 @@ extends Control
 @export var current_direction_value_label_path: NodePath
 @export var sag_amount_value_label_path: NodePath
 @export var tether_payout_value_label_path: NodePath
+@export var deadzone_value_label_path: NodePath
+@export var curve_value_label_path: NodePath
 
 ## TurnSlider's displayed range, matching ForwardSlider (see header
 ## comment above).
@@ -84,6 +98,14 @@ var _tms: Node
 func _ready() -> void:
 	_rov = get_node(rov_path)
 	_tms = get_node(tms_path)
+	## Starts hidden -- toggle_speed_control_panel (F8, see
+	## _unhandled_input below) shows/hides it. Purely visual: every
+	## slider wired below keeps driving its target's live property via
+	## its own value_changed connection regardless of this node's
+	## `visible` state, since CanvasItem visibility only affects
+	## drawing/mouse-targeted GUI input, not signal delivery or
+	## _unhandled_input processing.
+	visible = false
 
 	_wire_slider(_rov, forward_slider_path, forward_value_label_path, "FORWARD SPEED", "surge_force", 1)
 	_wire_slider(_rov, lateral_slider_path, lateral_value_label_path, "LATERAL SPEED", "sway_force", 1)
@@ -93,6 +115,17 @@ func _ready() -> void:
 	_wire_slider(_rov, current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
 	_wire_slider(_tms, sag_amount_slider_path, sag_amount_value_label_path, "SAG AMOUNT", "rope_sag_fraction_of_span", 2)
 	_wire_slider(_rov, tether_payout_slider_path, tether_payout_value_label_path, "TETHER PAYOUT SPEED", "tether_pay_rate_meters_per_sec", 1)
+	_wire_slider(GamepadCalibration, deadzone_slider_path, deadzone_value_label_path, "DEADZONE", "deadzone", 2)
+	_wire_slider(GamepadCalibration, curve_slider_path, curve_value_label_path, "CURVE", "curve", 1)
+
+
+## Same "_unhandled_input + event.is_action_pressed" single-key toggle
+## convention as camera_view_toggle.gd's toggle_camera_view (C) --
+## toggle_speed_control_panel is bound to F8 in project.godot (F9 is
+## already toggle_leg_trace_logging, confirmed no collision).
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("toggle_speed_control_panel"):
+		visible = not visible
 
 
 ## target is whichever node actually owns property_name -- _rov for

@@ -53,8 +53,23 @@ const PRESS_THRESHOLD: float = 0.5
 const RELEASE_THRESHOLD: float = 0.2
 ## Below this (sign-corrected) value, treat the stick as at rest --
 ## matches the deadzone the old static InputMap axis bindings used, so
-## idle jitter doesn't drive thrust.
+## idle jitter doesn't drive thrust. Also used as _read()'s default
+## deadzone/curve for get_surge()/get_yaw() (explicitly, see those
+## functions) and by _check_mode_led_warning/_other_input_active,
+## which must NOT track the tunable `deadzone` export below -- the
+## pilot tuning lateral/vertical feel shouldn't change Mode-LED
+## warning sensitivity.
 const DEADZONE: float = 0.15
+
+## Tunable deadzone/curve for get_sway()/get_heave() only, wired to the
+## SPEED CONTROLS panel's DEADZONE/CURVE sliders. Pilot-confirmed
+## baseline feel (tighter deadzone, softer center via curve > 1.0 --
+## see _read()'s own comment for what curve actually does) -- no longer
+## the pass-through-identical DEADZONE/1.0 defaults from before this
+## baseline was tuned; DEADZONE above (used by _check_mode_led_warning)
+## stays at its own original 0.15 regardless of these.
+@export var deadzone: float = 0.03
+@export var curve: float = 2.5
 
 const STEP_PROMPTS: Dictionary = {
 	Step.RIGHT_Y: "Push RIGHT stick FORWARD, then release.",
@@ -181,37 +196,52 @@ func _store_result(step: Step, axis: int, reference_sign: float) -> void:
 
 
 ## Positive = forward. 0.0 if uncalibrated or no gamepad connected.
+## Explicitly passes the fixed DEADZONE/linear-curve values -- surge is
+## not affected by the tunable deadzone/curve exports above.
 func get_surge() -> float:
-	return _read(_right_y_axis, _right_y_sign)
+	return _read(_right_y_axis, _right_y_sign, DEADZONE, 1.0)
 
 
-## Positive = right.
+## Positive = right. Uses the tunable deadzone/curve exports.
 func get_sway() -> float:
-	return _read(_right_x_axis, _right_x_sign)
+	return _read(_right_x_axis, _right_x_sign, deadzone, curve)
 
 
 ## Positive = up -- inverted from the "push forward" calibration
 ## reference, matching the ROV-pilot heave convention (push the left
-## stick away from you = descend, pull it toward you = ascend).
+## stick away from you = descend, pull it toward you = ascend). Uses
+## the tunable deadzone/curve exports.
 func get_heave() -> float:
-	return -_read(_left_y_axis, _left_y_sign)
+	return -_read(_left_y_axis, _left_y_sign, deadzone, curve)
 
 
-## Positive = right (yaw right).
+## Positive = right (yaw right). Explicitly passes the fixed
+## DEADZONE/linear-curve values -- yaw is not affected by the tunable
+## deadzone/curve exports above.
 func get_yaw() -> float:
-	return _read(_left_x_axis, _left_x_sign)
+	return _read(_left_x_axis, _left_x_sign, DEADZONE, 1.0)
 
 
-func _read(axis: int, reference_sign: float) -> float:
+## deadzone_value/curve_value default to the original hardcoded
+## DEADZONE/linear behavior for any caller that doesn't pass them.
+## Below deadzone_value the stick reads as exactly at rest; above it,
+## remap's output range is anchored to [deadzone_value, 1.0] -- the
+## SAME as its input range -- so at curve_value=1.0 this remap is a
+## true identity (output == input) for any deadzone_value, matching
+## the old raw-passthrough behavior exactly rather than rescaling the
+## post-deadzone travel to fill 0..1. curve_value != 1.0 is what
+## actually reshapes the response (pow bends the curve within that
+## same anchored range); curve_value=1.0 always stays a no-op.
+func _read(axis: int, reference_sign: float, deadzone_value: float = DEADZONE, curve_value: float = 1.0) -> float:
 	if axis < 0:
 		return 0.0
 	var joypads: Array = Input.get_connected_joypads()
 	if joypads.is_empty():
 		return 0.0
 	var value: float = Input.get_joy_axis(joypads[0], axis) * reference_sign
-	if absf(value) < DEADZONE:
+	if absf(value) < deadzone_value:
 		return 0.0
-	return value
+	return signf(value) * pow(remap(absf(value), deadzone_value, 1.0, deadzone_value, 1.0), curve_value)
 
 
 ## Confirmed hardware behavior: this pad only reports right-stick
