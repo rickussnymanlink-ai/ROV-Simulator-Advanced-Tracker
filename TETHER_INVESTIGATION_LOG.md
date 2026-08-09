@@ -2413,3 +2413,84 @@ Unresolved, in rough priority order:
    resumed: log the raw flanking point world positions across substeps
    (not just the derived angle) to see the actual point trajectories
    directly, per Stage 15's own original proposal, still not done.
+
+---
+
+## Final session handover (2026-08-09)
+
+**Primary orientation doc: `SESSION_HANDOFF_2026-08-09.md`** (this
+repo's own root) — read that first for the full three-location history,
+launch commands, and standing rules. This entry is a closing summary,
+not a replacement for it.
+
+**TOP WARNING, one final time, because it matters more than everything
+else in this file combined: OPEN ITEM #5 — the tether visibly cutting
+through vertical posts, the ORIGINAL reason any of this tracker/
+investigation work started — is STILL unfixed. It has not been
+attempted since it was first diagnosed.** Every stage since (11 through
+16: the leg-trace tracker's own expansion, the kink-oscillation
+investigation, the plate wide-axis hysteresis attempt) was legitimate,
+real work, but none of it advanced OPEN ITEM #5 one step. **This is the
+recommended next task above all else** — not a continuation of #6 or #7,
+not the banked resampling idea below, #5 directly.
+
+**Final location state — confirmed fresh this session, not assumed:**
+
+- **`C:\ROV SIMULATOR WITH ADVANCED TRACKER` — PRIMARY.** This repo.
+  Stages 1-16, 98-column leg-trace tracker, fully independent. `CLAUDE.md`'s
+  own reporting protocol path fix (commit `201bfe3`) confirmed working
+  here — this very entry's own closing report used it successfully.
+- **`C:\CLAUD ROV SIMULATOR WITH ADVANCED TRACKER` — independent backup
+  clone.** Confirmed fresh: same Stage 16 tracker/investigation content,
+  but **one commit behind primary** (`30369cc`, not `201bfe3`) — it does
+  not yet have the `CLAUDE.md` reporting-protocol path fix from the task
+  after it was cloned. Not a data-loss concern (nothing tracker/
+  investigation-related is missing, only that one path-fix commit), but
+  disclosed precisely rather than claiming a false "identical HEAD."
+- **The original worktree is GONE.** `Test-Path "C:\ROV_SIMULATOR-
+  taut-route-solver"` → `False`, confirmed fresh this session. Properly
+  removed via `git worktree remove` after a stale-pointer repair (see
+  `SESSION_HANDOFF_2026-08-09.md`'s own update note and this file's
+  earlier entry for the full story). **No further dependency on
+  `C:\GEMINI ROV SIMULATOR` exists** — that repo was touched exactly
+  once, to remove this worktree's own registration entry, and is
+  otherwise completely unrelated to this branch's own work going
+  forward.
+
+**Banked taut-string/elastic-band idea — reconfirmed present, exact
+grep match:**
+
+```
+2070:**Taut-string / elastic-band path tightening with dense uniform
+2086:coarser than the taut-string bound above near a tight corner (a Manifold
+```
+
+Still recorded, still a committed future task per Snyman's own explicit
+instruction (not optional), still not pursued. See this file's own
+earlier "Session close" entry above for the full statement.
+
+**The three open items, one paragraph each — pointing to their own
+detailed entries above, not re-stating numbers:**
+
+- **#5 (post penetration — the original goal): OPEN, untouched.** Real
+  flight data confirms posts sustain genuine penetration (up to 13.4cm,
+  23 consecutive frames) that the plate anti-clip guarantee never
+  catches — looks like a routing-decision issue, not a one-off physics
+  glitch, but no synthetic repro has yet reproduced actual post
+  penetration to test any fix against. See item #5's own full entry
+  above for the complete finding and its own `live_clearance_meters`
+  update.
+- **#6 (plate wide-axis hysteresis): OPEN, one candidate fix tried and
+  reverted.** Root-caused in Stage 10, designed in `PLATE_TIEBREAK_
+  HYSTERESIS_DESIGN.md`, implemented and five-pass verified in Stage 16
+  — Pass 4 found it eliminates the diagnostic flicker but measurably
+  worsens the real rope shape, so it was reverted rather than shipped.
+  Three candidate next directions are recorded but not designed. See
+  item #6's own full entry and the Stage 16 entry above for the numbers.
+- **#7 (`kink_angle_deg` oscillation): OPEN, narrowed.** The original
+  index-flip hypothesis was disconfirmed in Stage 15; Stage 16's own
+  pre-/post-substep diagnostics found the cause is real but split
+  between curve-construction and correction-loop reshaping, not a
+  single mechanism, and ruled out reseeding entirely. Lower priority
+  than #5 — this is a diagnostic/reporting issue, not the original
+  clipping bug. See item #7's own full entry above.
