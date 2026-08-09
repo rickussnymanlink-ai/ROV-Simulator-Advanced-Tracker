@@ -4843,6 +4843,21 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			else:
 				_leg_trace_shallow_departure_streaks.erase(leg_id)
 		if _leg_trace_csv_file != null:
+			## LEG_TRACE_TRACKER_SPEC.md Stage 18 -- command_line_args gets
+			## real CSV field quoting HERE, and ONLY here (RFC 4180: wrap in
+			## double quotes, double any internal double quote) -- not the
+			## [LEG_TRACE] console print above, which stays reading the raw,
+			## unescaped command_line_args exactly as before. Fixes a real,
+			## pre-existing bug (found during Stage 17's own five-pass
+			## verification): a comma inside a CLI flag's own value (e.g.
+			## --tether-test-offset=10,-2,5) was silently shifting every
+			## column after this one -- harmless while command_line_args was
+			## the CSV's own last column, actively corrupting Stage 17's own
+			## 19 new per-member columns now that it no longer is. The
+			## store_line format string's own existing %s specifier for this
+			## field needs no change -- only the argument substituted into it
+			## does.
+			var leg_trace_command_line_args_csv_field: String = "\"%s\"" % command_line_args.replace("\"", "\"\"")
 			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
@@ -4867,7 +4882,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				margin_x, margin_y, margin_z,
 				leg_allocated_length_delta, total_allocated_length_all_legs, length_conservation_error,
 				hud_worst_clearance_meters, hud_worst_clearance_member, hud_worst_clearance_elapsed_seconds,
-				kink_angle_deg_pre_substep, kink_angle_deg_post_substep, _reseed_count, _leg_trace_reseed_this_frame, would_be_chosen_wide_axis_with_hysteresis, command_line_args,
+				kink_angle_deg_pre_substep, kink_angle_deg_post_substep, _reseed_count, _leg_trace_reseed_this_frame, would_be_chosen_wide_axis_with_hysteresis, leg_trace_command_line_args_csv_field,
 				",".join(leg_trace_per_member_csv_parts),
 			])
 			_leg_trace_csv_file.flush()
