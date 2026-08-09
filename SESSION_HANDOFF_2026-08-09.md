@@ -6,6 +6,23 @@ Everything below was verified by actually running the relevant command
 at write-time (2026-08-09, ~01:00-01:30 local) — nothing is carried
 forward from memory without a fresh check noted as such.
 
+**UPDATE (2026-08-09, later same session) — the broken worktree Section
+2 describes below no longer exists.** `C:\ROV_SIMULATOR-taut-route-
+solver` was properly removed via `git worktree remove` (after repairing
+its own stale pointer file first, which surfaced one small uncommitted
+change — a cross-reference note — committed before removal so nothing
+was lost). Do not try to `cd` there or repair it — Section 2's own
+description of it is kept below as an accurate historical record of how
+the breakage was diagnosed, not as a live instruction. The two clones
+(this repo and `C:\CLAUD ROV SIMULATOR WITH ADVANCED TRACKER`) remain
+the two real locations, each independently holding the full Stages 1-16
+history the removed worktree's own Stages 1-10 were always a strict
+subset of. `CLAUDE.md`'s own reporting-protocol path has also been
+updated accordingly (Section 6/7 below still name the old path in a few
+places as historical narrative — the CURRENT, live instruction is
+`C:\ROV SIMULATOR WITH ADVANCED TRACKER\.claude_output.txt`, per
+`CLAUDE.md` itself).
+
 ---
 
 ## URGENT, UNPLANNED DISCOVERY — read this before anything else below
@@ -341,11 +358,11 @@ existing candidate fixes, not a quick alternative to try casually.
   handling to get the exact numbers, don't guess — this is how the exact
   45°-diagonal repro for Item 8's own Pass 4 was reconstructed).
 - **Reporting protocol**: every task ends with a full report copied to
-  clipboard AND written to `C:\ROV_SIMULATOR-taut-route-solver\
-  .claude_output.txt`, opened in Notepad — see CLAUDE.md's own "Standing
-  instructions" section for the exact format. Note: that path is inside
-  the now-broken worktree, but it's a plain file write, not a git
-  operation, so it is unaffected by the breakage described above.
+  clipboard AND written to `C:\ROV SIMULATOR WITH ADVANCED TRACKER\
+  .claude_output.txt` (this repo's own root — updated 2026-08-09 after
+  the old target, the worktree described in Section 2 below, was
+  removed; see CLAUDE.md's own "Standing instructions" section, also
+  updated, for the current exact format), opened in Notepad.
 
 ---
 
