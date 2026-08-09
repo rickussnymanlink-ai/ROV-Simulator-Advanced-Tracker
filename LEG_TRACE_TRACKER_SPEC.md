@@ -1508,6 +1508,106 @@ intended, not a process that was skipped.**
 
 98 (Stage 16) + 19 (Stage 17) = **117 columns**.
 
+## Stage 18 — command_line_args CSV comma-shift fix
+
+Fixes a real, pre-existing bug found and disclosed (not fixed) during
+Stage 17's own five-pass verification: `command_line_args` (Stage 16,
+Item 6) is written unquoted into a comma-delimited CSV, so any CLI arg
+whose own value contains a literal comma (e.g. `--tether-test-offset=
+10,-2,5`, `--rope-test-offset=X,Y,Z`, `--rope-test-current=strength,
+degrees` — all real, documented flags on this project) silently
+introduces extra field separators, shifting every column after it.
+Confirmed empirically during Stage 17's own Pass 4: a real headless run
+using `--tether-test-offset=10,-2,5` together with `--leg-trace-csv=`
+produced rows with 119 raw comma-separated tokens against a 117-column
+header — the first 2 of Stage 17's own new per-member columns absorbed
+the two embedded commas from the raw `command_line_args` value, and
+`live_clearance_meters__ManifoldStructure_TopFrameCollision` for that row
+literally read `5 --tether-test-slack=5 --tether-test-max-sec=8
+--leg-trace-csv=...` instead of a float. **Before Stage 17 this was
+harmless** — `command_line_args` was the CSV's own last column, so the
+extra phantom tokens just trailed off the end of the row, silently
+truncated by any reader expecting the documented column count, corrupting
+nothing meaningful. **Since Stage 17, it sits immediately before the 19
+new per-member `live_clearance_meters__*` columns**, so the exact same
+pre-existing bug now actively corrupts real, load-bearing data whenever
+`--leg-trace-csv=` is combined with a comma-bearing flag.
+
+**Exact sites, confirmed by reading `tms.gd` fresh, not assumed from the
+Stage 17 report:**
+
+- **Construction** (`tms.gd:4311`, inside `_log_leg_trace_router`):
+  ```
+  var command_line_args: String = " ".join(OS.get_cmdline_user_args())
+  ```
+  A plain, unescaped, un-quoted string — this line itself is not the bug
+  (nothing wrong with the value it produces), just where the raw value
+  originates.
+- **Console `[LEG_TRACE]` print** (`tms.gd:4788`, the format string's own
+  `command_line_args=%s` placeholder; `tms.gd:4812`, the format string's
+  own `command_line_args` argument): human-readable console text, not a
+  CSV cell — a raw, unescaped value here is correct and desired (a
+  operator skimming console output wants to read the literal flags, not a
+  CSV-quoted string). **Not touched by this stage's own fix** — see Scope
+  below.
+- **CSV `store_line`** (`tms.gd:4846`, the format string's own bare `%s`
+  specifier for this field — no distinguishing syntax from any other `%s`
+  column in that same literal; `tms.gd:4870`, the format string's own
+  `command_line_args` argument, immediately followed on `tms.gd:4871` by
+  Stage 17's own `",".join(leg_trace_per_member_csv_parts)` addition):
+  **this is the one and only site with the actual bug** — the raw,
+  comma-bearing value is written directly into a comma-delimited row with
+  no escaping.
+
+**Fix:** apply standard CSV field quoting to `command_line_args`
+specifically at the CSV `store_line` write site (`tms.gd:4846`/`4870`)
+only — wrap the field in double quotes, and escape any internal double
+quote by doubling it (`"` → `""`), the same universally-standard CSV
+escaping convention (RFC 4180) every real-world CSV reader (Excel,
+pandas, PowerShell's `Import-Csv`, etc.) already expects and handles
+automatically for a quoted field containing its own delimiter. Computed
+as one new local, scoped inside the existing `if _leg_trace_csv_file !=
+null:` block (immediately before the `store_line` call) — not shared with
+the console-print branch above it, which keeps using the raw,
+unescaped `command_line_args` exactly as today:
+
+```
+var leg_trace_command_line_args_csv_field: String = "\"%s\"" % command_line_args.replace("\"", "\"\"")
+```
+
+The `store_line` format string's own existing `%s` specifier for this
+field (`tms.gd:4846`) needs NO change — a `%s` placeholder already
+substitutes whatever string it's given verbatim, and a pre-quoted,
+pre-escaped string is a valid substitution for it with zero format-string
+edits required. Only the *argument* passed for that specifier
+(`tms.gd:4870`) changes, from the raw `command_line_args` to this new
+`leg_trace_command_line_args_csv_field`.
+
+**No new/changed CSV columns.** This stage is a correctness fix to an
+existing column's own on-disk representation, not a schema change —
+column count stays at 117 (Stage 17). A CSV-aware reader parses the now-
+quoted field identically to how it always should have; only a naive
+reader that manually splits on raw commas (rather than using a real CSV
+parser) would see any difference, and that difference is exactly the fix
+working as intended.
+
+**Scope, stated plainly:** touches only the CSV `store_line` write site
+for this one field (`tms.gd:4846`/`4870`, plus the one new local
+declared immediately above the `store_line` call). Does NOT change how
+`command_line_args` is built (`tms.gd:4311` stays exactly as-is), does
+NOT change the `[LEG_TRACE]` console print (`tms.gd:4788`/`4812` stay
+exactly as-is), does NOT touch the CSV header string (no column
+added/removed/renamed), does NOT touch any other field's own quoting
+(every other CSV column already contains no commas by construction —
+floats, bools, and the handful of string columns like `boundary_
+classification`/`insert_remove_reason`/`chosen_wide_axis` are all drawn
+from small fixed enums with no possible embedded comma, confirmed by
+reading their own value sites — so this fix is deliberately scoped to
+the one field that is genuinely free-form, operator-supplied text and
+therefore the only one actually at risk). Does NOT touch `_find_via_
+points` or `_first_crossing_in_segment` — this is a pure CSV-formatting
+fix inside `_log_leg_trace_router`, nowhere near routing/collision code.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
