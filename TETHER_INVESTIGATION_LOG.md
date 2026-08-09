@@ -2618,3 +2618,109 @@ remains open; no repro to date, including this one, has produced a
 negative `live_clearance_meters` reading for any post. See this file's
 own `OPEN ITEMS` section, item #5, for the updated summary this entry
 feeds into.
+
+---
+
+## Live flight analysis — PostBackRightCollision scope-gap firing at scale + new failure mode identified (2026-08-10)
+
+`live_flight_20260810_0103.csv`: 79,747 rows, full 117-column schema
+(Stage 17's 19 per-member `live_clearance_meters__*` columns present and
+used throughout this entry, not just the two pre-existing global
+columns). Read-only CSV analysis, no code changes.
+
+**150 rows with negative `penetration_depth_meters` this session — by
+far the largest count recorded on this branch to date** (prior
+reconfirmation session: 3 rows total). All 150 on the DEFAULT router
+(zero on NEW_SOLVER), all for `ManifoldStructure PostBackRightCollision`,
+grouped into 3 distinct episodes:
+
+- **Episode 1** — 21 rows, t=117.775–118.858s, deepest -0.110196m at
+  t=118.306s.
+- **Episode 2** — 8 rows, t=120.810–121.195s, deepest -0.102307m at
+  t=120.978s.
+- **Episode 3** — 121 rows (~4.7s sustained, by far the longest episode
+  recorded), t=346.209–350.965s, deepest -0.080174m at t=346.323s,
+  settling into a ~-0.026m plateau for several seconds before
+  recovering.
+
+**Scope-gap firing rate, checked on every one of the 150 rows, not just
+a sample: 134/150 (89.3%)** show `live_clearance_member_name` naming a
+DIFFERENT member than the one whose `penetration_depth_meters` actually
+went negative — the largest demonstration of the router-candidate-vs-
+rendered-rope scope gap recorded on this branch to date (prior session:
+3/3 rows, only 3 total instances ever). The remaining 16/150 rows (all
+from Episode 3's own brief deepest window) show the global member
+correctly matching the penetrating member.
+
+**Zero of the 150 rows show that member's own per-member
+`live_clearance_meters__ManifoldStructure_PostBackRightCollision` column
+going negative or zero** — in every single instance, the TRUE
+rendered-rope clearance for the member whose router candidate penetrated
+stayed positive. Consistent with every prior session's own finding, now
+confirmed at 50x the prior sample size.
+
+**NEW failure mode identified — the scope gap does not fully explain the
+router-candidate-vs-rendered-rope disagreement.** Episode 3's own deepest
+row (t=346.323s) is the clean counter-example: `live_clearance_member_name`
+correctly names `ManifoldStructure PostBackRightCollision` — the SAME
+member whose `penetration_depth_meters` went negative, no scope gap at
+this row — yet the two numbers disagree by ~0.34m in magnitude anyway:
+router candidate reports -0.080174m (penetrating) while the true rendered
+rope, same row, same member, reads +0.255959m clear. Member-identity
+being correct does not make the two values agree; something beyond the
+globally-closest-member bookkeeping is driving this size of disagreement.
+Not investigated further this entry — flagged as a genuinely separate
+open question from the scope gap itself.
+
+**Whole-file minimum `live_clearance_meters` (per-member and global,
+identical, same row): 0.093590m, `ManifoldStructure PostBackRightCollision`,
+DEFAULT router, t=262.287s.** The closest the true rendered rope has ever
+been recorded to a post, any session to date — still positive.
+`penetration_depth_meters` at this exact row is also positive for both
+routers (DEFAULT 0.494974, NEW_SOLVER 0.494973) — a genuine close pass,
+not a masked penetration.
+
+**Clock-offset mechanism reconfirmed, not a new finding.** The HUD's own
+on-screen "WORST THIS RUN @ T+Ns" clock (`hud_run_elapsed_seconds`) ran
+~13.5s behind this session's own raw `elapsed_time_seconds` at the point
+its worst-clearance record last updated — the same fixed,
+undock-moment-dependent clock-offset mechanism `LEG_TRACE_TRACKER_SPEC.md`
+Stages 7/14 already documented, now observed at a larger magnitude (13.5s
+vs. the originally-documented ~1.9-2.0s) in a different session, further
+confirming the offset is session-dependent rather than a fixed constant.
+
+**OPEN QUESTION — current live priority, flagged not investigated.** The
+pilot (human, this session) reports visually observing the rendered
+tether cutting through structure legs during this flight, despite
+`live_clearance_meters` never going negative for any post, any session,
+to date (including this one's own 0.093590m whole-file minimum, still
+positive). Two working hypotheses, NEITHER confirmed, both requiring
+dedicated read-only investigation before any fix is designed:
+
+1. `live_clearance_meters` only samples discrete `_rope_points` against
+   each box, never checking the continuous curve/mesh between adjacent
+   points — a real intersection could occur between two individually-clear
+   samples, especially given how thin post cross-sections are (0.3m
+   Manifold/Jacket, 0.225m TMS) relative to likely point spacing.
+2. `live_clearance_meters` is a CENTERLINE distance and does not account
+   for the rope's own visual tube radius (`tether_tube_radius`, ~0.05m
+   per HUD) — this session's own 0.093590m centerline minimum would
+   leave only ~0.044m of true visible SURFACE clearance once the radius
+   is subtracted, materially closer to a visible "cut-through" than the
+   centerline number alone suggests.
+
+**Verdict: OPEN ITEM #5 advances materially, at scale, but stays open —
+and a second, distinct open question is now on the table.** The
+scope-gap symptom is no longer a rare, 3-instance finding; it is now
+confirmed firing on the large majority (89.3%) of a 150-row negative-
+penetration sample, with the true rendered rope staying positive in
+every single instance. But this session also surfaced two things the
+prior entry did not: (1) a case where the scope gap is absent (correct
+member identity) yet router-candidate and rendered-rope clearance still
+disagree by a third of a meter, and (2) a first-hand pilot report of
+visible tether/structure intersection that no CSV metric to date has
+ever captured as a negative reading — meaning either the metric itself
+has a real blind spot (discrete sampling, or missing tube-radius
+accounting) or the visual observation and the logged data are describing
+two different things. Both open hypotheses above are the recommended
+next read-only investigation, before any further fix design.
