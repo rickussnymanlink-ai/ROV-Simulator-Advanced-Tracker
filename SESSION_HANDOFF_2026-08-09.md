@@ -6,6 +6,108 @@ Everything below was verified by actually running the relevant command
 at write-time (2026-08-09, ~01:00-01:30 local) — nothing is carried
 forward from memory without a fresh check noted as such.
 
+**LATEST UPDATE (2026-08-09, later same session) — OPEN ITEM #5 real-
+flight reconfirmation + new HUD/gamepad tooling.** Two things happened
+after the FINAL UPDATE below was written; this section is newer than
+both stacked updates that follow it.
+
+**(1) OPEN ITEM #5 status change.** Commit `27048b9` added a new,
+read-only, no-code-change entry to `TETHER_INVESTIGATION_LOG.md`
+(see that file's own "Live flight analysis — PostBackRightCollision
+router-candidate penetration reconfirmed" section for the full
+numbers — not re-derived here): `live_flight_20260809_2106.csv`
+(159,193 rows) captured the **first independent real-flight
+reconfirmation of router-candidate penetration at `ManifoldStructure
+PostBackRightCollision` since the original historical -0.134m event**
+— 3 negative `penetration_depth_meters` rows (deepest `-0.103060m`,
+t=292.370s), the ONLY negative rows anywhere in the whole file. Item
+#5 **stays OPEN**: at all 3 frames, `live_clearance_meters` (the true
+rendered-rope reading) stayed comfortably positive, and a whole-file
+scan found zero rows anywhere with `live_clearance_meters` or
+`live_clearance_surface_meters` negative — the rendered rope a pilot
+actually sees still has never been observed crossing zero clearance
+against a post. Real, if partial, progress (independent reconfirmation
+at the flagged member, richer diagnostics than the original finding
+had), not a resolution.
+
+**(2) New tooling built this session, none of it touching
+`tms.gd`/routing code** — committed together as `30b1251` (non-tether-
+routing UI/UX work, one commit, explicit pathspec, `project.godot` +
+`scenes/main.tscn` + `scripts/gamepad_calibration.gd` +
+`scripts/hud_telemetry.gd` + `scripts/speed_control_panel.gd`):
+- `launch.bat` (repo root) — one-command GUI launcher; fixes the
+  `%time%` leading-space bug and auto-names the `--leg-trace-csv=`
+  output from the current date/time.
+- HUD FLIGHT DATA diagnostics panel (`hud_telemetry.gd`/`main.tscn`)
+  — compact on-screen Phase 1 readout (POS/MEMBER/CLEARANCE/CLEARANCE
+  SURF/TETHER/KINK/FPS-DT), positioned right of the camera boxes, for
+  screenshot-based debugging without opening the editor. Phase 2
+  (per-member `margin_x`/`margin_z`/`penetration_depth_meters`/
+  `contact_multiplicity`) was confirmed NOT externally readable
+  without a new `tms.gd` exposure — not implemented, not authorized.
+- Gamepad deadzone/curve tuning (`gamepad_calibration.gd`) — fixes
+  reported joystick oversensitivity on the lateral/vertical axes only
+  (surge/yaw untouched). Locked defaults: `deadzone=0.03`,
+  `curve=2.5`, pilot-confirmed live. Sliders remain tunable via the
+  SPEED CONTROLS panel, which now starts hidden by default — F8
+  toggles the whole panel visible/hidden, sliders stay live either
+  way. Math note: the deadzone/curve remap is a verified TRUE identity
+  at `curve=1.0` for any deadzone value, so surge/yaw and sway/heave's
+  own pre-tuning defaults were confirmed byte-identical to the old
+  hardcoded behavior before these new defaults were ever set — no
+  accidental behavior change on any axis. (This was worked out and
+  verified algebraically during the session itself; it was not written
+  up as a separate design doc, so there is nothing else to point to
+  for that math beyond this paragraph.)
+
+**(3) Fresh git state, actually run just now (not carried forward):**
+```
+$ git log --oneline -5
+30b1251 Add HUD FLIGHT DATA diagnostics panel and tune gamepad deadzone/curve
+27048b9 Log: PostBackRightCollision router-candidate penetration reconfirmed in real flight (OPEN ITEM #5)
+eeb1aff Session handoff: final update -- precise two-location state, backup clone one commit behind primary
+65b6975 Log: final session handover -- OPEN ITEM #5 top warning, confirmed two-location final state, open items summary
+201bfe3 Update reporting-protocol path after worktree removal
+
+$ git tag -l
+leg-trace-tracker-complete-pre-physics-changes
+pre-stage16-hysteresis-live
+stage16-item8-attempted-reverted
+
+$ git status
+On branch tether-taut-route-solver
+Your branch is ahead of 'origin/tether-taut-route-solver' by 18 commits.
+Untracked files: launch.bat, live_flight_20260809_2033.csv,
+live_flight_20260809_2106.csv, live_flight_20260809_2151.csv,
+live_flight_20260809_2212.csv, live_flight_stage13_full.csv
+```
+
+**(4) Two-Claude-Code-session workflow note.** Tonight's session ran
+two parallel Claude Code terminals against the same repo — one
+producing the `TETHER_INVESTIGATION_LOG.md`/OPEN ITEM #5 commits above,
+the other producing the HUD/gamepad tooling above. They worked without
+conflict because they touched fully disjoint files. Flagging this as a
+real, currently-in-use pattern: if a future session sees unexpected
+uncommitted changes appear mid-task that it didn't make itself, that
+happened once tonight and was correctly identified as the OTHER
+session's own legitimate in-progress work, not corruption — check
+`git status`/file contents for a plausible independent origin before
+assuming something went wrong.
+
+**(5) Restating the TOP WARNING (Section 1 below) — still the
+priority, but don't undersell tonight's actual finding.** OPEN ITEM #5
+is still open and is still what the next task on this branch should
+return to. But tonight did make real progress on it specifically: the
+first independent real-flight reconfirmation of the exact symptom
+since the original event, with a materially richer diagnostic picture
+than that original finding had. The core open question — does the
+rendered rope a pilot actually sees ever cross zero clearance against a
+post — remains unanswered, not because nothing happened tonight, but
+because this session's own new data point still didn't answer it
+either way.
+
+---
+
 **UPDATE (2026-08-09, later same session) — the broken worktree Section
 2 describes below no longer exists.** `C:\ROV_SIMULATOR-taut-route-
 solver` was properly removed via `git worktree remove` (after repairing
