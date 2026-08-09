@@ -2333,6 +2333,24 @@ Unresolved, in rough priority order:
    retroactively checked. Needs either a new live-flight capture or a
    repro that actually achieves negative `penetration_depth_meters` for
    a post before this item can close.
+   **UPDATE (2026-08-09, real live-flight, `live_flight_20260809_2106.csv`,
+   see "Live flight analysis — PostBackRightCollision router-candidate
+   penetration reconfirmed" entry above):** the prior UPDATE's own ask —
+   a new live-flight capture, or a repro that actually achieves negative
+   `penetration_depth_meters` for a post — is now partially answered. A
+   genuine, independent live-flight session DID reproduce negative
+   `penetration_depth_meters` at `PostBackRightCollision` itself (3 rows,
+   deepest -0.103060m, t=292.370s, `converged=true`/`contact_multiplicity=0`
+   throughout, `margin_x` the governing margin at every row — the same
+   signature the original -0.134m event showed). Item stays OPEN, not
+   closed: `live_clearance_meters` stayed positive at all 3 frames
+   (0.28-0.34m), and — a new, sharper confirmation of this item's own
+   router-candidate-vs-rendered-rope scope gap than any prior session
+   found — the globally-closest member to the rendered rope at those
+   exact same frames was a DIFFERENT post (`PostFrontRightCollision`),
+   not the one whose own candidate was embedded. Whether the rendered
+   rope has EVER actually crossed zero clearance against a post remains
+   unanswered by any repro to date, including this one.
 
 6. **NEW, root-caused (Stage 10, 2026-08-08): the plate wide-axis tie-
    break has zero deadband against noise-level path-direction ties,
@@ -2494,3 +2512,109 @@ detailed entries above, not re-stating numbers:**
   single mechanism, and ruled out reseeding entirely. Lower priority
   than #5 — this is a diagnostic/reporting issue, not the original
   clipping bug. See item #7's own full entry above.
+
+---
+
+## Live flight analysis — PostBackRightCollision router-candidate penetration reconfirmed, OPEN ITEM #5 (2026-08-09, read-only, no code changes)
+
+`live_flight_20260809_2106.csv`: 159,193 rows, `elapsed_time_seconds`
+52.563-825.278s, `hud_run_elapsed_seconds` 0.000-767.895s (real undock
+at hud=0.0), full 98-column schema, zero empty cells. Follows the
+immediately prior live-flight session the same day
+(`live_flight_20260809_2033.csv`, 30,171 rows) — that flight was
+plate-dominated and never engaged `ManifoldStructure
+PostBackRightCollision` at all (0 rows); this session specifically
+targeted that member.
+
+**First independent real-flight reconfirmation of router-candidate
+penetration at `ManifoldStructure PostBackRightCollision` since the
+original historical -0.134m event.** Checked directly against the CSV,
+not assumed from screenshots: the member engaged this run (78 rows,
+`member_id`-filtered) and produced 3 rows of genuine negative
+`penetration_depth_meters` — the ONLY negative `penetration_depth_meters`
+rows anywhere in the whole 159,193-row file, all three belonging to
+this one member:
+
+- frame=17338 t=292.312s pen=-0.002316m
+- frame=17340 t=292.370s pen=-0.103060m (deepest)
+- frame=17343 t=292.434s pen=-0.011755m
+
+A brief (~0.12s, 3 logged samples) but real, independently-flown
+episode — shorter than the original event's own 23-frame/~0.87s
+window, but the first time this exact member has shown negative
+router-candidate penetration in real flight since that original
+finding, and the first time it's been captured with Stage 16's full
+diagnostic column set.
+
+**Full diagnostic detail, all 3 rows:** `converged=true` and
+`contact_multiplicity=0` throughout — the solver considers every one
+of these frames fully converged while the via-point candidate sits
+inside the box, the same signature the original event showed.
+`tunneling_risk_ratio` spikes to 1.625 on the tail row (t=292.434s, up
+from 0.596/0.344 on the first two) — a real, elevated tunneling-risk
+reading at the episode's own end. `margin_x` is the smallest
+(governing) margin at all 3 rows (0.002316/0.103060/0.011755m) —
+`margin_y` stays large throughout (~1.18-1.19m, the post's own long
+axis, never in contention) and `margin_z` sits at 0.135/0.107/0.092m,
+always the second-smallest, never governing. The via-point sat
+closest to, and briefly past, the post's own X face specifically —
+matches this thread's own established X/Z-cross-section-vs-Y-long-axis
+geometric model of a post exactly (see `POST_EDGE_CONSISTENCY_DESIGN.md`'s
+own Step 2).
+
+**Scope-gap reconfirmation — the clearest demonstration yet.** At all
+3 negative-penetration frames, `live_clearance_meters` (the TRUE
+rendered-rope reading) stayed comfortably positive: 0.340348m,
+0.315368m, 0.276003m respectively — and, more strikingly,
+`live_clearance_member_name` at every one of those same frames was
+`ManifoldStructure PostFrontRightCollision`, a DIFFERENT post, not the
+one whose router candidate was actually embedded. This is the same
+router-candidate-vs-rendered-rope scope gap this branch has flagged
+repeatedly (Stage 8's own entry; the TopFrameCollision
+-0.115..-0.127m-router-candidate-vs-0.48..0.50m-live-clearance finding,
+"Record-tight 0.07m clearance" entry above) — now demonstrated live,
+at the exact member OPEN ITEM #5 is about, with the frame's own
+globally-closest-member bookkeeping actively pointing at a different
+structure while the flagged member's own candidate sat inside it.
+
+Whole-file scan (same discipline as every prior session): ZERO rows
+anywhere show `live_clearance_meters` or `live_clearance_surface_meters`
+negative (159,193/159,193 valid, every one positive) — global minimum
+0.179749m, `ManifoldStructure TopFrameCollision`, t=215.738s (a plate,
+not a post, same pattern the prior session in this thread also found).
+`penetration_depth_meters` negative in exactly 3 rows total across the
+WHOLE file — all 3 belonging to `PostBackRightCollision`; no other
+member, plate or post, went negative anywhere this session.
+
+**Broader post-engagement context this session:** 78,734/159,193 rows
+(49.5%) were post-engaged (any `ManifoldStructure`/`TMS`
+Post{Front,Back}{Left,Right}Collision member), vs. 208/30,171 (0.7%)
+in the immediately prior session — a far more post-focused flight.
+`ManifoldStructure PostFrontRightCollision` showed 1,488 rows of real,
+dynamically-varying engagement (`margin_x`/`margin_z` ranging widely
+across the whole run, not static) — genuinely useful supporting data
+even though it never itself went negative; its own worst
+`live_clearance_meters` reading (0.190263m, t=288.813s) sits ~3.5s
+before the `PostBackRightCollision` episode above, the same general
+portion of the flight. Flagged plainly rather than folded in as
+equivalent evidence: `TMS PostFrontLeftCollision` (76,488 rows, the
+single largest member by row count this session) is NOT genuine
+dynamic engagement data — `margin_x`/`margin_z`/`penetration_depth_meters`
+are EXACTLY constant across all 76,488 rows, consistent with a long
+stationary/parked period near TMS rather than real near-boundary
+motion, not counted toward any instability finding.
+
+**Verdict: OPEN ITEM #5 advances materially but stays open.** The
+router-candidate-penetration symptom is now independently reconfirmed
+in real flight, at the originally-flagged member, for the first time
+since the original event — not a synthetic repro, not a different
+post standing in for it, the genuine article, with a materially richer
+diagnostic picture (`contact_multiplicity`, `tunneling_risk_ratio`,
+`converged`, `live_clearance_meters` all logged simultaneously) than
+the original -0.134m finding had access to. The item's own
+still-unresolved core question — whether the VISIBLE, rendered rope a
+pilot actually sees ever crosses zero clearance against a post —
+remains open; no repro to date, including this one, has produced a
+negative `live_clearance_meters` reading for any post. See this file's
+own `OPEN ITEMS` section, item #5, for the updated summary this entry
+feeds into.
