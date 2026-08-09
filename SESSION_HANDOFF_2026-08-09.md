@@ -23,6 +23,23 @@ places as historical narrative — the CURRENT, live instruction is
 `C:\ROV SIMULATOR WITH ADVANCED TRACKER\.claude_output.txt`, per
 `CLAUDE.md` itself).
 
+**FINAL UPDATE (2026-08-09, session close) — precise final state,
+verified fresh:** `Test-Path "C:\ROV_SIMULATOR-taut-route-solver"` →
+`False`, confirmed. **There are now exactly two locations**, not three —
+`C:\ROV SIMULATOR WITH ADVANCED TRACKER` (primary) and `C:\CLAUD ROV
+SIMULATOR WITH ADVANCED TRACKER` (independent backup). The backup is
+**one commit behind primary** (`30369cc`, missing only commit `201bfe3`,
+the `CLAUDE.md` path-fix above — nothing tracker/investigation-related
+is missing) — disclosed precisely rather than claimed as an identical
+HEAD. **No remaining GIT dependency on `C:\GEMINI ROV SIMULATOR`** — it
+was touched exactly once, to remove the stale worktree's own
+registration entry, and neither repo's own history/commits/branches
+depend on it in any way. It IS still where the shared Godot engine
+binaries physically live (Section 2's own corrected launch-command
+paths above remain accurate for that reason alone, unrelated to the
+now-fully-resolved worktree/git dependency) — a different, unrelated
+fact from the git-dependency question, not a residual coupling.
+
 ---
 
 ## URGENT, UNPLANNED DISCOVERY — read this before anything else below
