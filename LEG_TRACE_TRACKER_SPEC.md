@@ -1488,6 +1488,26 @@ intended, not a process that was skipped.**
   written script, before being reported — not re-quoted from the first
   computation.
 
+## Stage 17 — Per-Member Live Clearance Logging (OPEN ITEM #5 scope-gap fix)
+
+**Problem:** live_clearance_meters/live_clearance_member_name in the CSV is a single global-minimum scalar computed once per frame across all 19 active _wrap_members (tms.gd _log_leg_trace, ~3428-3452). When a different member has a smaller but positive clearance than a currently-penetrating member, the penetrating member's own clearance is silently discarded. Confirmed live 2026-08-09: PostBackRightCollision's own router-candidate penetrated 3 frames while its own live_clearance_meters was never recorded, because PostFrontRightCollision's positive number won the global-min comparison each time. This is the literal mechanism blocking resolution of OPEN ITEM #5.
+
+**Fix:** extend the existing points x _wrap_members nested loop in _log_leg_trace (tms.gd:3444-3452) to track a running minimum PER MEMBER (e.g. Dictionary keyed by member name) instead of only one shared global minimum. No new geometry or intersection math — same _point_to_box_clearance calls already made every frame; only the bookkeeping changes.
+
+**New CSV columns:** one live_clearance_meters__<member_name> column per active _wrap_member (19 columns total; sanitize member name for the header, e.g. live_clearance_meters__ManifoldStructure_PostBackRightCollision). live_clearance_surface_meters is NOT logged per-member separately — it is deterministically (per-member value - tether_tube_radius), same formula as the existing global column, and is derivable in post-processing.
+
+**Unchanged:** existing global live_clearance_meters / live_clearance_member_name columns stay exactly as-is, for backward compatibility with the HUD (_update_live_clearance, tms.gd:1952-1965 — the separate live/always-on path, untouched) and any existing analysis tooling that reads those two columns.
+
+**Scope:** touches only _log_leg_trace's CSV-only block (tms.gd:3428-3452) and _log_leg_trace_router's store_line construction (~tms.gd:4677/4695). Does NOT touch _find_via_points, _first_crossing_in_segment, _update_live_clearance, or _compute_taut_route_clearance.
+
+**Coverage decision:** logs all 19 active _wrap_members (12 Post*Collision + 2 valve guards + 5 plates), not just the 4 investigation-log posts. Note: tms.gd:1946 and tms.gd:3701 contain stale comments describing _wrap_members as "12 entries" — actual active count per scene file is 19. This fix does not correct those comments (out of scope), just flags them as stale for whoever touches that code next.
+
+**Estimated cost:** ~19 new float columns x current per-session row counts (e.g. 159,193 rows in the 2026-08-09 reconfirmation flight) x ~12 bytes/column ≈ 36MB additional CSV per session-length flight. No new per-frame geometry cost.
+
+### Column count
+
+98 (Stage 16) + 19 (Stage 17) = **117 columns**.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
