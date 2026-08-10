@@ -2929,3 +2929,134 @@ not change that item's own status or scope decision — it adds a real
 live-flight data point suggesting the quirk may already be visually
 relevant, not just a latent characteristic. Neither OPEN ITEM #3 nor
 OPEN ITEM #5/#8 is closed by this entry.
+
+---
+
+## Stage 21 — REVERTED: local per-member rope tangent for wide-axis tie-break reproduces Stage 16 Item 8's own regression shape (2026-08-11)
+
+**Sits directly next to the Stage 16, Item 8 entry above — same failure
+mode, second independent implementation.** `LEG_TRACE_TRACKER_SPEC.md`'s
+Stage 21 design proposed replacing the wide-axis tie-break's input —
+the single function-wide anchor-to-ROV vector — with a per-member LOCAL
+tangent (nearest rope point to the member's own origin, ±1-point central
+difference), resolved once per call at the top of each of the four real
+correction call sites (`_apply_segment_wrap_correction`,
+`_apply_wrap_safety_pass`'s three shared sub-passes,
+`_apply_wrap_correction_to_curve`), with a fallback to the old global
+vector whenever the resolved local tangent's own length fell below the
+file's existing `0.0001` degenerate-segment epsilon (that design's own
+"Risk A" guard). Implemented faithfully per spec (commit `5839e73`,
+byte-identical on reimplementation), then reverted (`52f4cb8`) after a
+mandatory Pass 4 (persistent-tie repro, previously skipped, corrected in
+the same task that produced this entry — see that task's own git history
+for the process failure and fix) surfaced a real regression before
+shipping.
+
+**Pass 4 result, the finding itself.** Two frozen `--rope-test` scenarios
+were built against real plate-like structure members, each run twice
+(BEFORE = pre-Stage-21 global vector, AFTER = Stage 21 local tangent),
+with `--tether-debug` capturing every wrap-correction's `correction_local`
+for the tracked member:
+
+- **Far-from-anchor, dead-center crossing** (`ManifoldStructure
+  TopFrameCollision`, ~64m from the anchor, `--rope-test-obstacle
+  --rope-test-obstacle-target=manifold-topframe --rope-test-obstacle-
+  slack=5`): BEFORE and AFTER identical in every measured respect —
+  `kink_angle_deg`=26.9° both runs, zero ongoing plate corrections after
+  initial settle in either case, same `detour_length`. No distinguishing
+  signal here.
+- **Near-anchor, diagonal 45° crossing** (`TMS TopFrameCollision`, a
+  small plate close to the anchor, `--rope-test-offset=2.0,8.34375,2.0
+  --rope-test-slack=3`, chosen so the straight anchor-to-ROV line crosses
+  the plate with equal x/z displacement — a constructed geometric tie):
+
+  | metric | BEFORE (global vector) | AFTER (Stage 21 local tangent) |
+  |---|---|---|
+  | `kink_angle_deg` (settled, flat for the full 15s run both times) | 74.8° | 129.6° |
+  | flip-rate (dominant axis of `correction_local`, x vs. z, across all logged corrections for this member) | 0.00 (0/1921) | 0.64 (1808/2825) |
+
+  `detour_length` was confirmed identical (8.9312m) in both runs,
+  isolating the divergence specifically to the wrap-correction wide-axis
+  tie-break — the one mechanism Stage 21 touched — not a different
+  via-point route. Both metrics got dramatically worse simultaneously:
+  this is Stage 16 Item 8's own regression shape (flip-rate and kink
+  angle both worsen under a persistent tie), reproduced by an entirely
+  different mechanism.
+
+**Contradicts the design's own Risk A assumption.** `LEG_TRACE_TRACKER_
+SPEC.md`'s Stage 21 entry, section 3, argued members close to the anchor
+should be LOW risk — "a member near the anchor is, by construction, also
+near where `_rope_points[0]` sits, so `nearest_i` would itself be small
+... the local tangent there already substantially resembles the old
+global one." The repro above directly contradicts this: `TMS
+TopFrameCollision` is about as close to the anchor as any real structure
+member in this scene, and it's exactly where the regression showed up.
+
+**Root cause: Risk A's guard and Risk B's failure mode are orthogonal —
+the guard does not, and structurally cannot, catch Risk B.** Risk A's
+proposed mitigation (fall back to the old global vector when the
+resolved local tangent's own length is near-zero, epsilon `0.0001`) only
+guards against a DEGENERATE local tangent — two nearly-coincident rope
+points producing a meaningless near-zero vector. The local tangent
+measured in this repro was never degenerate; it was a real, well-formed,
+normal-length vector — just noisy and rapidly changing FRAME TO FRAME,
+because it was deliberately measured right at the crossing/kink itself
+(by construction: "nearest rope point to this member" IS, almost by
+definition, wherever the rope is currently bending around it — Stage 16
+Item 8's own root-cause hypothesis already named this exact mechanism
+for the STATEFUL hysteresis case; Stage 21 shows it applies equally to a
+STATELESS local-geometry case). A length-based epsilon guard has no way
+to detect "well-formed but oscillating" — a fundamentally different
+failure mode from "near-zero," and Stage 21's own design entry (section
+3) already disclosed this gap in advance, flagging Risk B as "THE
+PRIMARY, MOST SERIOUS RISK" and stating outright that Pass 4 was
+mandatory before shipping specifically because of it.
+
+**State plainly: two independent implementations, mechanically unrelated,
+have now both hit this same failure mode.** Item 8 (Stage 16, `2026-08-
+09`) introduced real persistent cross-frame STATE (a member-keyed
+`_wide_axis_hysteresis_state`, committing to one axis and holding it).
+Stage 21 (this entry) is deliberately STATELESS — a fresh, function-local
+computation every call, no persistent state anywhere, explicitly designed
+to avoid exactly the kind of state Item 8 used. Despite this fundamental
+mechanical difference, both converge on the same outcome under a
+persistent tie: locally-committing the tie-break input (whether by
+holding a stateful choice, or by measuring the input itself from
+whatever is locally happening right at the crossing) makes the resulting
+rope shape MORE kinked, not less, exactly when the tie is genuinely
+sustained rather than a brief coincidence. This is now good evidence the
+failure is a property of "locally-committing the tie-break input under a
+persistent tie" in general, not an artifact of either implementation's
+own specific mechanism.
+
+**Untried mitigation, carried forward from Stage 16 Item 8's own
+candidate-directions list (idea #3 there), still not attempted by
+either Item 8 or Stage 21:** gate which tie-break input source is used
+by the existing `kink_angle_oscillation_range_deg` signal (Stage 6) —
+use a locally-committed direction (Item 8's hysteresis, or Stage 21's
+local tangent) only when this member/leg's own oscillation signal
+indicates a SETTLED approach, and fall back to the plain, always-stable
+global anchor-to-end vector whenever it indicates an ACTIVELY
+OSCILLATING one. This directly targets the persistent-vs-brief-tie
+distinction both root-cause hypotheses (Item 8's and this entry's) now
+independently point to as the actual determinant, using a signal this
+schema already logs rather than a new one. Neither attempt to date has
+tried gating by this signal — both instead always applied their
+respective locally-committed mechanism unconditionally whenever a tie
+was detected, which is the shared root cause above.
+
+**Current git state, this branch:** `tms.gd` is at commit `52f4cb8`
+("Revert 'Stage 21: implement local rope tangent for wide-axis
+tie-break'"), matching the `stage21-pre-implementation` tag exactly. The
+reimplemented (not shipped) Stage 21 code, plus a fix for a diagnostic-
+mirror scope gap it uncovered in `_log_leg_trace_router`, is preserved
+uncommitted in `git stash` for whoever picks up the gated-input mitigation
+above, rather than discarded.
+
+**Verdict: OPEN ITEM #6 (plate wide-axis tie-break / hysteresis /
+local-tangent, whichever mechanism) stays open, now with TWO independently
+reverted attempts on record.** OPEN ITEM #5 (the original goal, tether
+visibly cutting through posts) is UNCHANGED by this entry — Stage 21 was
+a side-investigation into the wide-axis tie-break's own kink behavior, not
+an attempt at #5 itself, same caution Stage 16's own session-close entry
+already gave about Stages 11-16.
