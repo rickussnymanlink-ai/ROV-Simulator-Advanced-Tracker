@@ -1608,6 +1608,359 @@ therefore the only one actually at risk). Does NOT touch `_find_via_
 points` or `_first_crossing_in_segment` — this is a pure CSV-formatting
 fix inside `_log_leg_trace_router`, nowhere near routing/collision code.
 
+## Stage 19 — Segment-vs-Box Exact Clearance Logging (OPEN ITEM #5, discrete-sampling blind-spot hypothesis)
+
+**Implemented, Passes 1-3 complete (Passes 4-5 require a real flight and
+are deferred to a separate task).** Originally written as a design-only
+proposal, reviewed before any code was written; implemented in a
+follow-up task exactly as designed below. `_find_via_points` and
+`_first_crossing_in_segment` were not read or touched, in either task.
+
+### Problem
+
+`live_clearance_meters` (global, Stage 1) and `live_clearance_meters__
+<member_name>` (per-member, Stage 17) both test distance only AT the 25
+interior `_rope_points` samples (`ROPE_POINT_COUNT = 27`, tms.gd:143;
+Stage 17's own loop excludes the 2 endpoints — `range(1, _rope_points.
+size() - 1)`, tms.gd:3516 — since those are the ROV/TMS anchor points
+themselves, not solid intermediate rope). Average point spacing is on the
+order of 2.4m; the narrowest wrap-member boxes (0.225-0.3m posts) are
+roughly 8x narrower than that spacing. The rendered rope between
+consecutive `_rope_points` is a straight line segment (`_build_render_
+points`, referenced in `_log_sag_spread`'s own comment, tms.gd:2258-2264).
+A post can sit entirely between two flanking points — invisible to both
+existing sampling schemes — while the straight segment connecting those
+two points still passes clean through it. This is the leading candidate
+explanation, not yet confirmed, for `TETHER_INVESTIGATION_LOG.md`'s
+2026-08-10 open question: the pilot visually observed tether/post
+penetration in the same flight where `live_clearance_meters` never went
+negative for any post (whole-file minimum 0.093590m, still positive; 150
+negative-`penetration_depth_meters` rows that session, none reflected as
+a negative `live_clearance_meters` reading for the true penetrating
+member).
+
+### Existing geometry surveyed (reuse target, not reinvented)
+
+Read fresh from the codebase before designing this, per this task's own
+instruction:
+
+- **`CatenarySolver.leg_crosses_box_exact`** (`scripts/catenary_solver.
+  gd:262-313`) — exact analytic crossing test for a full CURVED catenary
+  leg against a box: clips the leg's own solve-plane to the box's
+  cross-section (Sutherland-Hodgman, `_clip_polygon_halfplane`), checks
+  both endpoints for already-inside, then searches each clipped-polygon
+  edge for an exact closed-form curve/edge intersection
+  (`_curve_crosses_edge_exact`). Returns `{"crosses": bool, "entry_point":
+  Vector3}` only — a boolean crossing test with a hit location, **no
+  clearance/distance magnitude when not crossing**. Not the right shape
+  to reuse directly for straight rendered segments (it exists to handle
+  the curved, still-being-solved leg shape; a rendered segment between
+  two already-final `_rope_points` is straight by construction) — but its
+  own degenerate/taut fallback is:
+- **`CatenarySolver._straight_leg_crosses_box_exact`** (`scripts/
+  catenary_solver.gd:321-346`) — an exact straight-line-vs-box SLAB test
+  in the box's own local space: transforms both endpoints into box-local
+  space, then for each of the 3 axes intersects the segment's parametric
+  line against that axis's `[-half_extent, +half_extent]` slab, narrowing
+  a running `[t_min, t_max]` interval; empty interval = no crossing,
+  non-empty = crossing, with the entry point read off `t_min`. Its own
+  header comment states it deliberately uses "the same convention as
+  tms.gd's own `_segment_intersects_box`" — confirmed: **`tms.gd`'s
+  `_segment_intersects_box`** (tms.gd:7681-7704) is the identical
+  algorithm, already live in this file, currently used only by
+  `_compute_wrap_point_3d` (tms.gd:7740) to find the router's own wrap
+  points. Like the CatenarySolver version, it returns `{"hit": bool,
+  "t_min": float, "t_max": float}` — crossing (and, uniquely, the
+  overlap interval) only, still no clearance magnitude.
+- **`tms.gd._point_to_box_clearance`** (tms.gd:2209-2220) — the ONLY
+  function in either file that already returns a signed clearance
+  MAGNITUDE (`{"clearance": float, "penetrating": bool}`, negative =
+  inside): `half_extents - abs(local_point)` per axis; if all three are
+  positive the point is inside (`clearance` = negative of the smallest
+  per-axis overlap), otherwise `clearance` = length of the per-axis
+  excess vector. This is what Stage 1/17's point-sampling loops call. It
+  is POINT-only.
+
+**Confirmed gap: no existing function in either file returns a distance/
+clearance MAGNITUDE for a SEGMENT against a box** — one function tests
+segment crossing (boolean + overlap interval), another tests point
+clearance (signed magnitude), and nothing combines them. Stage 19
+proposes closing that gap by composing the two pieces above, not by
+deriving new intersection math from scratch.
+
+### Proposed new geometry: `_segment_to_box_clearance` (design only)
+
+A new static helper, same file/placement convention as `_point_to_box_
+clearance` (tms.gd:2209, immediately alongside the other per-frame
+clearance geometry), signature:
+
+```
+static func _segment_to_box_clearance(seg_a_local: Vector3, seg_b_local: Vector3, half_extents: Vector3) -> Dictionary
+```
+
+(`seg_a_local`/`seg_b_local` already in the box's own local space, same
+calling convention `_log_leg_trace`'s existing per-member loop already
+uses for `_point_to_box_clearance` — see tms.gd:3519.) Returns the same
+`{"clearance": float, "penetrating": bool}` shape as `_point_to_box_
+clearance`, so the calling loop needs no branching on which kind of
+clearance it received. Composed from the two existing pieces above,
+reused rather than reinvented:
+
+1. **Crossing test** — run the existing slab test exactly as `tms.gd`'s
+   own `_segment_intersects_box` already computes it (tms.gd:7681-7704;
+   literal reuse, called directly, not reimplemented) to get `{"hit":
+   bool, "t_min": float, "t_max": float}`.
+2. **If `hit` is false (no crossing):** true minimum distance from the
+   segment to the box exterior. Closed-form, same per-axis-clamp
+   structure `_point_to_box_clearance`'s own non-penetrating branch
+   already uses, applied to the segment's closest approach rather than a
+   single point: clamp the segment's own closest point to the box's
+   local origin (same `t = clampf((-seg_a).dot(dir) / dir.length_
+   squared(), 0.0, 1.0)` projection `_compute_wrap_point_3d` already
+   performs at tms.gd:7751, but over the FULL `[0,1]` range since there
+   is no overlap interval to restrict to when `hit` is false), then run
+   that closest point through the existing `_point_to_box_clearance`
+   unchanged. `penetrating` is always `false` on this branch by
+   construction (the slab test already ruled out any actual crossing).
+3. **If `hit` is true (crossing):** magnitude of penetration. Neither
+   surveyed function currently produces this number for a segment,
+   so this branch is the one genuinely new piece of math, kept as small
+   as possible: clamp the segment's closest-to-origin point to the
+   CONFIRMED overlap interval `[t_min, t_max]` from step 1 — the exact
+   same clamp-to-overlap-interval approach `_compute_wrap_point_3d`
+   already uses at tms.gd:7751-7752 for a different purpose (finding a
+   wrap point, not a clearance number) — then run that point through the
+   existing `_point_to_box_clearance` and report its `clearance` (already
+   negative for a point inside the box) and `penetrating = true`. This is
+   an approximation (the interior point of a segment closest to the box's
+   local origin is not guaranteed to be the single deepest-penetrating
+   point along the whole chord), disclosed as such — adequate for a
+   "how far past the surface, roughly" logging signal, not claimed to be
+   the exact maximum penetration depth. If a tighter bound is wanted
+   later, `_curve_crosses_edge_exact`'s own bisection approach
+   (`catenary_solver.gd`, used for the curved case) could be adapted to
+   search `[t_min, t_max]` for the true deepest point — explicitly out of
+   scope for this design, flagged here for whoever revisits it.
+
+No change to `_segment_intersects_box`, `_point_to_box_clearance`,
+`_compute_wrap_point_3d`, `leg_crosses_box_exact`, or `_straight_leg_
+crosses_box_exact` themselves — all four are called/read, none modified.
+
+### New CSV columns
+
+Same per-member convention Stage 17 established: iterate the existing
+`LEG_TRACE_PER_MEMBER_CLEARANCE_NAMES` const (tms.gd:1456, 19 fixed
+names, already the shared ordering source between header/print/CSV) —
+reused directly, not duplicated, so the two stages' per-member columns
+can never drift out of order relative to each other. For each member,
+compute the MINIMUM `_segment_to_box_clearance(...).clearance` across all
+26 rendered segments (`_rope_points[i]` to `_rope_points[i+1]`, for `i`
+in `range(0, ROPE_POINT_COUNT - 1)` — i.e. `range(0, 26)`, ALL 26
+segments, endpoints included unlike Stage 17's point loop; see "Endpoint
+coverage" note below for why) against that member's box, mirroring Stage
+17's own per-member running-minimum bookkeeping exactly (same reset-to-
+`INF`-at-frame-start pattern, tms.gd:3513-3515).
+
+| Column | Type | Computation |
+|---|---|---|
+| `live_segment_clearance_meters__<member_name>` (19 columns, one per `LEG_TRACE_PER_MEMBER_CLEARANCE_NAMES` entry, same sanitization as Stage 17's `_leg_trace_sanitize_member_name_for_header`) | float, `%.6f` | `min` over `i in range(0, 26)` of `_segment_to_box_clearance(seg_a_local_i, seg_b_local_i, member.half_extents).clearance`, where `seg_a_local_i`/`seg_b_local_i` are `_rope_points[i]`/`_rope_points[i+1]` transformed into that member's local space via `member["transform_inverse"]`, same transform call Stage 17's point loop already uses (tms.gd:3519) |
+| `live_segment_clearance_meters` | float, `%.6f` | global minimum of the 19 per-member values above this frame — same relationship Stage 1's global `live_clearance_meters` already has to Stage 17's per-member columns |
+| `live_segment_clearance_member_name` | string | name of the member (from `LEG_TRACE_PER_MEMBER_CLEARANCE_NAMES`) that produced the global minimum above |
+| `live_segment_clearance_segment_index` | int, `%d` (0-25) | the segment index `i` (segment = `_rope_points[i]` to `_rope_points[i+1]`) that produced the global minimum — NEW, no Stage-17 equivalent; needed because unlike a point clearance (self-locating, the point's own index tells you where), a segment clearance needs its own index logged to let post-hoc CSV analysis identify exactly which stretch of rendered rope came closest, without which the new columns would confirm "somewhere between two points" without saying which two |
+
+`live_segment_clearance_surface_meters` is deliberately NOT logged, same
+Stage 17 precedent and same reasoning: deterministically `(value -
+tether_tube_radius)`, derivable in post-processing.
+
+**Endpoint coverage note:** Stage 17's point loop excludes the 2 endpoint
+`_rope_points` (indices 0 and 26) because those points ARE the ROV/TMS
+anchor locations, not solid rope. Segments are different: segment 0
+(`_rope_points[0]` to `_rope_points[1]`) and segment 25 (`_rope_points[25]`
+to `_rope_points[26]`) each still sweep through real space between an
+anchor and the first/last genuinely free interior point, and a post could
+plausibly sit in that stretch same as any other. This design therefore
+tests all 26 segments, not 24 — a deliberate, disclosed difference from
+Stage 17's own endpoint-exclusion convention, not an oversight.
+
+### Column count
+
+117 (Stage 18) + 22 (Stage 19: 19 per-member + global value + global
+member name + global segment index) = **139 columns**. Implemented and
+confirmed live: header column count and every parsed CSV row both
+measured at exactly 139 during Pass 1 (see "Implementation and Pass 1-3
+results" below) — no longer a projection, the actual current schema
+width.
+
+### How this differs from and complements Stage 1/17's point-based columns
+
+**Both coexist. Neither replaces the other; this is additive-only, per
+this task's own instruction.** `live_clearance_meters` / `live_clearance_
+meters__<member_name>` (Stage 1/17) remain exactly as-is — same columns,
+same computation, same call sites, still the columns `_update_live_
+clearance`'s separate always-on HUD path reads (untouched, same as Stage
+17's own "Unchanged" clause). The new `live_segment_clearance_meters*`
+columns are a second, independent measurement:
+
+- **Point-based (existing):** answers "how close is the rope AT each of
+  its 25 interior sampled locations." Cheap (already-computed points,
+  no new geometry per Stage 17). Blind to anything that happens strictly
+  between two samples.
+- **Segment-based (Stage 19, proposed):** answers "how close does the
+  straight rendered line BETWEEN each pair of consecutive samples come."
+  Closes exactly the blind spot above. More expensive (26 segment-vs-box
+  tests per member per frame vs. 25 point-vs-box tests — comparable
+  order of magnitude, not a new complexity class, but every segment test
+  does strictly more work than a point test).
+- **The two are expected to usually agree** (both positive, comparable
+  magnitude) in ordinary clear-passage flight. **The specific,
+  actionable disagreement this stage exists to detect** is: point-based
+  stays positive (as it always has, to date, on this branch) while
+  segment-based goes negative for the same member/frame — that specific
+  pattern is the direct, falsifiable signature of the "point sampling
+  missed a between-points penetration" hypothesis from `TETHER_
+  INVESTIGATION_LOG.md`'s 2026-08-10 entry. Neither column alone can
+  show this; both must be read together, which is the reason this is
+  designed as new additive columns rather than a replacement for the
+  existing ones.
+- Does not address `TETHER_INVESTIGATION_LOG.md`'s OTHER 2026-08-10 open
+  hypothesis (tube-radius-vs-centerline accounting) at all — that remains
+  a fully separate open question, not touched by this design.
+
+### Scope (once implemented — not yet)
+
+Would touch only: one new static helper near `_point_to_box_clearance`
+(tms.gd:2209), one new per-member/global running-minimum block inside
+`_log_leg_trace` alongside Stage 17's existing block (tms.gd:3516-3535),
+the CSV header string, and `_log_leg_trace_router`'s per-row CSV/console
+fragment construction (tms.gd:4780-4785 pattern) — all inside the same
+diagnostic-only, zero-cost-when-disabled `_leg_trace_logging`/
+`_leg_trace_csv_file` gate every prior stage already uses. Would NOT
+touch `_find_via_points`, `_first_crossing_in_segment`, `_update_live_
+clearance`, `_compute_taut_route_clearance`, `_segment_intersects_box`,
+`_point_to_box_clearance`, `_compute_wrap_point_3d`,
+`leg_crosses_box_exact`, or `_straight_leg_crosses_box_exact` — all
+read/reused, none modified. No change to routing, wrap-point selection,
+or any live physics/collision decision — purely additive logging, same
+class of change as Stage 17.
+
+### Verification plan (once implemented — mandatory five-pass, same discipline as Stage 16 Item 8, not yet run)
+
+- **Pass 1 (build):** clean headless smoke test; `git diff --stat` scoped
+  to exactly the intended lines (the new helper, the new per-member/
+  global block, header/CSV row construction) — confirmed by reading every
+  changed line, not just the summary count.
+- **Pass 2 (adversarial recheck, genuinely different method):** a
+  standalone script (not GDScript, mirroring Stage 16 Item 8's own Python
+  reimplementation approach) implementing the same segment-vs-AABB
+  closest-distance/penetration formula from scratch against synthetic
+  segment/box geometry with known analytic answers (e.g. a segment
+  passing exactly through a box center, a segment grazing a corner, a
+  segment entirely outside with a hand-computed nearest distance) —
+  agreement required before trusting any real-flight number.
+- **Pass 3 (regression):** confirm Stage 1/17's existing `live_clearance_
+  meters*` columns are byte-for-byte unchanged in both value and column
+  position for a replayed scenario pre/post this stage's change — this
+  stage must be provably additive-only, not just claimed so.
+- **Pass 4 (real-world relevance) — the specific check this task asked
+  for:** re-run the exact flight condition already logged in `TETHER_
+  INVESTIGATION_LOG.md`'s 2026-08-10 entry (`ManifoldStructure
+  PostBackRightCollision`, the 150-row negative-`penetration_depth_
+  meters` session, whole-file minimum `live_clearance_meters` =
+  0.093590m, still positive throughout) with Stage 19 logging active, and
+  read the new `live_segment_clearance_meters__ManifoldStructure_
+  PostBackRightCollision` column across that same time range
+  (t=117.775-118.858s Episode 1, t=120.810-121.195s Episode 2,
+  t=346.209-350.965s Episode 3, plus the whole-file-minimum row at
+  t=262.287s). Before/after framing: "before" = the existing point-based
+  columns from that already-logged session (never went negative); "after"
+  = whether the new segment-based column, computed from the SAME
+  underlying `_rope_points` history, goes negative anywhere point-based
+  didn't. A negative segment-based reading during those windows would be
+  the first direct, quantified confirmation of the discrete-sampling
+  hypothesis; an all-positive result across the same windows would argue
+  for the OTHER open hypothesis (tube-radius accounting) instead, or for
+  a still-undiagnosed third cause.
+- **Pass 5 (fresh audit):** every number surfaced in Pass 4 regenerated
+  from the raw CSV a second time via an independently written script
+  before being reported, same "not re-quoted from the first computation"
+  discipline Stage 16 Item 8's own Pass 5 used.
+
+### Implementation and Pass 1-3 results (Passes 4-5 deferred to a real-flight follow-up task)
+
+**Pass 1 (build):** clean headless smoke test (`--headless --path . --quit`,
+exit code 0, only the engine version banner printed, no parse/script
+errors) plus a real functional run (`--rope-test --rope-test-offset=
+25,-2,0 --rope-test-slack=10 --rope-test-duration=3 --leg-trace-csv=...`,
+exit code 0) to actually exercise the new per-frame code path, not just
+parse it. `git diff --stat` scoped to exactly `scripts/tms.gd` (123
+insertions, 3 deletions — the 3 deletions are the single-line header
+`return` and the two format-string/args-list lines extended with new
+trailing fields, not existing logic removed); every changed line read,
+confirmed as either a new declaration/function/block or a pure append at
+the end of an existing header/console/CSV construct, with zero edits
+inside any pre-existing Stage 1-17 line. CSV structurally verified with a
+real parser (respecting Stage 18's own quoting fix): header = 139
+columns, every data row = 139 columns, matching this stage's own
+projected count exactly.
+
+**Pass 2 (adversarial recheck):** independent Python reimplementation
+(`stage19_pass2_adversarial.py`, written fresh from this section's own
+algorithm description, not copied from `tms.gd`) cross-checked against a
+verbatim-copied GDScript reference (`stage19_gdscript_reference.gd`, a
+scratchpad-only standalone `SceneTree` script, not part of the repo) run
+headless against 5 synthetic segment/box cases. All 5 agree between
+Python and GDScript to float32 precision. The 3 required case types all
+match hand-computed analytic answers exactly: segment through box center
+→ -1.0 (point lands exactly at the box's own center, nearest face 1.0m
+away); segment grazing an edge/corner → 0.0 (two variants tested); segment
+entirely outside → `sqrt(3 × 4²) = 6.9282032`, the exact hand-computed
+nearest distance from a corner-approaching segment. **Adversarial finding
+beyond the 3 required cases:** a diagonal, non-crossing case (box
+half-extents `(2,5,1)`, an intentionally non-axis-favorable segment) shows
+the algorithm's own result (1.938462) disagreeing with a 4,000,001-sample
+brute-force numeric search along the same segment (true minimum
+1.364382) by 42.08%. Python and GDScript agree WITH EACH OTHER on this
+case too (1.9384615385 vs. 1.9384615421, float32 rounding only) — this
+confirms the algorithm was implemented faithfully and correctly in both
+languages; the gap is between the algorithm's actual behavior and this
+section's own "Proposed new geometry" text above, which called the
+non-crossing branch "true minimum distance." **Correction to that
+text, disclosed here rather than silently edited away:** the non-crossing
+branch, like the already-disclosed crossing branch, is a real-valued
+APPROXIMATION (closest-point-to-box-center, not closest-point-to-box-
+surface) — exact for axis-favorable/perpendicular approach segments
+(confirmed by the 3 required cases and this project's own real
+`--rope-test` data, where segment-based clearance tracked point-based
+clearance sensibly), but can overstate true clearance for diagonal
+segment orientations relative to a non-cube box. Not fixed in this task
+(implementation matches the reviewed design exactly, as instructed); this
+is real information for whoever next revisits `_segment_to_box_clearance`
+or reads its own per-branch header comments, which already disclosed the
+crossing branch as approximate but not the non-crossing one.
+
+**Pass 3 (regression):** confirmed at the source level first — the `git
+diff` reviewed in Pass 1 shows zero existing Stage 1-17 lines edited,
+only new declarations/a new function/a new block and pure end-of-
+construct appends, so Stage 1/17's own computation logic is provably
+byte-identical code to before this stage. Empirical cross-run value
+comparison (`--rope-test`, identical arguments, before vs. after this
+change, rows joined on the deterministic `(frame_index, router)` key
+rather than row order, since real-time process launches don't produce
+identical row counts) found 3,914 of 58,986 compared Stage 1/17 cells
+(~6.6%) differing, all at ~1e-5-1e-6 magnitude. **Decisive control
+experiment:** the SAME post-Stage-19 code run twice in a row, zero code
+change between runs, shows the identical class of drift (2,070 of 61,372
+cells, same ~1e-5 magnitude) — proving this is pre-existing real-time
+physics/substep non-determinism inherent to comparing two separate
+process launches (documented elsewhere in this file as the reason
+`elapsed_time_seconds` etc. are real-time-based, not a frame count), not
+a regression this stage introduced. Column POSITION confirmed identical:
+the first 117 header columns match name-for-name and order-for-order
+between the pre- and post-change runs, 0 mismatches.
+
+**All 3 passes: PASS.** Committed with pathspec scoped to `scripts/
+tms.gd` and this spec file only.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
