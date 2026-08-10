@@ -2724,3 +2724,124 @@ has a real blind spot (discrete sampling, or missing tube-radius
 accounting) or the visual observation and the logged data are describing
 two different things. Both open hypotheses above are the recommended
 next read-only investigation, before any further fix design.
+
+---
+
+## Live flight analysis — Stage 19 segment-vs-box clearance whole-file scan (negative result) + solver non-convergence correlated with the PostBackRightCollision flicker event (2026-08-10)
+
+`live_flight_20260810_1810.csv`: 59,500 rows, full 139-column schema
+(Stage 19's 19 per-member `live_segment_clearance_meters__*` columns plus
+the 3 new global/member/segment-index columns, live for the first time in
+a real flight — logging active via commit `38b3d4c`, "Stage 19:
+segment-vs-box exact clearance logging"). Read-only CSV analysis, no code
+changes. This is Stage 19's own Pass 4 (real-world relevance) and Pass 5
+(fresh audit, independently re-derived via a second tool/language) against
+the discrete-sampling blind-spot hypothesis this file's own 2026-08-10
+entry above proposed as OPEN ITEM #5's first working hypothesis.
+
+**Whole-file scan result: ZERO rows, out of 59,500, show any
+`live_segment_clearance_meters__<member>` column negative.** Checked
+against all 19 active `_wrap_members`, every row, not a sample. **This is
+a genuine negative result, not a partial success — the discrete-sampling
+blind-spot hypothesis is NOT confirmed by this flight.** The specific
+predicted signature (segment-based clearance negative while point-based
+`live_clearance_meters` for the same member stays positive) never occurs
+anywhere in this file. Independently re-derived via a second tool
+(PowerShell `Import-Csv`, not a re-run of the first Python pass): zero
+negative cells, same count, confirmed.
+
+**The segment-based metric nonetheless reads consistently lower than the
+point-based metric at close approaches — real signal, just not yet
+crossing zero.** Two concrete instances from this file:
+
+- At the pilot-observed PostBackRightCollision flicker event (see below),
+  the closest-approach row shows `live_segment_clearance_meters` =
+  0.094236m against `live_clearance_meters` = 0.179340m at the same
+  instant, same member — the segment-based reading is 47.5% smaller.
+- The whole-file minimum of the new segment-based metric, 0.066127m
+  (`ManifoldStructure Valve5GuardCollision`, t=315.286s), sits against a
+  point-based reading of 0.198660m at that same row — segment-based reads
+  well under a third of the point-based value.
+
+Both remain positive. Whether this consistent-but-non-negative gap ever
+crosses zero in a longer or different flight is unanswered by this
+session.
+
+**NEW FINDING — candidate OPEN ITEM #8, solver non-convergence correlated
+with the pilot-visible flicker, single event only, not yet a confirmed
+mechanism.** The pilot's reported visual rope-loop/kink artifact near
+`ManifoldStructure PostBackRightCollision` (HUD "T+129.9s", raw CSV
+`elapsed_time_seconds`≈146.4-146.5s once the session's own 16.6s
+HUD-clock offset is corrected for — the largest such offset recorded on
+this branch to date, see below) coincides with several concurrent, raw
+facts read directly off `frame_index` 8556-8572:
+
+1. `converged=false` for every leg, both routers, at every frame from
+   8556 through 8567 — the entire window up to and including the HUD's
+   own worst-clearance record. Recovers to `converged=true` starting at
+   frame 8570 (t=146.533s), ~0.042s after the HUD's own record.
+2. DEFAULT's own `leg_correction_magnitude` on the
+   ANCHOR-to-PostBackRightCollision leg spikes to 0.4997 at frame 8564
+   (the single closest-approach row, segment-based 0.094236m) — roughly
+   150x its value on the immediately flanking frames (0.0029-0.0033
+   before, 0.1135-0.3605 after).
+3. NEW_SOLVER's own `via_point_set_signature` gains a third member
+   (`ManifoldStructure PostFrontRightCollision`, tagged
+   `insert_remove_reason=INFERRED_PHASE_A_NEW_CROSSING`) starting at
+   frame 8560 — 4 frames before the closest-approach row — and holds
+   through the rest of the window. DEFAULT's own via-point set stays
+   completely unchanged throughout.
+4. `live_segment_clearance_member_name` (the segment-based closest
+   member) flips from `PostBackRightCollision` to `PostFrontRightCollision`
+   at exactly frame 8570 — the same frame convergence recovers.
+
+**Also newly measured this entry, not a new finding but worth recording:
+across the whole file, tight-clearance frames (`live_segment_clearance_
+meters`<0.15m, 3,332 of 11,797 frames) and frames with unusually wide
+disagreement in `kink_angle_deg` between concurrent legs (top 5% of
+spread, 440 frames) overlap at 187 frames — about 1.5x the 124 frames
+pure chance would predict. A real but moderate association, not a tight
+coupling: 94.4% of tight-clearance frames show ordinary kink spread, and
+57.5% of high-spread frames are not tight-clearance frames.**
+
+**Stated plainly, per this task's own instruction: this is a correlation
+from ONE event window, not a confirmed causal mechanism.** All four raw
+facts above come from the same 6 frames surrounding one pilot-reported
+visual glitch. Whether every pilot-visible rope-loop artifact shows this
+same non-convergence + concurrent via-point-set-change signature, or
+whether this one instance was coincidental, is unanswered — the
+population-level correlation measured above (1.5x chance, not dominant)
+argues against a simple "kink instability always means tight clearance"
+story, but does not rule out this SPECIFIC combination (non-convergence
+AND a live via-point insertion AND a correction-magnitude spike,
+together) being a meaningful signature. **Recommended next step, if
+resumed: a broader multi-event check across several independently
+captured flicker moments (this branch has none yet with Stage 19 logging
+active besides this one) to see whether the same 4-fact signature repeats,
+before treating any of it as a diagnosis of the flicker's cause.**
+
+**Clock-offset mechanism reconfirmed, larger than any prior session.**
+The HUD's own "WORST THIS RUN @ T+Ns" clock ran 16.593s behind this
+session's own raw `elapsed_time_seconds` at the point its worst-clearance
+record last updated (frame 8567, raw t=146.491s vs. HUD-displayed
+T+129.898s) — larger than the prior largest recorded offset on this
+branch (13.5s, 2026-08-10 earlier session, entry above), further
+confirming the offset is session-dependent, not a fixed constant.
+
+**Source data:** `live_flight_20260810_1810.csv`, `frame_index` 8556-8572
+for the flicker-event detail, whole-file scan across all 59,500 rows for
+the negative-result and correlation findings. Captured via real live-
+piloted flight with Stage 19 logging active (commit `38b3d4c`).
+
+**Verdict: OPEN ITEM #5's discrete-sampling hypothesis takes a genuine
+negative result this session — it does not confirm, on this flight, that
+segment-vs-box sampling closes the gap between the pilot's visual report
+and the logged clearance metrics.** The segment-based metric is real,
+working signal (consistently reads closer than point-based at tight
+approaches) but never itself shows a crossing. A second, independent
+candidate mechanism — solver non-convergence coincident with a live
+via-point-set change — is newly proposed as OPEN ITEM #8, from a single
+event, explicitly not yet elevated to a confirmed cause. OPEN ITEM #5
+stays open; its own tube-radius-vs-centerline hypothesis (the prior
+entry's second working hypothesis) remains untouched by this session's
+own findings.
