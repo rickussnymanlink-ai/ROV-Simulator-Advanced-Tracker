@@ -2845,3 +2845,87 @@ event, explicitly not yet elevated to a confirmed cause. OPEN ITEM #5
 stays open; its own tube-radius-vs-centerline hypothesis (the prior
 entry's second working hypothesis) remains untouched by this session's
 own findings.
+
+---
+
+## Live flight analysis — Visual tether-jump artifact correlates with OPEN ITEM #3's duplicate-via-point removal (2026-08-10)
+
+`live_flight_20260810_2025.csv`: 87,934 rows, full 139-column schema,
+Stage 19 logging active (commit `38b3d4c`). Read-only CSV analysis, no
+code changes. Locates and characterizes a pilot-reported visual glitch —
+the rendered tether appearing to jump from passing OUTSIDE
+`ManifoldStructure TopFrameCollision` to appearing to pass INSIDE/behind
+it — captured as two HUD screenshots roughly a minute apart during a
+position hold at approximately (0.5, -41.8, -28.4).
+
+**Identification method, and a disclosed logging gap.** The two
+screenshots' own "SAFETY PASS ... (this run: N)" counter and "REPEAT
+OFFENDER" readout are both HUD-only state (`hud_telemetry.gd`'s own
+`_compute_safety_pass_status`/`_compute_worst_repeat_offender`, reading
+`tms.gd`'s `_safety_pass_engaged_count` and an internal penetration-event
+tally respectively) — neither is ever written to the CSV. The two target
+rows were therefore located by numeric correlation instead (ROV position,
+`tms_commanded_tether_length_meters`, `kink_angle_deg`, `live_clearance_
+member_name`), not a direct counter lookup. **Flagged as a candidate
+future logging addition, not an action item tonight**: if either figure
+were added as a CSV column, a screenshot like this pair could be matched
+to its exact row directly instead of by correlation.
+
+**The located event, `frame_index`=45595 (`elapsed_time_seconds`=
+763.149):** DEFAULT router's `via_point_set_signature` drops one of two
+duplicate `ManifoldStructure TopFrameCollision` entries
+(`"ManifoldStructure TopFrameCollision|ManifoldStructure TopFrameCollision"`
+→ `"ManifoldStructure TopFrameCollision"`) — the same quirk this file's
+own OPEN ITEMS section, item 3, already documents (DEFAULT's leg-by-leg
+walk re-discovering and re-inserting the same member up to 4 times near
+TMS-adjacent members). This exact frame simultaneously shows:
+
+- `kink_angle_deg` collapsing from 60.906 to 3.005 over 0.19 seconds,
+  across three consecutive large jumps (60.906→35.074→12.359→…→3.005),
+  not gradual drift.
+- `live_clearance_meters` dropping from 0.312440m to 0.236129m (-24.3%).
+- `live_segment_clearance_meters` (Stage 19) dropping from 0.287724m to
+  0.156510m (-45.6%) — the larger relative drop of the two, consistent
+  with this session's own earlier finding that the segment-based metric
+  reacts more sharply at tight approaches than the point-based one.
+- The GLOBAL closest member briefly flipping `ManifoldStructure
+  PostBackRightCollision` → `ManifoldStructure TopFrameCollision` for 4
+  frames (`frame_index` 45595-45603), before `live_clearance_member_name`
+  reverts to `PostBackRightCollision` at `frame_index`=45605 —
+  `live_segment_clearance_member_name`, however, does NOT revert with it
+  in the same window (stays on `ManifoldStructure PostFrontRightCollision`
+  at least through `frame_index`=45608, the last row checked).
+- `insert_remove_reason` reads `"NONE"` at every row in this span,
+  including the exact frame the via-point count changes — the removal is
+  not tagged by this field. `converged` stays `true` throughout, no flip.
+
+**Stated plainly: this is a tight, single-event correlation, not a
+confirmed causal mechanism.** The via-point-set change, the kink
+collapse, both clearance-metric drops, and the brief closest-member flip
+all land on the same frame, which is suggestive but not proof that the
+duplicate-via-point removal is what the pilot saw as a sudden geometry
+jump near the post. **The same qualitative pattern (kink rising toward
+~60° on this same duplicate-`TopFrameCollision` leg, tether length
+stepping upward, then a sharp collapse) recurs earlier in this same
+flight's own position hold, near `elapsed_time_seconds`≈724.4 and ≈744.1**
+— flagged as an open question, not resolved: whether the two screenshots
+specifically bracket the 763.1 instance (the numerically tightest match
+found, e.g. 60.906° against a screenshot-reported "60.9°") or one of the
+earlier recurrences of the same pattern could not be determined without
+the safety-pass counter itself (see the logging-gap note above).
+
+**Source:** `live_flight_20260810_2025.csv`, `frame_index` 45587-45608,
+captured with Stage 19 logging active (commit `38b3d4c`).
+
+**Verdict: a plausible, well-evidenced but unconfirmed link between the
+pilot-visible tether-jump artifact and OPEN ITEM #3's own already-
+documented duplicate-via-point quirk.** Not previously connected to a
+live, pilot-witnessed visual symptom before this entry — OPEN ITEM #3 was
+diagnosed from synthetic/diagnostic observation (2026-08-03) and remained
+DEFAULT-router scope, "out of this branch's own stated focus to date, but
+a real, confirmed, reproducible symptom if/when DEFAULT's own routing
+becomes in-scope" per its own master-list description. This entry does
+not change that item's own status or scope decision — it adds a real
+live-flight data point suggesting the quirk may already be visually
+relevant, not just a latent characteristic. Neither OPEN ITEM #3 nor
+OPEN ITEM #5/#8 is closed by this entry.
