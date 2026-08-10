@@ -2099,6 +2099,223 @@ protected functions either. No fix is proposed or implemented in this
 entry — design/root-cause trace only, per standing instruction that
 designs precede implementation.
 
+## Stage 21 — OPEN ITEM #6 design proposal: local rope direction at the plate crossing, replacing the global anchor-to-ROV vector as the wide-axis tie-break input — DESIGN ONLY, no code changes
+
+**Design entry only — no implementation, no fix applied here.** Follows on directly
+from two prior read-only sessions this same day: the CSV diagnosis of why the new HUD
+wide-axis gauge stayed visually frozen across an 8.4m real POS sweep (root-caused to
+`path_direction_local`'s own scale mismatch — the ~46m anchor-to-ROV reach dominates the
+~0.1-2.7m lateral component for any member this far from the TMS anchor), and the
+earlier OPEN ITEM #6 history trace (`stage16-item8-attempted-reverted` tag). This entry
+proposes a concrete alternative input and reasons about its own failure modes; it does
+not implement it. `_find_via_points` and `_first_crossing_in_segment` were not opened
+this task (the mechanism lives entirely in `_closest_point_on_box_boundary_3d` and its
+four correction-pass callers, confirmed by re-reading all four below).
+
+### 1. Every current call site, confirmed by re-reading each one directly
+
+All four call sites build `path_direction_local`/`escape_tie_break_direction_local` the
+identical way — `global_transform.basis * (<end-of-array> - <start-of-array>)`, computed
+**once** per function call (not per point/segment), then reused unchanged for every
+point/segment × member combination that function touches this call. This "compute once,
+share within the call" structure is deliberate — see each site's own comment, all
+tracing back to the `ce12bad` "escape-axis-consistency" fix, which replaced an EARLIER
+per-point/per-segment local tangent specifically because adjacent points independently
+picking their own local direction caused them to disagree on which wide axis to escape
+toward for the SAME box in the SAME frame (`_closest_point_on_box_boundary_3d`'s own
+header comment, tms.gd:8171-8189). **Any replacement must preserve this "one direction,
+shared by everyone touching this member this call" invariant, or it reopens that exact,
+already-fixed bug — this is the single most important constraint on the design below.**
+
+- **`_compute_segment_wrap_correction`** (tms.gd:6965-6996, static, shared helper) —
+  receives `escape_tie_break_direction_local` as a parameter (default `Vector3.ZERO`),
+  passes it straight through to `_closest_point_on_box_boundary_3d` at tms.gd:6989. Its
+  own `dir_local` (tms.gd:6985, `seg_b_local - seg_a_local`) is the TRUE per-segment
+  direction — already computed here, used only for `t_closest` (tms.gd:6986-6987),
+  explicitly not reused for the tie-break.
+- **`_apply_segment_wrap_correction`** (tms.gd:6999-7070ish) — computes `overall_dir_
+  world` once at tms.gd:7012 from `_rope_points[ROPE_POINT_COUNT-1] - _rope_points[0]`
+  (the FULL anchor-to-end array). Per member inside the per-segment loop, transforms it
+  to that member's local space (`escape_tie_break_direction_local`, tms.gd:7026) and
+  passes it into `_compute_segment_wrap_correction` (tms.gd:7058).
+- **`_apply_wrap_safety_pass`** (tms.gd:7289-7782ish) — computes ONE `overall_dir_world`
+  at tms.gd:7302, shared by all three of its own internal sub-passes:
+  - Point loop (tms.gd:7349-7380ish): `tangent_local` at tms.gd:7376, `via_local` call at
+    tms.gd:7377.
+  - Margined segment loop (tms.gd:7465-7503ish): `seg_dir_local` (tms.gd:7484, the true
+    per-segment direction, used only for `t_closest`, tms.gd:7491-7492 — same pattern as
+    `_compute_segment_wrap_correction`'s own `dir_local`) vs. `seg_tangent_local`
+    (tms.gd:7499, from the shared global `overall_dir_world`), `seg_via_local` call at
+    tms.gd:7500.
+  - Raw hard-safety-net segment loop (tms.gd:7660-7734ish, the file's own documented
+    "true last word" guarantee): `raw_dir_local` (tms.gd:7692, again used only for
+    `raw_t_closest`, tms.gd:7716-7717) vs. `raw_escape_tie_break_direction_local`
+    (tms.gd:7724, from the same shared `overall_dir_world`), `raw_via_local` call at
+    tms.gd:7725.
+- **`_apply_wrap_correction_to_curve`** (tms.gd:7782-7826ish) — a separate, independent
+  `overall_dir_world` at tms.gd:7793, this time from `curve[curve.size()-1] - curve[0]`
+  (the REFERENCE curve's own pinned endpoints, not `_rope_points` — a different array,
+  confirming today's design already tolerates each function computing its own
+  independent copy rather than sharing one value across functions). `tangent_local` at
+  tms.gd:7813, `via_local` call at tms.gd:7814.
+- **`_closest_point_on_box_boundary_3d`** (tms.gd:8151-8368) itself is unchanged by any
+  of the four callers above — it only ever receives `path_direction_local` as a plain
+  `Vector3` parameter (default `Vector3.ZERO`, tms.gd:8151) and uses it identically
+  regardless of caller, at its own decisive-edge branch (tms.gd:8211-8218) and
+  fallback/corner branch (tms.gd:8249-8271). This entry's proposal changes ONLY what
+  value each caller computes for this same existing parameter — the function's own
+  signature and internal logic need no change at all.
+- **`_build_wrap_candidates`** (tms.gd:6855-6891) — confirmed, by reading it fully, that
+  `candidates`/`member` dictionaries carry ONLY static per-member geometry (`transform`,
+  `half_extents`, `is_plate_like`, `thin_axis`, `name`, sourced unchanged from
+  `_wrap_members`) — no association with any specific rope point/segment/via-point index
+  at all. Any "which rope segment is actually touching this member right now" answer has
+  to be discovered fresh by whichever caller needs it; nothing upstream already tracks it.
+
+### 2. Proposed replacement: one local tangent per member per call, resolved once, reused everywhere within that call
+
+**Core idea:** replace the single, function-wide `overall_dir_world` (spanning the FULL
+`_rope_points`/`curve` array) with a small `Dictionary` — `member_name -> local_escape_
+dir_world` — resolved once per candidate member at the TOP of each of the four functions
+above (the exact same position `overall_dir_world` sits today), then looked up per
+member inside the existing inner loops exactly where `escape_tie_break_direction_local`/
+`tangent_local`/`seg_tangent_local`/`raw_escape_tie_break_direction_local` are built
+today. **This preserves the "one direction, shared within this one call" invariant
+`ce12bad` established — it changes WHERE the direction is measured, not WHETHER every
+point/segment touching a given member this call agrees on it.** No new persistent
+(cross-frame) TMS state is introduced anywhere — the dictionary is function-local,
+rebuilt fresh every call, discarded at the end of it, structurally simpler than Stage 16
+Item 8's own reverted fix (which added a real, persistent, cross-frame `_wide_axis_
+hysteresis_state` member var). No new parameters need threading through `_closest_
+point_on_box_boundary_3d`/`_compute_segment_wrap_correction` either — both already
+accept a plain `Vector3` for exactly this purpose; only the VALUE callers compute for it
+changes.
+
+**Concrete resolution formula, for each candidate member, computed once at the top of
+each function** (eager pre-pass over `candidates`, not lazily resolved on first hit —
+see the "why eager, not lazy" note below):
+
+```
+for member in candidates:
+    var nearest_i: int = -1
+    var nearest_dist_sq: float = INF
+    for i in range(_rope_points.size()):  # or curve.size(), in _apply_wrap_correction_to_curve
+        var point_world: Vector3 = global_transform * _rope_points[i]
+        var d: float = (point_world - member["transform"].origin).length_squared()
+        if d < nearest_dist_sq:
+            nearest_dist_sq = d
+            nearest_i = i
+    var lo: int = max(nearest_i - 1, 0)
+    var hi: int = min(nearest_i + 1, _rope_points.size() - 1)
+    local_escape_dir_world_by_member[member["name"]] = global_transform.basis * (_rope_points[hi] - _rope_points[lo])
+```
+
+Then, at each existing tie-break call site, replace e.g. `escape_tie_break_direction_
+local = member_transform.basis.inverse() * overall_dir_world` (tms.gd:7026) with
+`escape_tie_break_direction_local = member_transform.basis.inverse() * local_escape_
+dir_world_by_member[member["name"]]` — a one-line substitution at each of the 4 sites
+listed in section 1 (7026, 7376, 7499, 7724, 7813), nothing else in any of those
+functions changes.
+
+- **"Nearest point to member ORIGIN," not nearest to the member's own box SURFACE** — a
+  deliberate simplification for this design's first cut, not an oversight: correct
+  enough given candidate members' own boxes are generally small relative to rope-point
+  spacing (confirmed throughout this branch's own prior investigations — e.g. Stage 19's
+  own ~2.4m average point spacing vs. 0.225-0.3m post widths), so nearest-to-origin and
+  nearest-to-surface pick the same or an adjacent rope index in the overwhelming
+  majority of real cases. Flagged as the first place to look if this design, once built,
+  turns out to pick a surprising/wrong index in some real repro — the fix would be
+  swapping to `_point_to_box_clearance`-based nearest-to-surface search (already an
+  existing, reusable function, tms.gd:2234), not a new geometric primitive.
+- **Central-difference (`hi - lo`, one point either side) rather than a one-sided
+  segment direction** — matches the file's own existing convention for exactly this kind
+  of local-tangent measurement (`_leg_trace_kink_angle_deg_from_points`'s own `seg_in`/
+  `seg_out` pair, tms.gd:4006-4025 area) and gives a small amount of built-in smoothing
+  against a single noisy segment, directly relevant to the noise risk in section 3 below.
+- **Why an eager pre-pass over ALL candidates, not a lazy "resolve on first hit"**: a
+  lazy version (resolve a member's local direction only the first time some point/
+  segment against it is found penetrating, inside the existing inner loops) would make
+  the resolved direction depend on iteration order — WHICH point/segment happens to be
+  checked first this call, not necessarily the one closest to the member. For the
+  shared-across-3-sub-passes case inside `_apply_wrap_safety_pass` specifically, this
+  would also make the resolved direction depend on which of the three sub-passes (point,
+  margined segment, raw segment) runs first and finds a hit first — a real, avoidable
+  source of frame-to-frame or even call-to-call non-determinism the eager, geometry-
+  driven pre-pass above avoids entirely by construction. The (cheap, since `candidates`
+  is typically 1-3 members per frame per this branch's own prior sessions' data)
+  up-front nearest-point search costs a little more up front in exchange for a
+  deterministic, order-independent result.
+
+### 3. Failure-mode analysis (read/reasoning only — nothing below is tested or implemented)
+
+**Risk A — members close to the anchor: LOW, reasoned through, not assumed safe.** Near
+the anchor, the OLD global vector (anchor-to-ROV) and the proposed local tangent (near
+whichever rope point sits closest to that member) are geometrically close to begin with
+— a member near the anchor is, by construction, also near where `_rope_points[0]` sits,
+so `nearest_i` would itself be small (an early index), and the local tangent there
+already substantially resembles the old global one. Real risk exists, but it's the
+INVERSE of what the task asked to check: a local tangent measured over just 2 rope-point
+spacings (roughly `_rope_points.size()` ≈ `ROPE_POINT_COUNT` = 27 points across the WHOLE
+tether, tms.gd:143) is a much SHORTER, less-averaged baseline than today's full-span
+vector — near the anchor specifically, where slack/sag is often most pronounced (closest
+to the TMS's own payout mechanism), a short local baseline could in principle be
+NEAR-DEGENERATE (two adjacent rope points nearly coincident during an unsettled
+correction pass) in a way the always-well-conditioned ~45m+ global vector never was.
+**Guard proposed, not implemented:** fall back to today's existing full-span
+`overall_dir_world` whenever the resolved local tangent's own length is below a small
+epsilon (matching the file's own established degenerate-segment convention, e.g. the
+`0.0001` epsilon already used by `_leg_trace_kink_angle_deg`/`_leg_trace_kink_angle_deg_
+from_points`, tms.gd:3980-4025 area) — a graceful, already-precedented fallback shape,
+not a new invention.
+
+**Risk B — instability where the local direction itself is noisy near a kink: THE
+PRIMARY, MOST SERIOUS RISK, directly connected to Stage 16 Item 8's own already-reverted
+finding, not a generic caveat.** `ce12bad` fixed adjacent points DISAGREEING on axis
+choice by making everyone share ONE direction per call; this proposal's central risk is
+different and arguably worse: making that ONE shared direction itself track the EXACT
+local region most likely to be actively kinked/unsettled, since "nearest rope point to
+this member" IS, almost by definition, wherever the rope is currently bending around it.
+A kink is, by this file's own established characterization throughout this branch's
+investigation history (Stage 6's own `kink_angle_oscillation_range_deg`, the Stage 16
+Item 8 finding itself), the region where local rope shape changes fastest frame to
+frame — using that as the tie-break's OWN input risks a feedback loop: local shape near
+the crossing → resolved tangent → chosen wide axis → correction target → local shape
+changes again, now potentially oscillating in lock-step with (rather than damping) the
+kink itself, at the exact same tether length/geometry Stage 16 Item 8's own real
+before/after numbers already showed a "more locally-reactive" tie-break mechanism making
+kink WORSE, not better, under a genuinely persistent tie (median `kink_angle_deg` 8.4deg
+-> 27.2deg, TETHER_INVESTIGATION_LOG.md's own Stage 16 entry). This design does not
+claim to avoid that risk — it is flagged here as the reason this must not be implemented
+without its own full five-pass verification (Item 8's own discipline: build, independent
+reimplementation cross-check, non-tie-scenario regression, a real-world repro battery
+INCLUDING a persistent-tie case specifically, fresh audit) before shipping, exactly the
+standard this branch already applies to any shared-code routing change.
+**Mitigations to consider in a follow-up design, NOT proposed as part of this entry's own
+scope:**
+  1. Widen the central-difference window (more than ±1 point) to average over a larger,
+     less locally-reactive span — trades some of this proposal's own scale-fix benefit
+     back for stability, a real tension to resolve empirically, not assumed away.
+  2. Temporal (frame-to-frame) smoothing of the resolved local direction per member —
+     this would be new PERSISTENT cross-frame state, the same shape of change Item 8's
+     own reverted `_wide_axis_hysteresis_state` was, and would need that same full
+     five-pass discipline if pursued; not casually equivalent to this entry's own
+     stateless, function-local design.
+  3. **Directly reuses Stage 16 Item 8's own already-proposed, never-tried follow-up
+     idea #3** (TETHER_INVESTIGATION_LOG.md's Stage 16 entry, "Not evaluated this task"
+     list): gate which direction source is used by whether the existing `kink_angle_
+     oscillation_range_deg` (Stage 6) signal for this member/leg indicates a settled
+     approach (use the new, better-scaled local tangent) vs. an actively oscillating one
+     (fall back to today's stable global vector) — directly targets the persistent-vs-
+     brief-tie distinction Item 8's own root-cause hypothesis named as the likely reason
+     rigid hysteresis backfired, using data (`kink_angle_oscillation_range_deg`) this
+     schema already logs, not a new signal.
+
+### 4. Scope discipline
+
+Design/reasoning only. `_find_via_points` and `_first_crossing_in_segment` were not
+opened this task. No file other than this spec entry was modified — confirmed via `git
+status` at the end of this task.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
