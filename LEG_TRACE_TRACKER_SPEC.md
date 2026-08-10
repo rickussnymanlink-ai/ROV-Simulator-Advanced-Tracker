@@ -1961,6 +1961,144 @@ between the pre- and post-change runs, 0 mismatches.
 **All 3 passes: PASS.** Committed with pathspec scoped to `scripts/
 tms.gd` and this spec file only.
 
+## Stage 20 — OPEN ITEM #3 root-cause trace (duplicate-via-point silent drop / `insert_remove_reason="NONE"`) — READ-ONLY, no code changes
+
+**Design/diagnostic entry only — no implementation, no fix proposed here.**
+Read-only trace of `scripts/tms.gd`, following on from the prior task's
+whole-file CSV correlation check (`TETHER_INVESTIGATION_LOG.md`, 2026-08-10
+entry), which confirmed the frame-45595-style duplicate-via-point drop is a
+real, recurring mechanism (74 occurrences whole-file, 11 on the
+TopFrameCollision leg), not a one-off. This entry answers *where in the
+code* it happens. `_find_via_points` and `_first_crossing_in_segment` were
+read for this trace but not edited, per standing instruction.
+
+### The chain, traced end to end
+
+**1. Where the duplicate via-point comes from.** `default_obstacle =
+_find_via_points(anchor, end, total_length, reference_force)`
+(`tms.gd:2654`) is called completely fresh every physics frame — DEFAULT
+has no persisted via-point state of its own between frames, only the
+hysteresis layer described in step 2. `_find_via_points`
+(`tms.gd:5370-5597`) walks leg-by-leg, up to `MAX_VIA_POINT_WALK_LEGS`
+times, testing a straight line then a sampled catenary curve
+(`_first_crossing_in_segment`, called at `tms.gd:5475` and `5489`) against
+`_wrap_members` each leg. This walk can legitimately re-discover the SAME
+member's box more than once in one walk — this is the already-documented,
+already-named OPEN ITEM #3 "same-member-4x quirk." It is not a new
+finding: `tms.gd:5498-5530` carries a "TRIED AND REVERTED" comment from an
+earlier task (stationary-payout-kink, 2026-08-03 investigation) describing
+an attempt to collapse consecutive same-member via-points down to one,
+confirming it reduced via-point count as intended but did NOT reliably
+reduce `max_kink_angle_deg` — and made it measurably worse at some tether
+lengths (e.g. 55.6m: 15.8° baseline → 26.3° with the change), root-caused
+to a DIFFERENT, independent mechanism (adjacent live rope segments settling
+on different plate escape-axes at a corner, `_closest_point_on_box_
+boundary_3d`'s own margin-based branch) that exists independent of
+via-point count. Reverted rather than shipped as a partial, net-mixed fix.
+**This part of the chain is fully understood and deliberately left alone —
+not touched by this trace, not proposed for change here.**
+
+**2. Where the duplicate silently disappears frame-to-frame.**
+`_find_via_points`' own "route-continuity hysteresis" block
+(`tms.gd:5570-5597`) optionally substitutes the PREVIOUS frame's chosen
+via-point sequence (`_prev_via_points_local`/`_prev_via_point_members`)
+for this frame's freshly-walked one, gated on two things only: whether the
+old polyline is still curve-clear against current geometry
+(`_polyline_curve_clear`), and whether its length is within
+`VIA_POINT_HYSTERESIS_MARGIN_METERS` of the new one. **Neither gate
+considers via-point multiplicity/count at all** — hysteresis is a
+length/validity comparison, not a duplicate-preservation mechanism. So
+whenever this frame's sampled-curve walk happens to resolve one fewer
+crossing against the same member than last frame did (a natural
+consequence of tiny ROV/geometry motion interacting with the walk's
+sample-count-based detection resolution — the same class of sampling
+sensitivity already flagged by the 2026-07-19 straight-line-vs-curve bug
+comment at `tms.gd:5434-5471` and by Stage 19's own discrete-sampling
+hypothesis above), and hysteresis doesn't override it that frame (either
+because the old sequence no longer tests curve-clear, or its length no
+longer beats the new one by the margin), the duplicate silently vanishes.
+There is no dedicated "was this a real removal or a walk-resolution
+artifact" distinction anywhere in this path — `chosen_via_point_members`
+just is whatever the gated choice produces, frame by frame.
+
+**3. Why `insert_remove_reason` stays `"NONE"` for this specific drop.**
+The only place `insert_remove_reason` is computed is
+`_leg_trace_process_insert_remove_events` (`tms.gd:4130-4184`), which diffs
+`current_members` against its own shadow `_leg_trace_prev_via_point_
+members` using plain `Dictionary`s keyed by member name (`tms.gd:4131-
+4137`) — i.e. SET semantics. `["TopFrameCollision","TopFrameCollision"]`
+and `["TopFrameCollision"]` collapse to the identical single key in both
+the current-frame set and the previous-frame set, so neither the APPEARED
+loop (`tms.gd:4140-4153`) nor the DISAPPEARED loop (`tms.gd:4156-4166`)
+produces an entry for it in `appeared_reasons` — the member's presence in
+the route didn't change, only its count. Back in the per-leg row builder,
+`insert_remove_reason` is declared with a default of `"NONE"`
+(`tms.gd:4532`) and only ever overwritten by `if appeared_reasons.has(
+member_id): insert_remove_reason = String(appeared_reasons[member_id])`
+(`tms.gd:4781-4782`). Since `appeared_reasons` never gets a key for a
+member whose count changed without its set-presence changing, that
+`if` never fires for this row, and the `"NONE"` default survives untouched
+into the CSV.
+
+Critically, **this is not an overlooked bug** — it is an already-disclosed,
+deliberate scope limitation, stated in `_leg_trace_process_insert_remove_
+events`'s own header comment (`tms.gd:4123-4129`): *"diffing is SET-based
+(deduplicated member NAMES), not multiset — a plate cluster's own
+via-point COUNT changing (e.g. 2->3 same-member via-points) is invisible
+to `insert_remove_reason` specifically (though NOT to `via_point_set_
+signature` above, which keeps duplicates). A member entering or leaving
+the route ENTIRELY — this field's actual chartered use, per the spec's own
+'turns flicker duration into something greppable' framing — IS captured
+correctly."* `via_point_set_signature` itself (`_leg_trace_via_point_set_
+signature`, `tms.gd:4077-4080`) is a plain pipe-join of `via_point_members`
+with no deduplication, which is exactly why it DOES show the drop (this is
+how the prior task's CSV scan was able to detect all 74/11 occurrences at
+all) even though `insert_remove_reason` stays blind to it.
+
+### Does a fix require touching `_find_via_points` or `_first_crossing_in_segment`?
+
+Two genuinely different things could be called "the fix" here, with two
+different answers:
+
+- **Making `insert_remove_reason` multiset-aware** (so a same-member
+  count-only change gets its own tagged reason — e.g. something like
+  `INFERRED_DUPLICATE_DROPPED`/`INFERRED_DUPLICATE_ADDED` — instead of
+  silently defaulting to `"NONE"`) is a **pure logging/diagnostic change,
+  fully confined to `_leg_trace_process_insert_remove_events` (`tms.gd:
+  4130-4184`) and its caller's existing `appeared_reasons.has(member_id)`
+  check (`tms.gd:4781-4782`)**. It requires counting occurrences per member
+  name (multiset diff) instead of boolean presence, reading only
+  externally-visible state this function already reads (`current_members`,
+  its own `_leg_trace_prev_via_point_members` shadow) — the same
+  "no taps inside `find_taut_via_points_sag_aware`/`_find_via_points`/any
+  Phase A/B/C body" rule this stage already committed to
+  (`tms.gd:4093-4095`). **Zero changes to `_find_via_points` or
+  `_first_crossing_in_segment` needed for this option.**
+- **Reducing/eliminating the underlying duplicate-via-point walk artifact
+  itself** (making the "up to 4x" quirk not happen, rather than just
+  logging it correctly) WOULD require touching `_find_via_points` (and
+  possibly `_first_crossing_in_segment`, since it's the crossing test
+  called inside the walk) — but per step 1 above, this was already tried
+  (2026-08-03) and reverted for a confirmed regression, and the revert
+  comment (`tms.gd:5525-5530`) explicitly names the real fix as belonging
+  in the per-point plate escape-axis choice (`_closest_point_on_box_
+  boundary_3d`'s margin-based branch) instead, "left as documented
+  follow-up rather than attempted here without full regression
+  re-validation." That is a separate, already-scoped, already-attempted
+  problem — out of scope for "why does `insert_remove_reason` say `NONE`."
+
+**Conclusion:** a fix for the specific gap this task was asked to root-
+cause (why `insert_remove_reason` stays `"NONE"` on this drop) does NOT
+require touching either `_find_via_points` or `_first_crossing_in_segment`
+— it is a self-contained change to `_leg_trace_process_insert_remove_
+events`'s diff logic and its caller. A fix for the underlying visual
+duplicate-via-point artifact itself is a different, already-attempted-and-
+reverted problem whose next step (per the existing revert comment) points
+at `_closest_point_on_box_boundary_3d`, not at either of the two
+protected functions either. No fix is proposed or implemented in this
+entry — design/root-cause trace only, per standing instruction that
+designs precede implementation.
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
