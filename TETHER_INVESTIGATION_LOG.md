@@ -3060,3 +3060,101 @@ visibly cutting through posts) is UNCHANGED by this entry — Stage 21 was
 a side-investigation into the wide-axis tie-break's own kink behavior, not
 an attempt at #5 itself, same caution Stage 16's own session-close entry
 already gave about Stages 11-16.
+
+---
+
+## Miter-joint diagnostic (task: "Miter-joint diagnostic (READ-ONLY, additive only)") — DEAD END, negative correlation across 3 independent flights (2026-08-11)
+
+**Implemented exactly as proposed and authorized: three new leg-trace CSV
+columns (`miter_extension_meters`, `miter_adjusted_clearance_meters`,
+`miter_crosses_zero`, commit `9f828a2`), computing `tether_tube_radius /
+cos(kink_angle_deg/2)` at each leg's own nearest rope point against that
+leg's own bound member, using the same `_point_to_box_clearance` helper
+`_update_live_clearance` itself already uses.** Pure redundant
+recomputation, verified via a real `--rope-test --leg-trace-csv` run
+(header/row column counts match exactly, 142=142, across 870 rows) —
+`_add_tube_triangles`/`_tube_ring`/`_tube_tangent`/`_find_via_points`/
+`_first_crossing_in_segment` were read for context only, not modified,
+consistent with the proposal's own explicit scope.
+
+**Retroactive analysis against all three referenced CSVs (the new column
+wasn't active when they were recorded, so the SAME formula was applied
+offline to each file's own already-logged `kink_angle_deg` + per-member
+clearance columns — a gawk script with proper RFC4180 quoted-field
+parsing, not naive comma-splitting, to avoid corruption from
+`command_line_args`' own embedded commas):**
+
+- **`live_flight_20260809_2106.csv`** (98-column schema, predates Stage
+  17's per-member columns): only the frame-global `live_clearance_meters`
+  is available, so analysis was restricted to rows where
+  `live_clearance_member_name` already matched the leg's own `member_id`
+  (no scope gap that row) — 18,469 of 159,193 rows qualified. **Zero
+  crossings.** At the file's own documented `PostBackRightCollision`
+  router-candidate episode (`frame_index` 17338/17340/17343, deepest
+  -0.103060m), `kink_angle_deg` was only 4.9-12.6° — far too shallow for
+  the miter formula to matter regardless of the scope-gap restriction
+  (`miter_extension_meters` at those angles is 0.050-0.052m, barely above
+  the nominal 0.05m radius).
+- **`live_flight_20260810_0103.csv`** (117-column, Stage 17 per-member
+  columns active): 26,644 of 79,747 rows analyzed. **Zero crossings.**
+  Checked specifically at all 3 documented `PostBackRightCollision`
+  episodes (t=117.775-118.858s, t=120.810-121.195s, t=346.209-350.965s):
+  `kink_angle_deg` ranged 5.7-30.7° throughout all three, never
+  approaching the 60°+ range the hypothesis needs.
+- **`live_flight_20260810_1810.csv`** (139-column, Stage 19 columns
+  active): 18,058 of 59,500 rows analyzed. **Zero crossings.** Checked
+  specifically at the pilot-WITNESSED flicker window (`frame_index`
+  8556-8572, the one episode in this whole investigation with an actual
+  pinned eyewitness report, not just a router-candidate CSV finding):
+  `kink_angle_deg` was 7.8-17.1° throughout — again far too shallow.
+
+**Positive-control check, to rule out a silently-broken formula rather
+than a genuine negative result:** the single sharpest real kink found
+across all three files (135.4°, `PostBackRightCollision`, `frame_index`
+15427, `live_flight_20260810_1810.csv`) DOES move the formula
+meaningfully — `miter_extension_meters`=0.1314m at that angle, correctly
+reducing a 0.200m baseline clearance to 0.119m adjusted — it just never
+happens to coincide with tight enough baseline clearance to cross zero at
+that exact frame. A synthetic sanity check (100° kink against a 0.05m
+baseline clearance) also correctly produces a reduced-but-still-positive
+0.0222m, confirming the formula responds to sharp angles exactly as
+designed. **The zero-crossings result is a real negative finding, not a
+dormant/inactive diagnostic.**
+
+**Combined: 63,171 rows analyzed across 3 independent flights, 0 crossed
+zero, and every single documented episode this whole investigation has
+ever flagged (pilot-witnessed or router-candidate-only) shows a shallow
+kink angle (5.7-30.7°) at the exact frame in question — never the sharp
+60-135° bends the miter-joint hypothesis requires to produce a meaningful
+protrusion.** Sharp kinks DO occur elsewhere in this data (up to 135.4°),
+just never at the same moment as a tight clearance against the SAME
+member.
+
+**Per this task's own explicit branching instruction: this is a real
+negative correlation, not a real one — STOP here, do not proceed to the
+taut-string/elastic-band design work.** The miter-joint hypothesis
+proposed in the prior session's own design-only entry (see the "OPEN
+ITEM #5: DESIGN-ONLY PROPOSAL" section of that session's own report,
+2026-08-11 earlier) is a DEAD END for explaining the pilot-visible
+"cutting through" symptom. A different cause for OPEN ITEM #5 needs to be
+found before any further design work proceeds.
+
+**Not done this task:** a fresh live-flight capture specifically
+targeting `PostBackRightCollision` (the task's own optional third data
+source, contingent on Snyman flying one) — the three already-referenced
+flights gave a clear, consistent, three-for-three negative result before
+that became necessary. Flagged as still available if a stronger
+confirmation is wanted before this avenue is considered fully closed,
+not something this task was blocked on.
+
+**Recommended next direction, not investigated this task:** since kink
+angle and tight clearance never coincide in real data, whatever the pilot
+is actually seeing likely isn't explained by ANY per-point/per-segment/
+per-joint geometric refinement of the clearance MATH at all (now four
+distinct clearance-side hypotheses ruled out negative: discrete-sampling,
+tube-radius accounting, segment-vs-point, and miter-joint geometry) — the
+next place to look is more likely the TIMING/CONVERGENCE side already
+flagged as candidate OPEN ITEM #8 (solver non-convergence directly
+coincident with the pilot's own witnessed flicker, `live_flight_20260810_
+1810.csv` frames 8556-8567, see that entry above) rather than any more
+elaborate static geometric model of the rendered tube.
