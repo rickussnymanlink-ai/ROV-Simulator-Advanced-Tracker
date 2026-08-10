@@ -4120,13 +4120,32 @@ static func _leg_trace_via_point_set_signature(via_point_members: Array[String])
 ##     - otherwise -> INFERRED_PHASE_B_REMOVED (new_solver) / INFERRED_
 ##       REMOVED (DEFAULT)
 ##
-## KNOWN LIMITATION, disclosed: diffing is SET-based (deduplicated member
-## NAMES), not multiset -- a plate cluster's own via-point COUNT changing
-## (e.g. 2->3 same-member via-points) is invisible to insert_remove_reason
-## specifically (though NOT to via_point_set_signature above, which keeps
-## duplicates). A member entering or leaving the route ENTIRELY -- this
-## field's actual chartered use, per the spec's own "turns flicker
-## duration into something greppable" framing -- IS captured correctly.
+## LEG_TRACE_TRACKER_SPEC.md Stage 20 -- multiset (count-based) pass, added
+## after the two set-based loops above: catches a member whose PRESENCE
+## didn't change (invisible to both APPEARED/DISAPPEARED, which only see
+## whether a member's name entered/left the SET) but whose own via-point
+## COUNT did -- e.g. a plate cluster going from 2 duplicate via-points down
+## to 1, OPEN ITEM #3's "same-member-4x" quirk collapsing between two
+## traced frames (see Stage 20's own root-cause trace for the full via-
+## point-walk/hysteresis mechanism; NOT re-derived here, this pass only
+## observes the already-externally-readable member ARRAYS, same "no taps
+## inside _find_via_points/find_taut_via_points_sag_aware/any Phase A/B/C
+## body" rule this whole function already committed to). Tagged
+## INFERRED_COUNT_CHANGE regardless of direction (count went up OR down) --
+## deliberately NOT mirroring APPEARED/DISAPPEARED's own direction-specific
+## Phase A/B/C inference, because there is no known phase mechanism tied to
+## a same-member count change specifically (this is a walk/hysteresis-
+## resolution artifact, not a route decision), so a richer reason here
+## would be fabricated precision this function's own "INFERRED, not
+## literal" standard doesn't support.
+##
+## FORMER KNOWN LIMITATION, now addressed by this pass: diffing above is
+## still SET-based (deduplicated member NAMES) for the APPEARED/DISAPPEARED
+## classification itself, so a plate cluster's own via-point COUNT changing
+## is still invisible to THOSE two loops specifically -- but it is no
+## longer invisible to insert_remove_reason overall, since this third pass
+## catches exactly that case and tags it distinctly. via_point_set_
+## signature (unchanged by this pass) already kept duplicates visible.
 func _leg_trace_process_insert_remove_events(router: String, current_members: Array[String], is_new_solver: bool, frame_index: int, elapsed_time_seconds: float) -> Dictionary:
 	var current_set: Dictionary = {}
 	for m in current_members:
@@ -4164,6 +4183,31 @@ func _leg_trace_process_insert_remove_events(router: String, current_members: Ar
 				reason = "INFERRED_PHASE_B_REMOVED"
 		if _leg_trace_logging:
 			print("[INSERT_REMOVE] router=%s frame_index=%d t=%.3fs event=DISAPPEARED member=%s reason=%s" % [router, frame_index, elapsed_time_seconds, m, reason])
+
+	## Stage 20 multiset pass -- see this function's own header comment
+	## above. current_counts/prev_counts built from the member ARRAYS
+	## (current_members/prev_members), not current_set/prev_set, since the
+	## sets above are exactly the deduplication that hides a count-only
+	## change in the first place. Only members present in BOTH sets are
+	## considered here -- true appear/disappear is already fully handled by
+	## the two loops above and left untouched.
+	var current_counts: Dictionary = {}
+	for m in current_members:
+		current_counts[m] = int(current_counts.get(m, 0)) + 1
+	var prev_counts: Dictionary = {}
+	for m in prev_members:
+		prev_counts[m] = int(prev_counts.get(m, 0)) + 1
+	for m in current_set.keys():
+		if not prev_set.has(m):
+			continue
+		var new_count: int = int(current_counts.get(m, 0))
+		var old_count: int = int(prev_counts.get(m, 0))
+		if new_count == old_count:
+			continue
+		var reason: String = "INFERRED_COUNT_CHANGE"
+		appeared_reasons[m] = reason
+		if _leg_trace_logging:
+			print("[INSERT_REMOVE] router=%s frame_index=%d t=%.3fs event=COUNT_CHANGED member=%s prev_count=%d new_count=%d reason=%s" % [router, frame_index, elapsed_time_seconds, m, old_count, new_count, reason])
 
 	var signature: String = _leg_trace_via_point_set_signature(current_members)
 	var had_prev_signature: bool = _leg_trace_prev_via_point_set_signature.has(router)
