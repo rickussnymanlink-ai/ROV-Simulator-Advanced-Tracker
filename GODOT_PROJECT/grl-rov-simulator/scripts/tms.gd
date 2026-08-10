@@ -6927,54 +6927,6 @@ func _build_wrap_candidates() -> Array[Dictionary]:
 ## No persistent state, no ramp -- see segment_correction_ease_by_depth
 ## for how the "does dropping the ramp reintroduce a snap" question was
 ## resolved.
-## Stage 21 (LEG_TRACE_TRACKER_SPEC.md "OPEN ITEM #6 design proposal: local
-## rope direction at the plate crossing", section 2) -- resolves ONE local
-## escape-tie-break direction per candidate member, in an eager pre-pass
-## called ONCE at the top of each of the four correction functions below
-## (the exact position their own overall_dir_world already sat), replacing
-## that single function-wide anchor-to-end vector as the wide-axis tie-break
-## input. Preserves the ce12bad "one direction, shared by everyone touching
-## this member this call" invariant -- it changes WHERE the direction is
-## measured (locally, near this member), not WHETHER every point/segment
-## against a given member this call agrees on it.
-##
-## "Nearest rope point to the member's own ORIGIN" (not nearest to its box
-## SURFACE) plus a ±1-point central difference (hi - lo, matching
-## _leg_trace_kink_angle_deg_from_points' own seg_in/seg_out convention) --
-## the design entry's own documented first-cut simplification, correct
-## enough given candidate members' boxes are generally small relative to
-## rope-point spacing. Eager, not lazy (resolved for every candidate up
-## front, not on first penetrating hit inside the caller's own inner loop)
-## specifically so the resolved direction can't depend on iteration order --
-## see the design entry's own "why eager, not lazy" note for the concrete
-## non-determinism a lazy version would reintroduce.
-##
-## Risk A guard (design entry section 3): falls back to fallback_dir_world
-## (the caller's own previous full-span anchor-to-end vector) whenever the
-## resolved local tangent's own length is below the same 0.0001 degenerate-
-## segment epsilon this file already uses elsewhere (e.g.
-## _leg_trace_kink_angle_deg_from_points) -- guards the short, 2-point-
-## spacing local baseline against a near-coincident-points case the always-
-## well-conditioned global vector never had to worry about.
-static func _build_local_escape_dir_world_by_member(points: PackedVector3Array, points_transform: Transform3D, candidates: Array[Dictionary], fallback_dir_world: Vector3) -> Dictionary:
-	var local_escape_dir_world_by_member: Dictionary = {}
-	for member in candidates:
-		var member_origin: Vector3 = member["transform"].origin
-		var nearest_i: int = -1
-		var nearest_dist_sq: float = INF
-		for i in range(points.size()):
-			var point_world: Vector3 = points_transform * points[i]
-			var d: float = (point_world - member_origin).length_squared()
-			if d < nearest_dist_sq:
-				nearest_dist_sq = d
-				nearest_i = i
-		var lo: int = max(nearest_i - 1, 0)
-		var hi: int = min(nearest_i + 1, points.size() - 1)
-		var local_dir_world: Vector3 = points_transform.basis * (points[hi] - points[lo])
-		local_escape_dir_world_by_member[member["name"]] = local_dir_world if local_dir_world.length() >= 0.0001 else fallback_dir_world
-	return local_escape_dir_world_by_member
-
-
 ## Shared segment-vs-box correction geometry -- used by both
 ## _apply_segment_wrap_correction (eased, runs every iteration inside
 ## every substep, the ongoing "smoother" role) and _apply_wrap_safety_pass
@@ -7052,14 +7004,12 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 	## consistency task) -- the tether's own overall anchor->end vector,
 	## computed ONCE here (anchor/end are re-pinned every iteration, see
 	## _apply_distance_constraint_sweep, so this is genuinely constant
-	## for the whole call), NOT per-segment. Stage 21: now used only as
-	## local_escape_dir_world_by_member's own degenerate-tangent fallback,
-	## not passed to the tie-break directly -- see that function's own
-	## header comment for why, and _closest_point_on_box_boundary_3d's
-	## own header comment for the confirmed bug this whole "one shared
-	## direction" approach closes.
+	## for the whole call), NOT per-segment -- see _compute_segment_wrap_
+	## correction's own escape_tie_break_direction_local comment for why
+	## this (not each segment's own local dir_local) is what gets passed
+	## to the box-escape tie-break, and _closest_point_on_box_boundary_3d's
+	## own header comment for the confirmed bug this closes.
 	var overall_dir_world: Vector3 = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])
-	var local_escape_dir_world_by_member: Dictionary = _build_local_escape_dir_world_by_member(_rope_points, global_transform, candidates, overall_dir_world)
 
 	for i in range(0, ROPE_POINT_COUNT - 1):
 		var seg_a_local_tms: Vector3 = _rope_points[i]
@@ -7073,7 +7023,7 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			var member_transform: Transform3D = member["transform"]
 			var member_transform_inverse: Transform3D = member["transform_inverse"]
 			var half_extents: Vector3 = member["half_extents"]
-			var escape_tie_break_direction_local: Vector3 = member_transform.basis.inverse() * local_escape_dir_world_by_member[member["name"]]
+			var escape_tie_break_direction_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 
 			var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
 			var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
@@ -7348,17 +7298,8 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 	## confirmed adjacent-point/segment escape-axis disagreement this
 	## replaces. Anchor/end (_rope_points[0]/_rope_points[ROPE_POINT_COUNT-1])
 	## are re-pinned every iteration, so this is genuinely constant for
-	## this whole call, not just an approximation. Stage 21: now used only
-	## as local_escape_dir_world_by_member's own degenerate-tangent
-	## fallback (see that function's own header comment), not passed to
-	## any of the three tie-breaks below directly.
+	## this whole call, not just an approximation.
 	var overall_dir_world: Vector3 = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])
-	## Resolved ONCE here, shared by all three sub-passes below -- same
-	## "one direction per member per call" invariant overall_dir_world
-	## itself preserved, just measured locally now. See _build_local_
-	## escape_dir_world_by_member's own header comment for the full
-	## design rationale (LEG_TRACE_TRACKER_SPEC.md Stage 21).
-	var local_escape_dir_world_by_member: Dictionary = _build_local_escape_dir_world_by_member(_rope_points, global_transform, candidates, overall_dir_world)
 
 	var engaged_this_call: bool = false
 	## Tug-of-war fix (tether-hard-pivot, 2026-07-21, "PostBackLeft/
@@ -7427,13 +7368,12 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 
 				## STABLE per-member escape-tie-break direction (escape-
 				## axis-consistency task) -- see this function's own header
-				## comment (local_escape_dir_world_by_member) for why this
-				## replaces the former per-point central-difference
-				## tangent: every point on the SAME member this frame now
-				## gets the identical tie-break direction, so they can no
-				## longer independently pick different wide-axis escapes
-				## for the same box.
-				var tangent_local: Vector3 = member_transform.basis.inverse() * local_escape_dir_world_by_member[member["name"]]
+				## comment (overall_dir_world) for why this replaces the
+				## former per-point central-difference tangent: every point
+				## on the SAME member this frame now gets the identical
+				## tie-break direction, so they can no longer independently
+				## pick different wide-axis escapes for the same box.
+				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
@@ -7556,7 +7496,7 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## above -- NOT seg_dir_local (this segment's own direction,
 				## still used above for t_closest, which is genuinely
 				## per-segment math).
-				var seg_tangent_local: Vector3 = seg_member_transform.basis.inverse() * local_escape_dir_world_by_member[member["name"]]
+				var seg_tangent_local: Vector3 = seg_member_transform.basis.inverse() * overall_dir_world
 				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], seg_tangent_local)
 				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
 				if seg_correction_local.length() < 0.00001:
@@ -7781,7 +7721,7 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				## segment's own direction) is still used above for
 				## raw_t_closest, genuinely per-segment math; only the
 				## tie-break argument changes.
-				var raw_escape_tie_break_direction_local: Vector3 = raw_member_transform.basis.inverse() * local_escape_dir_world_by_member[member["name"]]
+				var raw_escape_tie_break_direction_local: Vector3 = raw_member_transform.basis.inverse() * overall_dir_world
 				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_escape_tie_break_direction_local)
 				var raw_correction_local: Vector3 = raw_via_local - raw_closest_on_segment_local
 				if raw_correction_local.length() < 0.00001:
@@ -7849,16 +7789,8 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 	## curve[curve.size()-1] are this reference curve's own pinned anchor/
 	## end, unchanged for the whole call, so every point on the SAME
 	## member gets the identical tie-break direction instead of its own
-	## local neighbor-delta. Stage 21: now used only as local_escape_dir_
-	## world_by_member's own degenerate-tangent fallback, not passed to
-	## the tie-break directly -- see that function's own header comment.
+	## local neighbor-delta.
 	var overall_dir_world: Vector3 = global_transform.basis * (curve[curve.size() - 1] - curve[0])
-	## Resolved against THIS reference curve (not _rope_points) -- a
-	## separate, independent per-member direction from the other three
-	## call sites', same "each function computes its own independent
-	## copy" pattern overall_dir_world itself already used here (curve's
-	## own pinned endpoints, not _rope_points).
-	var local_escape_dir_world_by_member: Dictionary = _build_local_escape_dir_world_by_member(curve, global_transform, candidates, overall_dir_world)
 
 	for correction_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
 		var corrected_this_iteration: bool = false
@@ -7878,7 +7810,7 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 				if not clearance_result["penetrating"]:
 					continue
 
-				var tangent_local: Vector3 = member_transform.basis.inverse() * local_escape_dir_world_by_member[member["name"]]
+				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
