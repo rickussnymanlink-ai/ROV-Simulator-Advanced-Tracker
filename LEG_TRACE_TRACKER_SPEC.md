@@ -2352,22 +2352,24 @@ dynamically creating and selecting feature vectors in a competitive manner...
 Proof of correctness of this anytime algorithm and experimental results
 obtained by its deployment are presented in the paper."
 
-**Disclosed limitation of this research pass, stated plainly rather than
-glossed over:** the arXiv PDF could not be rendered to readable text in this
-environment (binary/compressed stream, no PDF-to-text tool available), and
-web-accessible summaries of the paper do not reproduce its own specific
-numeric theorem/bound. The abstract itself (quoted above, retrieved
-verbatim) IS confirmed — the algorithm identity, its self-organizing-map
-lineage, its "anytime" character, its explicit 2D scope, and its
-"homotopic path" framing are all directly sourced from the paper's own
-words, not inferred. The specific sample-spacing correctness bound in
-section 2 below is presented as the STANDARD, well-established requirement
-for this general CLASS of discretized taut-string/obstacle-avoidance
-algorithm (a Nyquist-style sampling argument, not unique to STON) — it is
-NOT a verbatim quote of the paper's own proof, which could not be retrieved
-in readable form. Re-deriving or independently confirming the bound against
-the actual paper text is flagged as a prerequisite before implementation,
-not assumed satisfied here.
+**UPDATE, this session: verified directly against the paper's own full text,
+not just its abstract.** The arXiv PDF, unreadable in the environment that
+produced this entry's own first draft (binary/compressed stream, no
+PDF-to-text tool available at the time), has since been read in full. The
+algorithm identity, its self-organizing-map lineage, its "anytime"
+character, its explicit 2D/point-obstacle scope, and its "homotopic path"
+framing are all confirmed directly from the paper's own words — as they
+already were from the abstract alone. What's NEW this update: the section 2
+sample-spacing bound below is now CONFIRMED against the paper's own Theorem
+3 by name (see that section), not merely presented as the standard bound
+for this general algorithm class. Two further, MORE SPECIFIC gaps were also
+found on this full read, upgraded from this entry's own earlier generic
+"unverified 2D-to-3D extension" framing into concrete, named requirements —
+see section 7's own open risks 1 (the paper's proofs are point-obstacle
+specific, not a general solid-geometry extension — a real derivation gap,
+not just an unverified one) and 2 (STON's own convergence is iterative and
+schedule-sensitive, not closed-form, with a documented real correctness
+failure mode — not just a performance concern).
 
 **Core mechanism, in terms this codebase's own vocabulary already uses:**
 rather than the wrap-correction system deciding ONE discrete escape axis per
@@ -2411,6 +2413,21 @@ EXISTING `_rope_points` segment-vs-box check) — sample spacing must not
 exceed HALF the smallest gap or obstacle cross-section the path might need
 to route through or around. Below that spacing, no possible obstacle of that
 minimum size can sit undetected between two samples that both test clear.
+
+**CONFIRMED against the paper's own Theorem 3 by name, not merely asserted
+as the standard bound for this algorithm class (an update from this entry's
+own first draft, whose PDF access had failed):** the paper's own Theorem 3
+proves that sampling at half the minimum distance between obstacles
+guarantees AT MOST ONE obstacle falls inside the triangle formed by any
+three consecutive string points — an exact match to the bound already
+written above; this is not a coincidence, it is where the bound came from.
+**This confirmation carries an important scope caveat, not glossed over:**
+Theorem 3, like the rest of the paper's own formal algorithm, is proved for
+POINT obstacles in a 2D plane (see section 7's own open risk 1). The bound
+itself — spacing ≤ half the minimum gap — is verified as STATED; whether it
+applies unchanged to this codebase's own solid, 3D `BoxShape3D` obstacles
+without further derivation is a separate, still-open question, not resolved
+by this confirmation.
 
 **Verification against this codebase's own actual obstacle geometry (from
 `scenes/main.tscn`, cross-referenced against `OPEN ITEM #5`'s own
@@ -2582,7 +2599,15 @@ frame's own already-converged shape (the same persistent-state pattern
 correction iterations per frame rather than a full from-scratch tightening
 — is the natural fit, consistent with how the existing Verlet integration
 already works, but is a real design decision to make explicitly, not an
-assumed given.
+assumed given. **This whole mitigation now carries its own open risk, not
+just an implementation detail — see section 7's own risk 2:** the paper's
+own experiments needed roughly 5,000 sweeps to converge from a cold start
+using a specifically-tuned, non-fixed learning-rate schedule; whether a
+warm start (last frame's shape) genuinely needs far fewer sweeps, or
+whether a schedule tuned for fast per-frame convergence reintroduces the
+paper's own documented "clings to the obstacle instead of fully
+tightening" failure mode, is unverified and requires real profiling once
+built, not assumed favorable here.
 
 ### 6. Validation plan
 
@@ -2625,15 +2650,55 @@ to the persistent-tie case above.
 
 ### 7. Open risks and unknowns — not presented as risk-free
 
-1. **STON's own stated scope is 2D; this codebase is fully 3D.** The
-   paper's own abstract explicitly states "a string with two fixed
-   terminal points in a two dimensional space." Every obstacle in this
-   scene is a 3D axis-aligned box and the rope threads through full 3D
-   space. Generalizing STON's own convergence/correctness proof
-   (which could not be independently verified in this task per section 1's
-   own disclosed PDF-access limitation) to 3D is a real, unverified
-   extension, not something the paper itself is confirmed to claim.
-2. **Length-target vs. shortest-path conflict — the most significant open
+1. **UPDATED, this session, from "unverified 2D-to-3D extension" to a more
+   specific and more serious finding: STON's formal algorithm and ALL its
+   proofs (including Theorem 3, section 2 above) are defined for POINT
+   obstacles in a 2D plane — not solid geometry with volume, in any
+   dimension.** Confirmed by reading the paper's own full text this
+   session, not just its abstract. The paper's own experiments handle
+   structured/extended shapes by treating them as a CLOUD OF BOUNDARY
+   POINTS, not as solid geometry — the algorithm never reasons about a
+   "shape," only about a set of points. Implementing this against this
+   codebase's own `BoxShape3D` members therefore requires TWO things the
+   paper does not provide, not one:
+   (a) a genuine 3D extension of the containment/triangle test — Theorem
+   3's own "at most one obstacle per triangle formed by three consecutive
+   string points" guarantee is a statement about a PLANAR triangle in 2D;
+   its 3D analogue, if a clean one even exists, requires new derivation,
+   not adaptation of the existing proof; and
+   (b) a concrete point-sampling strategy to convert each `BoxShape3D`'s
+   own surface into the point-obstacle cloud the algorithm expects — how
+   many points, at what density, distributed how across 6 faces/12
+   edges/8 corners — not designed here, and itself subject to the SAME
+   section 2 spacing bound (a too-sparse surface point cloud reintroduces
+   exactly the discrete-sampling blind spot the bound exists to prevent).
+   **This is a real, unresolved algorithmic gap requiring new derivation —
+   not a confirmable-later assumption, and not softened from how the paper
+   itself scopes its own proofs.**
+2. **NEW, this session: STON is a sweep-based iterative optimization, not
+   a closed-form geometric calculation — and its own convergence depends
+   on a carefully-tuned, non-trivial learning-rate schedule, not a fixed
+   step size, with a documented REAL CORRECTNESS FAILURE MODE if that
+   schedule is wrong, not merely a slowness concern.** Confirmed by
+   reading the paper's own full text this session. The paper's own
+   experiments targeted roughly 5,000 sweeps for convergence, using a
+   schedule that runs FAST when a new point is first introduced and then
+   SLOW, increasing gradually over time, while that point is pulled toward
+   an obstacle. The paper is explicit that too aggressive a learning rate
+   causes the path to get stuck — "cling" — to an obstacle instead of
+   fully tightening past it: a wrong, non-taut result that can still look
+   converged, not just a slower one. Two direct, unresolved consequences
+   for this design: (a) any implementation needs its own carefully-tuned
+   schedule, not a single fixed step size, or it risks silently producing
+   an incorrectly-clinging result; (b) this directly undercuts section 5's
+   own incremental-per-frame mitigation — starting each frame's relaxation
+   from last frame's already-converged shape SHOULD need far fewer sweeps
+   than the paper's own 5,000-sweep cold-start figure, but this is an
+   ASSUMPTION requiring real profiling once implemented, not a given,
+   since a schedule tuned aggressively for a fast per-frame warm start
+   could reintroduce the same clinging failure the paper's own slow-start
+   schedule was specifically designed to avoid.
+3. **Length-target vs. shortest-path conflict — the most significant open
    risk, not a minor detail.** STON minimizes TOTAL STRING LENGTH. This
    codebase's rope does NOT want the shortest possible path — `total_
    length` (`RovState.tether_length_meters`, generally longer than the
@@ -2649,7 +2714,7 @@ to the persistent-tie case above.
    would need to stay load-bearing and interact correctly with a dense,
    continuously-relaxing point set, a combination not directly addressed
    by the paper and not designed in detail here.
-3. **TMS anchor / continuous re-tightening, not a single converge-once
+4. **TMS anchor / continuous re-tightening, not a single converge-once
    computation.** STON's own "anytime algorithm" framing describes
    iterative convergence toward a single fixed problem instance (fixed
    obstacles, fixed terminal points). This codebase's own terminal points
@@ -2664,26 +2729,28 @@ to the persistent-tie case above.
    tracking a genuinely changing shortest-homotopic-path answer — is not
    addressed by the paper's own single-instance convergence proof and is
    flagged as unverified.
-4. **Interaction with the existing winch/payout mechanics.** No separate
+5. **Interaction with the existing winch/payout mechanics.** No separate
    "drum planning" roadmap item was found in this repository's own current
    docs (`CLAUDE.md`, this file, `TETHER_INVESTIGATION_LOG.md` all
    searched) — this risk is stated in terms of the REAL, confirmed system
    instead: `tms_winch_speed`/`tms_payout_state`/commanded `tether_length_
    meters` (the pay-out/reel-in mechanics `rov_controller.gd`/`tms.gd`
    already implement). Since `total_length` is a hard input this design's
-   own tightening pass must respect exactly (see risk 2), any interaction
+   own tightening pass must respect exactly (see risk 3), any interaction
    between a per-frame-varying commanded length (active pay-out or
    reel-in, not just a static held length) and a dense, incrementally-
    relaxing point set is unverified — does the point count/spacing itself
    need to be re-derived every time length changes materially, and if so,
    how expensive is that specifically, on top of the steady-state cost in
    section 5.
-5. **Performance is estimated, not measured (see section 5).** The
+6. **Performance is estimated, not measured (see section 5).** The
    20-99x point-count multiplier and the adaptive-density mitigation are
    both reasoned from this codebase's own existing precedent and stated
    costs, not from a working prototype — real profiling on the actual
    target hardware, once built, is required before any performance claim
-   here is trusted.
+   here is trusted. Risk 2 above further compounds this: the sweep count
+   itself, not just the point count, is now also an unverified factor in
+   that same profiling requirement.
 
 ---
 
