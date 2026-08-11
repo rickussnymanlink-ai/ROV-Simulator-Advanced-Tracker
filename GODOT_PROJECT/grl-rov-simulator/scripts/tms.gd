@@ -4412,10 +4412,19 @@ func _leg_trace_process_insert_remove_events(router: String, current_members: Ar
 ##     state, so this can UNDER-detect a fast-moving-point contact the
 ##     real pass's own tunneling guard would have caught mid-frame.
 ##   - escape_tie_break_direction_local is passed as Vector3.ZERO (that
-##     parameter's own existing default) rather than the real pass's own
-##     per-frame anchor->end direction -- a minor simplification that only
-##     affects which face a plate-like member's own tie-break picks in an
-##     already-ambiguous (corner/edge) case, not whether a hit registers.
+##     parameter's own existing default) -- HISTORICAL as of Stage 22:
+##     _compute_segment_wrap_correction now always computes its own
+##     wide_axis_a_vote_fraction internally for a plate-like member
+##     (see that function's own Stage 22 comment), which takes priority
+##     over this parameter regardless of what's passed here, so this
+##     call site's escape_tie_break_direction_local argument is inert --
+##     kept only because removing the parameter would require touching
+##     this diagnostic's own call site for no behavioral reason. This
+##     diagnostic therefore now automatically mirrors the real pass's
+##     Stage 22 tie-break mechanism exactly (previously a documented
+##     simplification vs. the real pass's own per-frame anchor->end
+##     direction; no longer a divergence at all, live pass and this
+##     mirror use the identical dense-vote computation).
 func _leg_trace_contact_analysis(wrap_candidates: Array[Dictionary]) -> Dictionary:
 	var contact_multiplicity: Array = []
 	var cumulative_correction: Array = []
@@ -4785,16 +4794,37 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				## LEG_TRACE_TRACKER_SPEC.md Stage 10 -- plate wide-axis
 				## tie-break state. REDUNDANT recomputation mirroring
 				## _closest_point_on_box_boundary_3d's own is_plate_like
-				## branch exactly (tms.gd, that function's own header
-				## comment for the full context) -- same wide_axis_a/
-				## wide_axis_b derivation from thin_axis, same margin_by_
-				## axis formula, same escape-direction computation the
-				## real correction call sites use (overall_dir_world =
+				## branch (tms.gd, that function's own header comment for
+				## the full context) -- same wide_axis_a/wide_axis_b
+				## derivation from thin_axis, same margin_by_axis formula,
+				## same escape-direction computation the real correction
+				## call sites USED TO use (overall_dir_world =
 				## global_transform.basis * (_rope_points[ROPE_POINT_
 				## COUNT-1] - _rope_points[0]), then that member's own
 				## transform.basis.inverse() applied). Read-only: touches
 				## no correction/routing code, just reproduces its own
 				## decision for logging using the same inputs.
+				##
+				## STAGE 22 DISCLOSED LIMITATION, NOT UPDATED THIS STAGE:
+				## the real correction call sites (_apply_segment_wrap_
+				## correction, _apply_wrap_safety_pass, _apply_wrap_
+				## correction_to_curve) no longer use overall_dir_world at
+				## all -- see _ston_wide_axis_vote_fraction's own header
+				## comment. This block below still computes and logs the
+				## OLD global-vector-based chosen_wide_axis/path_along_
+				## wide_axis_a/path_along_wide_axis_b figures, which no
+				## longer describe what the live routing actually does.
+				## Deliberately NOT updated to mirror the new dense-vote
+				## mechanism this task -- out of this stage's own named
+				## 4-call-site scope, and re-deriving a dense vote a THIRD
+				## time (real pass, _leg_trace_contact_analysis, and now
+				## this CSV logger) purely for a logging column was judged
+				## more scope/risk than this task's own mandate covers.
+				## Whoever next touches Stage 10's own CSV columns should
+				## either update this block to call _ston_wide_axis_vote_
+				## fraction directly or rename/re-document these columns
+				## as "pre-Stage-22 legacy tie-break state," not silently
+				## assume they still reflect live behavior.
 				if member["is_plate_like"]:
 					var leg_trace_thin_axis: int = member["thin_axis"]
 					var leg_trace_wide_axis_a: int = (leg_trace_thin_axis + 1) % 3
@@ -7204,7 +7234,27 @@ static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: 
 	var t_closest: float = clampf((-seg_a_local).dot(dir_local) / maxf(dir_local.length_squared(), 0.000001), t_min, t_max)
 	var closest_on_segment_local: Vector3 = seg_a_local + dir_local * t_closest
 	var margined_half_extents: Vector3 = target_half_extents + Vector3.ONE * tube_radius
-	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, escape_tie_break_direction_local)
+
+	## STAGE 22 (LEG_TRACE_TRACKER_SPEC.md Stage 22, OPEN ITEM #6) --
+	## dense-sampled wide-axis vote, computed over the SAME [t_min,t_max]
+	## widened overlap interval already established above, TAKES PRIORITY
+	## over escape_tie_break_direction_local inside _closest_point_on_
+	## box_boundary_3d (see that parameter's own header comment) --
+	## escape_tie_break_direction_local is still accepted and still
+	## passed through below for the ONE other caller of this function
+	## (_leg_trace_contact_analysis, a read-only diagnostic that
+	## deliberately passes Vector3.ZERO -- see that function's own
+	## DISCLOSED LIMITATIONS comment) so its own call signature needs no
+	## change, but it is never actually consulted for a plate-like
+	## member now that a vote fraction is always computed for one.
+	## Post-like members don't reach the wide-axis tie-break at all
+	## (_closest_point_on_box_boundary_3d's plate-like branch gates on
+	## is_plate_like), so the vote is only computed when it would
+	## actually be used.
+	var wide_axis_a_vote_fraction: float = -1.0
+	if is_plate_like:
+		wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(seg_a_local + dir_local * t_min, seg_a_local + dir_local * t_max, margined_half_extents, thin_axis)
+	var via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, escape_tie_break_direction_local, wide_axis_a_vote_fraction)
 	var correction_local: Vector3 = via_local - closest_on_segment_local
 
 	if ease and correction_local.length() > 0.00001:
@@ -7218,16 +7268,13 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 	if candidates.is_empty():
 		return
 
-	## STABLE per-frame escape-tie-break direction (escape-axis-
-	## consistency task) -- the tether's own overall anchor->end vector,
-	## computed ONCE here (anchor/end are re-pinned every iteration, see
-	## _apply_distance_constraint_sweep, so this is genuinely constant
-	## for the whole call), NOT per-segment -- see _compute_segment_wrap_
-	## correction's own escape_tie_break_direction_local comment for why
-	## this (not each segment's own local dir_local) is what gets passed
-	## to the box-escape tie-break, and _closest_point_on_box_boundary_3d's
-	## own header comment for the confirmed bug this closes.
-	var overall_dir_world: Vector3 = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])
+	## STAGE 22 UPDATE: the STABLE per-frame escape-tie-break direction
+	## (escape-axis-consistency task) this comment used to compute here
+	## -- the tether's own overall anchor->end vector -- is HISTORICAL.
+	## _compute_segment_wrap_correction now computes its own dense wide-
+	## axis vote internally per segment/member (see that function's own
+	## Stage 22 comment and _ston_wide_axis_vote_fraction's own header),
+	## so there is no shared direction left to compute once here.
 
 	for i in range(0, ROPE_POINT_COUNT - 1):
 		var seg_a_local_tms: Vector3 = _rope_points[i]
@@ -7241,7 +7288,6 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			var member_transform: Transform3D = member["transform"]
 			var member_transform_inverse: Transform3D = member["transform_inverse"]
 			var half_extents: Vector3 = member["half_extents"]
-			var escape_tie_break_direction_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
 
 			var seg_a_local: Vector3 = member_transform_inverse * seg_a_world
 			var seg_b_local: Vector3 = member_transform_inverse * seg_b_world
@@ -7273,7 +7319,7 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			## tether_tube_radius -- see that constant's own comment for
 			## why (a bare-tube-radius target reads as visible contact,
 			## not clipping, but contact all the same).
-			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], escape_tie_break_direction_local)
+			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], Vector3.ZERO)
 			if not result["hit"]:
 				continue
 
@@ -7508,16 +7554,12 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 	if candidates.is_empty():
 		return
 
-	## STABLE per-frame escape-tie-break direction (escape-axis-
-	## consistency task), shared by all three loops below (point, margined
-	## segment, raw-surface segment) -- see _apply_segment_wrap_
-	## correction's own comment on the identical local and
-	## _closest_point_on_box_boundary_3d's own header comment for the
-	## confirmed adjacent-point/segment escape-axis disagreement this
-	## replaces. Anchor/end (_rope_points[0]/_rope_points[ROPE_POINT_COUNT-1])
-	## are re-pinned every iteration, so this is genuinely constant for
-	## this whole call, not just an approximation.
-	var overall_dir_world: Vector3 = global_transform.basis * (_rope_points[ROPE_POINT_COUNT - 1] - _rope_points[0])
+	## STAGE 22 UPDATE: the STABLE per-frame escape-tie-break direction
+	## this comment used to compute here (shared by all three loops
+	## below) is HISTORICAL -- each loop now computes its own dense
+	## wide-axis vote from its own local segment/window (see
+	## _ston_wide_axis_vote_fraction's own header comment), so there is
+	## no shared per-call direction left to compute once here.
 
 	var engaged_this_call: bool = false
 	## Tug-of-war fix (tether-hard-pivot, 2026-07-21, "PostBackLeft/
@@ -7584,15 +7626,29 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if not clearance_result["penetrating"]:
 					continue
 
-				## STABLE per-member escape-tie-break direction (escape-
-				## axis-consistency task) -- see this function's own header
-				## comment (overall_dir_world) for why this replaces the
-				## former per-point central-difference tangent: every point
-				## on the SAME member this frame now gets the identical
-				## tie-break direction, so they can no longer independently
-				## pick different wide-axis escapes for the same box.
-				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
-				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
+				## STAGE 22 UPDATE: dense wide-axis vote over a LOCAL
+				## window around this point instead of a shared per-
+				## member direction (see _ston_wide_axis_vote_fraction's
+				## own header comment). Window built from this point's own
+				## two rope-curve neighbors (i-1/i+1, always valid indices
+				## since this loop's own range excludes the true anchor/
+				## end) transformed into this member's local space, then
+				## bounded to within this box's own largest half-extent of
+				## point_local on each side -- sampling further than the
+				## box's own size away can't add any information about
+				## which side of THIS box is locally shorter, only dilute
+				## the vote with irrelevant far-away samples.
+				var window_radius: float = maxf(maxf(half_extents.x, half_extents.y), half_extents.z)
+				var prev_local: Vector3 = member_transform_inverse * (global_transform * _rope_points[i - 1])
+				var next_local: Vector3 = member_transform_inverse * (global_transform * _rope_points[i + 1])
+				var dist_to_prev: float = point_local.distance_to(prev_local)
+				var dist_to_next: float = point_local.distance_to(next_local)
+				var window_a_local: Vector3 = point_local.lerp(prev_local, minf(1.0, window_radius / maxf(dist_to_prev, 0.000001)))
+				var window_b_local: Vector3 = point_local.lerp(next_local, minf(1.0, window_radius / maxf(dist_to_next, 0.000001)))
+				var wide_axis_a_vote_fraction: float = -1.0
+				if member["is_plate_like"]:
+					wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(window_a_local, window_b_local, margined_half_extents, member["thin_axis"])
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, wide_axis_a_vote_fraction)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
@@ -7709,13 +7765,17 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var t_closest: float = clampf((-seg_a_local).dot(seg_dir_local) / maxf(seg_dir_local.length_squared(), 0.000001), t_min, t_max)
 				var closest_on_segment_local: Vector3 = seg_a_local + seg_dir_local * t_closest
 
-				## STABLE per-member escape-tie-break direction (escape-
-				## axis-consistency task), same rationale as the point-loop
-				## above -- NOT seg_dir_local (this segment's own direction,
-				## still used above for t_closest, which is genuinely
-				## per-segment math).
-				var seg_tangent_local: Vector3 = seg_member_transform.basis.inverse() * overall_dir_world
-				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], seg_tangent_local)
+				## STAGE 22 UPDATE: dense wide-axis vote over the SAME
+				## [t_min,t_max] widened overlap interval already
+				## established above (see _ston_wide_axis_vote_fraction's
+				## own header comment), same rationale as the point-loop
+				## above's window -- NOT seg_dir_local (this segment's own
+				## direction, still used above for t_closest, which is
+				## genuinely per-segment math).
+				var seg_wide_axis_a_vote_fraction: float = -1.0
+				if member["is_plate_like"]:
+					seg_wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(seg_a_local + seg_dir_local * t_min, seg_a_local + seg_dir_local * t_max, seg_margined_half_extents, member["thin_axis"])
+				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, seg_wide_axis_a_vote_fraction)
 				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
 				if seg_correction_local.length() < 0.00001:
 					continue
@@ -7934,13 +7994,25 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				var raw_t_closest: float = (raw_t_min + raw_t_max) * 0.5
 				var raw_closest_on_segment_local: Vector3 = raw_seg_a_local + raw_dir_local * raw_t_closest
 
-				## STABLE per-member escape-tie-break direction (escape-
-				## axis-consistency task) -- raw_dir_local itself (this
+				## STAGE 22 UPDATE: dense wide-axis vote over the SAME
+				## [raw_t_min,raw_t_max] confirmed-hit interval already
+				## established above (see _ston_wide_axis_vote_fraction's
+				## own header comment) -- raw_dir_local itself (this
 				## segment's own direction) is still used above for
 				## raw_t_closest, genuinely per-segment math; only the
-				## tie-break argument changes.
-				var raw_escape_tie_break_direction_local: Vector3 = raw_member_transform.basis.inverse() * overall_dir_world
-				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], raw_escape_tie_break_direction_local)
+				## tie-break argument changes. SAFETY NOTE: this is the
+				## "true last word... hard guarantee" pass -- the vote
+				## fraction only decides WHICH of the two already-boundary-
+				## safe candidate constructions inside _closest_point_on_
+				## box_boundary_3d gets used (see that function's own
+				## SAFETY CONSTRAINT comment), never synthesizes a new,
+				## unverified position, so this pass's own guarantee that
+				## raw_via_local always lands exactly on the box's real
+				## surface is unchanged by this update.
+				var raw_wide_axis_a_vote_fraction: float = -1.0
+				if member["is_plate_like"]:
+					raw_wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(raw_seg_a_local + raw_dir_local * raw_t_min, raw_seg_a_local + raw_dir_local * raw_t_max, raw_half_extents, member["thin_axis"])
+				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, raw_wide_axis_a_vote_fraction)
 				var raw_correction_local: Vector3 = raw_via_local - raw_closest_on_segment_local
 				if raw_correction_local.length() < 0.00001:
 					continue
@@ -8001,14 +8073,13 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 	if candidates.is_empty():
 		return curve
 
-	## STABLE per-frame escape-tie-break direction (escape-axis-
-	## consistency task) -- same rationale as _apply_segment_wrap_
-	## correction/_apply_wrap_safety_pass's own identical local: curve[0]/
-	## curve[curve.size()-1] are this reference curve's own pinned anchor/
-	## end, unchanged for the whole call, so every point on the SAME
-	## member gets the identical tie-break direction instead of its own
-	## local neighbor-delta.
-	var overall_dir_world: Vector3 = global_transform.basis * (curve[curve.size() - 1] - curve[0])
+	## STAGE 22 UPDATE: the STABLE per-frame escape-tie-break direction
+	## this comment used to compute here is HISTORICAL -- the point loop
+	## below now computes its own dense wide-axis vote from a local
+	## window around each point instead (see _ston_wide_axis_vote_
+	## fraction's own header comment and _apply_wrap_safety_pass's own
+	## identical point-loop update), so there is no shared per-call
+	## direction left to compute once here.
 
 	for correction_iteration in range(WRAP_SAFETY_PASS_MAX_ITERATIONS):
 		var corrected_this_iteration: bool = false
@@ -8028,8 +8099,24 @@ func _apply_wrap_correction_to_curve(curve: PackedVector3Array, candidates: Arra
 				if not clearance_result["penetrating"]:
 					continue
 
-				var tangent_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
-				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], tangent_local)
+				## STAGE 22 UPDATE: dense wide-axis vote over a local
+				## window built from this point's own two curve
+				## neighbors (i-1/i+1, always valid indices for this
+				## loop's own range), bounded to this box's own largest
+				## half-extent -- identical construction and rationale to
+				## _apply_wrap_safety_pass's own point-loop update (see
+				## that loop's own comment).
+				var window_radius: float = maxf(maxf(half_extents.x, half_extents.y), half_extents.z)
+				var prev_local: Vector3 = member_transform_inverse * (global_transform * curve[i - 1])
+				var next_local: Vector3 = member_transform_inverse * (global_transform * curve[i + 1])
+				var dist_to_prev: float = point_local.distance_to(prev_local)
+				var dist_to_next: float = point_local.distance_to(next_local)
+				var window_a_local: Vector3 = point_local.lerp(prev_local, minf(1.0, window_radius / maxf(dist_to_prev, 0.000001)))
+				var window_b_local: Vector3 = point_local.lerp(next_local, minf(1.0, window_radius / maxf(dist_to_next, 0.000001)))
+				var wide_axis_a_vote_fraction: float = -1.0
+				if member["is_plate_like"]:
+					wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(window_a_local, window_b_local, margined_half_extents, member["thin_axis"])
+				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, wide_axis_a_vote_fraction)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
@@ -8320,6 +8407,85 @@ const PLATE_EDGE_ROUTE_MAX_RATIO: float = 3.0
 ## actually reported as a symptom on its own.
 const PLATE_EDGE_BLEND_HALF_WIDTH_RATIO: float = 0.15
 
+## Stage 22 (LEG_TRACE_TRACKER_SPEC.md Stage 22, OPEN ITEM #6) -- dense-
+## sampling replacement for the wide-axis tie-break's SHARED per-member
+## direction (path_direction_local below), which both Stage 16 Item 8
+## (stateful hysteresis) and Stage 21 (stateless local tangent) tried and
+## reverted after the SAME failure mode: TETHER_INVESTIGATION_LOG.md's
+## own Stage 21 finding entry root-caused both regressions to "locally-
+## committing the tie-break input under a persistent tie" -- whether via
+## persistent state (Item 8) or a single noisy local measurement (Stage
+## 21) -- making the rope shape MORE kinked exactly when a real tie is
+## sustained. This entry's own mechanism is different in kind, not
+## degree: instead of ONE measurement (a point's own margin, a local
+## tangent, or the whole-tether anchor->end vector this file currently
+## falls back to) deciding the axis outright, _ston_wide_axis_vote_
+## fraction below takes MANY independent local measurements -- one per
+## dense sample along the crossing, spaced no more than
+## WRAP_RELAXATION_MAX_SAMPLE_SPACING_METERS apart -- and returns their
+## AVERAGE preference. Averaging many spatially-distributed samples is a
+## low-pass filter on the tie-break input: a persistent near-50/50 tie
+## still resolves to a value near 0.5, but that value now moves smoothly
+## as the crossing geometry itself moves smoothly, instead of a single
+## noisy measurement (or a single shared vector) flipping a discrete pick
+## back and forth. Stateless, like Stage 21 (recomputed fresh from
+## CURRENT geometry alone every call, nothing persists across frames) --
+## but spatially averaged instead of single-point, which is the actual
+## mechanism difference this stage's own design (LEG_TRACE_TRACKER_SPEC.md
+## Stage 22 sections 1 and 3) proposes and this implements.
+##
+## WRAP_RELAXATION_MAX_SAMPLE_SPACING_METERS = 0.1125m -- Theorem 3's own
+## CONFIRMED sample-spacing bound (Stage 22 section 2, "sample spacing
+## must not exceed HALF the smallest gap"), using the TRUE governing
+## figure the Stage 22 Steps 1-2 obstacle-gap diagnostic already computed
+## and logged (min(0.225m thinnest single obstacle, 0.7600m tightest
+## non-joined obstacle-to-obstacle gap) = 0.225m -> 0.1125m), not an
+## assumed value -- see TETHER_INVESTIGATION_LOG.md's own Stage 22 Step
+## 1/Step 2 entries and this file's own _log_obstacle_gap_diagnostic.
+const WRAP_RELAXATION_MAX_SAMPLE_SPACING_METERS: float = 0.1125
+
+## Returns the FRACTION (0.0-1.0) of dense samples along the straight
+## local segment [window_a_local, window_b_local] that independently
+## prefer wide_axis_a over wide_axis_b -- each sample decided by the
+## exact same per-point margin comparison _closest_point_on_box_
+## boundary_3d's own no-vote fallback already used (reused here, not
+## reinvented: margin_a <= margin_b prefers wide_axis_a), just evaluated
+## at up to WRAP_RELAXATION_MAX_SAMPLE_SPACING_METERS-spaced intervals
+## across a real local span instead of once at a single point. Deliberately
+## returns a VOTE FRACTION, not a blended position: this file's own
+## SAFETY CONSTRAINT precedent (PLATE_EDGE_BLEND_HALF_WIDTH_RATIO's own
+## comment above, "a straight line between two points on different faces
+## of a box generally cuts through the box's INTERIOR") already
+## established that averaging two different-face BOUNDARY points does
+## NOT generally produce another boundary point -- so this function
+## blends the DECISION (a scalar in [0,1], fed back into a >= 0.5
+## threshold by the caller) rather than the geometry, letting every
+## existing boundary-safety-proven construction in _closest_point_on_
+## box_boundary_3d (full_edge_point/fallback_point/corner_point, all
+## already guaranteed on the box's real surface) stay completely
+## unchanged -- this only replaces WHICH of the two already-safe wide-
+## axis candidates gets chosen, never how either one is built.
+## sample_count is always >= 2 (both window endpoints, at minimum) even
+## for a window narrower than the spacing bound, so this never divides
+## by zero and always returns a well-defined fraction.
+static func _ston_wide_axis_vote_fraction(window_a_local: Vector3, window_b_local: Vector3, half_extents: Vector3, thin_axis: int) -> float:
+	var wide_axis_a: int = (thin_axis + 1) % 3
+	var wide_axis_b: int = (thin_axis + 2) % 3
+	var half_extent_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
+	var dir_local: Vector3 = window_b_local - window_a_local
+	var span_length: float = dir_local.length()
+	var sample_count: int = maxi(2, int(ceil(span_length / WRAP_RELAXATION_MAX_SAMPLE_SPACING_METERS)) + 1)
+	var votes_for_a: float = 0.0
+	for sample_index in range(sample_count):
+		var t_sample: float = float(sample_index) / float(sample_count - 1)
+		var sample_point: Vector3 = window_a_local + dir_local * t_sample
+		var sample_by_axis: PackedFloat32Array = PackedFloat32Array([sample_point.x, sample_point.y, sample_point.z])
+		var margin_a: float = half_extent_by_axis[wide_axis_a] - absf(sample_by_axis[wide_axis_a])
+		var margin_b: float = half_extent_by_axis[wide_axis_b] - absf(sample_by_axis[wide_axis_b])
+		if margin_a <= margin_b:
+			votes_for_a += 1.0
+	return votes_for_a / float(sample_count)
+
 ## path_direction_local (Manifold dead-center/off-center "clips/kinks
 ## despite WRAP: ACTIVE" investigation, tether-hard-pivot, 2026-07-21):
 ## the tether's own local direction of travel through this member's
@@ -8366,7 +8532,30 @@ const PLATE_EDGE_BLEND_HALF_WIDTH_RATIO: float = 0.15
 ## own already-validated dead-center convergence is untouched either
 ## way (there, both wide axes are comparably near-zero along the path,
 ## so this new criterion and the old one pick the same axis).
-static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0, path_direction_local: Vector3 = Vector3.ZERO) -> Vector3:
+##
+## wide_axis_a_vote_fraction (Stage 22, added, NOT replacing path_
+## direction_local's own parameter/behavior -- see _ston_wide_axis_
+## vote_fraction's own header comment above for the mechanism this
+## implements): a NEW, ADDITIVE trailing parameter, default -1.0
+## ("no vote supplied"). When >= 0.0, it takes PRIORITY over path_
+## direction_local for BOTH chosen_wide_axis and chosen_axis below --
+## every call site not updated to pass one keeps its EXACT prior
+## behavior (path_direction_local-based, or the original per-point
+## margin fallback), same backward-compatibility guarantee path_
+## direction_local's own addition already established. Deliberately
+## additive rather than replacing path_direction_local's type/position:
+## this function has 5 OTHER call sites outside Stage 22's own 4-call-
+## site scope (_try_live_clearance_triggered_insertion,
+## _first_exact_crossing_in_leg, _bounded_plate_via_point_insertion,
+## _compute_exit_point_3d -- all part of the discrete via-point-
+## insertion machinery Stage 22 section 4 explicitly requires stay
+## untouched, same family as the standing-rule-protected _find_via_
+## points/_first_crossing_in_segment), all of which pass a real
+## path_direction_local Vector3 and none of which pass a 6th argument --
+## an incompatible signature change here would have broken every one of
+## them; this additive design cannot, by construction (they never read
+## past their own 5th argument).
+static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vector3, is_plate_like: bool = false, thin_axis: int = 0, path_direction_local: Vector3 = Vector3.ZERO, wide_axis_a_vote_fraction: float = -1.0) -> Vector3:
 	var clamped: Vector3 = Vector3(
 		clampf(point.x, -half_extents.x, half_extents.x),
 		clampf(point.y, -half_extents.y, half_extents.y),
@@ -8426,8 +8615,17 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		## preserving exact prior behavior for any caller not part of this
 		## fix (there are none left on the live path after this task, but
 		## the safe fallback costs nothing to keep).
+		## STAGE 22 UPDATE: the shared-direction mechanism the long
+		## comment above describes is HISTORICAL as of Stage 22 for
+		## every live call site -- all 4 now pass wide_axis_a_vote_
+		## fraction instead (see that parameter's own header comment
+		## above _closest_point_on_box_boundary_3d). path_direction_
+		## local survives below ONLY as the fallback for the 5
+		## untouched via-point-insertion call sites.
 		var chosen_wide_axis: int
-		if path_direction_local != Vector3.ZERO:
+		if wide_axis_a_vote_fraction >= 0.0:
+			chosen_wide_axis = wide_axis_a if wide_axis_a_vote_fraction >= 0.5 else wide_axis_b
+		elif path_direction_local != Vector3.ZERO:
 			var path_by_axis: PackedFloat32Array = PackedFloat32Array([path_direction_local.x, path_direction_local.y, path_direction_local.z])
 			var along_a: float = absf(path_by_axis[wide_axis_a])
 			var along_b: float = absf(path_by_axis[wide_axis_b])
@@ -8465,7 +8663,15 @@ static func _closest_point_on_box_boundary_3d(point: Vector3, half_extents: Vect
 		var lateral_fraction_a: float = absf(point_by_axis[wide_axis_a]) / maxf(half_extent_by_axis[wide_axis_a], 0.000001)
 		var lateral_fraction_b: float = absf(point_by_axis[wide_axis_b]) / maxf(half_extent_by_axis[wide_axis_b], 0.000001)
 		var chosen_axis: int
-		if path_direction_local != Vector3.ZERO:
+		if wide_axis_a_vote_fraction >= 0.0:
+			## STAGE 22 UPDATE -- same rationale as chosen_wide_axis's
+			## own identical check above; MUST use the same >= 0.5
+			## threshold so chosen_axis == chosen_wide_axis holds
+			## whenever a vote fraction is supplied, preserving the
+			## corner-safety-blend precondition below exactly the way
+			## the path_direction_local branch already had to.
+			chosen_axis = wide_axis_a if wide_axis_a_vote_fraction >= 0.5 else wide_axis_b
+		elif path_direction_local != Vector3.ZERO:
 			## Path-direction-aware tie-break (see this function's own
 			## header comment for the Manifold repro this fixes) --
 			## whichever wide axis the tether travels LESS along is the

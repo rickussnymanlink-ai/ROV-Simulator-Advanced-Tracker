@@ -3424,3 +3424,205 @@ corridor could plausibly measure under ~0.05m. Whether/how STON's own
 eventual implementation (Stage 22 sections 3-7) re-derives these figures
 at runtime, versus reusing today's hardcoded 0.225m/0.05m readings, is
 not addressed by this step.
+
+---
+
+## Stage 22 Step 3 — STON-derived dense wide-axis vote IMPLEMENTED, TESTED (5-pass), SHIPPED — third OPEN ITEM #6 attempt, first NOT reverted (2026-08-11)
+
+**Safety tag `stage22-pre-implementation` created at the pre-change HEAD
+(`f4bb66f`) before any routing code was touched, per this task's own
+explicit instruction.** Full spec re-read (`LEG_TRACE_TRACKER_SPEC.md`
+Stage 22 sections 1-7, including the Steps 1-2 "BUILT AND RUN" block) before
+writing any code, confirming the implementation used the CONFIRMED
+0.1125m Theorem 3 spacing bound (min(0.225m thinnest single obstacle,
+0.7600m tightest non-joined obstacle-to-obstacle gap) / 2), not an assumed
+value.
+
+### What was actually implemented — a scoped, defensible translation of STON's mechanism, not a literal port
+
+**Not** the paper's literal point-obstacle-cloud model (section 7's own
+risk 1 — a genuine, unresolved 2D-to-3D derivation gap for Theorem 3's own
+triangle test — was correctly identified as unsolved by the design and is
+**still unsolved**, sidestepped rather than resolved, see below). **Not**
+a persistent, per-frame-varying `ROPE_POINT_COUNT`/dense global point set
+either (section 4/5's own "would need to become variable" proposal) —
+that would have required touching the distance-constraint sweep, catenary
+length-splitting, and every other `ROPE_POINT_COUNT`-indexed loop in this
+file, a far larger blast radius than this task's own 4-call-site scope
+allows for one session.
+
+**What was built instead, entirely inside the existing `_rope_points`
+architecture (array size/indexing completely unchanged):**
+
+1. **`_ston_wide_axis_vote_fraction(window_a_local, window_b_local,
+   half_extents, thin_axis) -> float`** (new static function, `tms.gd`,
+   placed immediately before `_closest_point_on_box_boundary_3d`) — dense-
+   samples a straight local window at spacing ≤
+   `WRAP_RELAXATION_MAX_SAMPLE_SPACING_METERS` (0.1125m, the CONFIRMED
+   Theorem 3 bound), asks EACH sample independently which wide axis it
+   locally prefers (the exact same per-point margin comparison
+   `_closest_point_on_box_boundary_3d`'s own pre-existing no-vote fallback
+   already used — reused, not reinvented), and returns the FRACTION of
+   samples preferring wide_axis_a. This is the actual mechanism swap: every
+   prior attempt (Item 8's persistent state, Stage 21's single local
+   tangent, and the "old global vector" baseline this branch was sitting
+   on before this task) made the discrete pick from ONE measurement;
+   this makes it from a spatially-averaged MANY.
+2. **`_closest_point_on_box_boundary_3d` gains one new, purely ADDITIVE
+   trailing parameter** (`wide_axis_a_vote_fraction: float = -1.0`) —
+   `path_direction_local` (the existing `Vector3` parameter) is completely
+   untouched in type, position, and default. When the new parameter is
+   ≥ 0.0 it takes priority over `path_direction_local` for BOTH
+   `chosen_wide_axis` and `chosen_axis` (using the identical `>= 0.5`
+   threshold for both, preserving the `chosen_axis == chosen_wide_axis`
+   precondition the corner-safety-blend code depends on); when it's
+   omitted (default -1.0), behavior is 100% BIT-IDENTICAL to before this
+   task. This additive-only design was deliberate, not incidental: this
+   function has 5 OTHER call sites
+   (`_try_live_clearance_triggered_insertion`, `_first_exact_crossing_
+   in_leg`, `_bounded_plate_via_point_insertion`, `_compute_exit_point_3d`)
+   inside the discrete via-point-insertion machinery the standing rules
+   protect (same family as `_find_via_points`/`_first_crossing_in_segment`,
+   though not those two functions themselves) — an incompatible signature
+   change would have broken all 5; this cannot, by construction, since
+   none of them pass a 6th argument.
+3. **The 4 named call sites** (`_apply_segment_wrap_correction`,
+   `_apply_wrap_safety_pass`'s 3 shared sub-passes — point loop, margined-
+   segment loop, raw-surface-segment loop — and `_apply_wrap_correction_
+   to_curve`) **no longer compute or pass any shared per-member tie-break
+   direction at all**, per the design's own section 4 requirement. Each
+   now computes its own local vote fraction: the 3 segment-based sites
+   reuse their own already-computed `[t_min,t_max]` widened overlap
+   interval as the sampling window (no new geometry invented); the 2
+   point-based sites (`_apply_wrap_safety_pass`'s point loop,
+   `_apply_wrap_correction_to_curve`) build a window from the point's own
+   two real curve neighbors (`i-1`/`i+1`, always valid indices for those
+   loops' own ranges), bounded to the box's own largest half-extent on
+   each side so a far-away neighbor can't dilute the vote with irrelevant
+   samples.
+4. **SAFETY PROPERTY, verified by construction, not just tested:** the
+   vote fraction only ever selects WHICH of the two pre-existing,
+   independently boundary-safe candidate constructions
+   (`full_edge_point`/`fallback_point`, the SAME constructions this file's
+   own "SAFETY CONSTRAINT" precedent — `PLATE_EDGE_BLEND_HALF_WIDTH_RATIO`'s
+   own comment — already proved sit exactly on the box's real surface) gets
+   used. It never blends POSITIONS (that precedent already established
+   blending two different-face boundary points generally cuts through the
+   box's own interior) — only the discrete DECISION is smoothed, never the
+   geometry. This preserves the raw-surface hard-safety-net pass's own
+   "true last word... hard guarantee" unconditionally.
+5. **Two incidental, disclosed side effects, both documented in-place in
+   `tms.gd`, neither in this task's own named 4-call-site scope:**
+   `_leg_trace_contact_analysis` (a read-only diagnostic that calls the
+   shared `_compute_segment_wrap_correction` helper) now automatically
+   picks up the new mechanism too, since that helper computes its own vote
+   internally whenever `is_plate_like` — this makes the diagnostic MORE
+   faithful to the real pass, not less, and its own comment was updated to
+   say so. Conversely, the Stage 10 CSV-logging block inside
+   `_log_leg_trace_router` (a separate, independent REDUNDANT
+   recomputation, not a function call) was deliberately **NOT** updated —
+   its `chosen_wide_axis`/`path_along_wide_axis_a/b` CSV columns now
+   describe the OLD, superseded global-vector mechanism and are flagged
+   in-place as stale, not silently left to drift.
+
+### Five-pass verification — all 5 passed
+
+- **Pass 1 (build):** headless smoke test, clean load/quit, zero parse
+  errors, zero warnings.
+- **Pass 2 (adversarial recheck via independent method):** a from-scratch
+  Python reimplementation of `_ston_wide_axis_vote_fraction` (not copied
+  from the GDScript, re-derived from the same design description), run
+  against 5 synthetic scenarios. **Found a REAL, disclosed risk, not
+  dismissed:** for a sampling window running EXACTLY PARALLEL to a square
+  plate's own x=z tie diagonal (the (x−z) offset along the window is then
+  CONSTANT for every sample), roughly half the dense samples flip their
+  vote SIMULTANEOUSLY as the crossing eps crosses zero, instead of
+  independently — a large (0.52-0.57) single-step jump in vote_fraction,
+  confirmed to persist at both the whole-plate-diagonal scale AND the
+  realistic per-segment (~0.45m) scale for this repro's own tether
+  length. This is disturbing specifically because the Stage 21/Item 8
+  persistent-tie repro is ITSELF constructed with equal x/z displacement
+  — i.e. close to this exact degenerate alignment. Explicitly flagged as
+  NOT decidable from the synthetic Python model alone and requiring direct
+  confirmation against the real engine (Pass 3/4), not assumed safe.
+  Spacing-bound (≤0.1125m), sample-count-never-explodes, deterministic-
+  tie-resolves-to-A, and no-divide-by-zero properties were also
+  independently confirmed.
+- **Pass 3 (regression battery, non-tie scenarios):** headless smoke test
+  (repeat); plain `--rope-test` (open water, no obstacle) — stable,
+  `max_jitter_seen=0.0039`; `--rope-test` with a current-flip interval —
+  stable aside from the SAME pre-existing reseed-triggered jitter spike
+  this scenario already produces regardless of Stage 22 (no obstacle
+  interaction at all, confirms general rope simulation untouched); the 3
+  `--tether-test` scenarios (debounce, pay-out-cap, winch-recovery) — all
+  `RESULT=PASS`/`RESULT=DOCKED`, unchanged; and, most directly relevant,
+  the exact Stage 21 log's own **far-from-anchor dead-center crossing**
+  scenario (`--rope-test-obstacle --rope-test-obstacle-target=manifold-
+  topframe --rope-test-obstacle-slack=5`) — settled `max_kink_angle_deg=
+  26.9°`, `detour_length=108.0862`, `OBSTACLE_RESULT=PASS
+  min_clearance_seen=0.6673 ever_penetrated=false` — **EXACTLY matching**
+  the figure that entry's own table reported as identical across BOTH the
+  old global-vector baseline AND Stage 21's own local-tangent variant, now
+  a third independent confirmation of the same number.
+- **Pass 4 (real-world persistent-tie repro, mandatory):**
+  `--rope-test --rope-test-offset=2.0,8.34375,2.0 --rope-test-slack=3
+  --rope-test-duration=15 --tether-debug`, TMS TopFrameCollision, the same
+  constructed geometric tie both Item 8 and Stage 21 failed against.
+  **Settled `kink_angle_deg=74.8°`** (ties the BEFORE baseline exactly;
+  Stage 21 made this 129.6°, worse) **and flip-rate 0.0000 (0/1807
+  transitions)** (ties the BEFORE baseline's 0.00 exactly; Stage 21 made
+  this 0.64, worse) — computed via the SAME dominant-axis-of-
+  `correction_local` metric Stage 21's own entry used, filtered to TMS
+  TopFrameCollision's own `member_origin=(0, -21.6625, 20)`. `detour_
+  length=8.9312m`, identical to both prior runs. Zero warnings/errors,
+  zero `SEGMENT_SAFETY_CONFLICT_DEBUG` triggers, kink angle settled to a
+  flat line within ~1 sample (74.1° once, then 74.8° for the remaining 16
+  logged samples) — a clean, fast, non-oscillating convergence. **Despite
+  Pass 2's own disclosed theoretical risk being closely matched by this
+  repro's own geometry, the real engine did NOT exhibit the correlated-
+  flip failure mode** — every one of the 1808 logged corrections for this
+  member chose the same axis (dominant-Z), zero flips. Plausible reason,
+  not fully explained: the REAL per-frame window is built from actual
+  neighboring `_rope_points` under continuous distance-constraint/
+  reference-curve influence, not the idealized rigid parallel-shifted line
+  Pass 2's synthetic model swept — apparently sufficient to avoid landing
+  on the exact degenerate alignment in practice for this repro, but this
+  is an empirical observation from one repro, not a proof it can never
+  happen for a different geometry.
+- **Pass 5 (fresh audit):** every number above was independently
+  regenerated this session, not reused from an earlier run — a second
+  fresh headless smoke test (same 22/171 joined, 0.7600m/0.225m/0.1125m
+  obstacle-gap figures), a second fresh full re-run of the Pass 4 repro
+  (byte-identical `kink_angle_deg=74.8°`, `detour_length=8.9312`,
+  `safety_pass_engaged_count=112`, zero warnings, and a re-computed
+  flip-rate of exactly 0.0000 (0/1807) again, same 1808 total lines) — a
+  fully deterministic, reproducible result, consistent with a stateless,
+  purely-geometric mechanism with no RNG or timing dependence for this
+  scenario.
+
+### Verdict
+
+**Per this task's own explicit acceptance framing ("Stage 22 must not
+repeat that regression") — PASSED, not reverted, first of three OPEN ITEM
+#6 attempts to survive its own mandatory Pass 4.** Neither metric
+regressed (both tied their BEFORE baseline exactly); the mandatory bar
+("neither may regress") is met. **Stated plainly, not oversold: this
+result TIES the pre-existing baseline for this specific repro, it does
+not demonstrably IMPROVE on it** — the real value this task delivers is
+architectural, not this one number: the discrete, single-measurement tie-
+break class of bug both Item 8 and Stage 21 independently fell into no
+longer exists in the 4 live call sites (replaced by a spatially-averaged
+vote), even though this particular repro's own settled shape happens to
+land in the same place either way. Whether a DIFFERENT crossing geometry
+exists where the new mechanism outperforms (or underperforms) the old
+global-vector baseline was not tested this task — only the one mandated
+repro plus the Stage 21 log's own second (non-tie) scenario were run.
+
+### Commit
+
+`tms.gd` only (272 insertions / 66 deletions net across this task's own
+edits — see the commit's own diff for the exact figure). `hud_telemetry.gd`
+(pre-existing, unrelated) left unstaged. No live_flight CSVs, launch.bat,
+or `assets/rov_model/` touched. `_find_via_points`/`_first_crossing_in_
+segment` confirmed untouched by a full diff grep before commit (only
+mentioned by name inside new comments, never in modified code).
