@@ -3736,3 +3736,65 @@ shared `_compute_segment_wrap_correction` helper), or (b) rename/re-
 document the affected CSV columns as `legacy_chosen_wide_axis` (or similar)
 to make the staleness self-evident to anyone reading the schema, rather
 than silently assuming current relevance forever.
+
+---
+
+## TOOLING — Item #6 live-flight-test HUD diagnostics (2026-08-11)
+
+**Not a finding — logging what was added, per this task's own instruction.**
+Picks up two threads: OPEN ITEM #6's own live-flight-guidance need for a
+visible vote_fraction/jump signal while flying, and the tracked follow-up
+immediately above (stale Stage 10 CSV columns).
+
+**tms.gd, additive only, `_find_via_points`/`_first_crossing_in_segment`
+untouched:**
+- `_live_wide_axis_vote_fraction_by_member` / `_live_wide_axis_selected_
+  side_by_member` (Dictionary, keyed by member name) — the REAL `wide_
+  axis_a_vote_fraction` each of the 4 live wrap-correction call sites
+  already computes (the eased pass and the three `_apply_wrap_safety_
+  pass` loops), stashed via one additive line at each site right after it
+  computes its own vote, plus a new read-only classifier (`_ston_wide_
+  axis_selected_side`, next to `_ston_wide_axis_vote_fraction`) that
+  reports which of `_closest_point_on_box_boundary_3d`'s own FULL_EDGE/
+  BLEND/FALLBACK candidates the live geometry currently lands on. Always
+  on, not gated by `_leg_trace_logging`.
+- `_live_kink_angle_deg` — always-on raw max-kink, updated once per
+  `_simulate_rope()` frame, a standalone copy of the same formula hud_
+  telemetry.gd's own (leg-trace-gated) kink smoothing already uses.
+- `_leg_trace_live_converged` / `_leg_trace_live_oscillation_by_member` —
+  the SAME `converged` local `_log_leg_trace` already computed, plus a new
+  per-member oscillation flag (converged AND this member's own live
+  `kink_angle_delta_deg` exceeds 1.0°). These two genuinely only update
+  while the leg-trace tracker is running (`_log_leg_trace`'s own early-
+  return), same as `_leg_trace_live_clearance_meters` before them.
+- **Resolves the tracked follow-up above:** `_log_leg_trace_router`'s CSV/
+  console row now ALSO logs real `wide_axis_a_vote_fraction`/`wide_axis_a_
+  vote_fraction_delta`/`wide_axis_selected_side` (read from the always-on
+  dicts above, not recomputed a third way), appended as 3 new trailing CSV
+  columns (145 total, up from 142) rather than replacing the old `chosen_
+  wide_axis`/`path_along_wide_axis_a`/`path_along_wide_axis_b` — those stay
+  in place, still stale, so no prior session's CSV column-index tooling
+  breaks; option (a) from this entry's own "Recommended resolution" is
+  effectively done, option (b) (renaming the old columns) was left alone.
+
+**hud_telemetry.gd, FLIGHT DATA box:** new VOTE / SIDE / VOTE Δ / TIE PROX /
+KINK (live) / CONVERGED / OSC / FRAME lines, reading the tms.gd state
+above. VOTE Δ is this script's OWN frame-to-frame diff (independent of
+tms.gd's CSV-only per-leg_id copy), reset on a `live_member` switch,
+flagged with a `*** JUMP ***` tag and a whole-panel font-color flash
+(`TURNS_DANGER_COLOR`) when `|delta| > 0.3` — the threshold sized below
+Pass 2's own disclosed 0.52-0.57 jump range. The panel (and its label) grew
+from 12–250/34–232 to 12–380/34–360 to fit, per the earlier layout task's
+own accommodation; no font size or spacing was compressed.
+
+**Verification:** headless smoke test (plain `--quit`) — clean, 0 script/
+parse errors. `--rope-test --rope-test-obstacle --rope-test-obstacle-
+target=manifold-topframe --leg-trace` — real `member_id=ManifoldStructure`
+rows with real `wide_axis_a_vote_fraction`/`wide_axis_selected_side=
+FULL_EDGE` values, 0 script errors. Same scenario with `--leg-trace-csv=`
+— header and data rows both counted at 145 columns (no drift), last 3
+columns confirmed as the new fields with sane values (`-1.000000,nan,N/A`
+for an unbound leg; `0.000000,0.000000,FULL_EDGE` for a bound one). No true
+visual screenshot of the HUD box itself — screenshot automation is
+unreliable in this environment; Snyman's own next live flight is the real
+confirmation.

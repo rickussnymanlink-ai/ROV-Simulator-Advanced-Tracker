@@ -1387,6 +1387,82 @@ var _leg_trace_kink_history: Dictionary = {}
 ## there is no oscillation-window history here -- only the delta.
 var _leg_trace_prev_leg_allocated_length: Dictionary = {}
 var _leg_trace_prev_leg_allocated_length_frame_index: Dictionary = {}
+## Item #6 live-flight-test HUD diagnostics (2026-08-11) -- vote_fraction/
+## selected-side, exposed for hud_telemetry.gd's own FLIGHT DATA box
+## (that panel's own layout task already made room for this) and to fix
+## the stale Stage 10 CSV columns (see _leg_trace_csv_header_string's own
+## comment). Populated ADDITIVELY, read-only, at the exact point each of
+## the 4 live wrap-correction call sites (the eased pass in
+## _apply_segment_wrap_correction/_compute_segment_wrap_correction, and
+## the three loops inside _apply_wrap_safety_pass -- see each site's own
+## inline comment for the exact insertion point) already computes
+## wide_axis_a_vote_fraction for a plate-like member, via a NEW static
+## helper (_ston_wide_axis_selected_side, added right after _ston_wide_
+## axis_vote_fraction) that classifies the SAME margin/threshold/blend
+## decision _closest_point_on_box_boundary_3d already makes internally --
+## reads that function's own inputs, calls nothing, changes nothing.
+## Keyed by member name (not global), same "look up whichever member
+## live_clearance_member_name currently reports" pattern the rest of
+## this HUD-facing state already uses. Last-write-wins within a frame
+## when more than one pass touches the same member this frame -- the raw
+## safety-net loop (the last of the three _apply_wrap_safety_pass loops,
+## itself this file's own documented "true last word... hard guarantee")
+## runs last among the three, so a member touched by more than one pass
+## ends up showing that pass's own reading, the most authoritative one
+## anyway. Deliberately NOT "_leg_trace_"-prefixed and NOT gated by
+## _leg_trace_logging/_leg_trace_csv_file -- these correction passes run
+## every frame regardless of that flag (unlike the CSV/console tracer
+## below), same "always-on" naming convention live_clearance_meters
+## itself already uses for exactly this reason.
+var _live_wide_axis_vote_fraction_by_member: Dictionary = {}
+var _live_wide_axis_selected_side_by_member: Dictionary = {}
+## Item #6 -- raw (unsmoothed), always-on instantaneous max kink angle
+## across the live rope this frame, updated unconditionally once per
+## _simulate_rope() call. Byte-for-byte the SAME formula hud_telemetry.
+## gd's own kink_raw_max_deg local (_update_leg_trace_status_readout)
+## already computes redundantly from _rope_points -- NOT read from
+## there, since that copy is itself gated on the leg-trace tracker being
+## active (see that function's own comment); this is a SEPARATE, always-
+## on copy so the live-flight HUD field works whether or not --leg-trace/
+## --leg-trace-csv= was passed this session. NAN before the first
+## _simulate_rope frame.
+var _live_kink_angle_deg: float = NAN
+## Item #6 -- converged flag and per-member oscillation flag, exposed
+## for the HUD. UNLIKE the vars above, these genuinely only update while
+## the leg-trace tracker itself is running -- both are sourced from
+## _log_leg_trace/_log_leg_trace_router, which early-return unless
+## _leg_trace_logging or _leg_trace_csv_file is set (see _log_leg_trace's
+## own first line) -- so, like _leg_trace_live_clearance_meters before
+## them, these keep the "_leg_trace_" prefix to disclose that gating
+## honestly rather than implying an always-on guarantee they can't keep.
+## _leg_trace_live_converged is the SAME `converged` local _log_leg_trace
+## already computes (see that var's own comment there for the "redundant,
+## read-only would-be-correction analysis" it represents) -- not
+## recomputed a second way, just additionally stashed. oscillation is
+## defined per this task's own brief: converged this frame, AND this
+## member's own live kink_angle_delta_deg (already computed in
+## _log_leg_trace_router, Stage 6) exceeds the threshold below --
+## i.e. the safety-pass analysis considers the rope settled, yet this
+## member's own kink angle is still visibly moving frame to frame.
+var _leg_trace_live_converged: bool = false
+var _leg_trace_live_oscillation_by_member: Dictionary = {}
+## Threshold picked to sit comfortably above ordinary frame-to-frame
+## floating-point/solver noise (sub-0.1deg on a settled rope, confirmed
+## by eye against existing kink_angle_delta_deg CSV columns from past
+## sessions) while still catching a real, visible multi-degree wobble --
+## not derived from a formal bound the way WRAP_RELAXATION_MAX_SAMPLE_
+## SPACING_METERS was, since no equivalent theorem exists for this
+## question; disclosed as a judgment call, not a proven bound.
+const LEG_TRACE_OSCILLATION_KINK_DELTA_THRESHOLD_DEG: float = 1.0
+## Item #6 -- wide_axis_a_vote_fraction's own frame-to-frame delta, CSV/
+## console column only (the HUD computes its own delta client-side from
+## the always-on _live_wide_axis_vote_fraction_by_member above -- see
+## hud_telemetry.gd's own comment for why). Same "keyed by leg_id,
+## gap-checked via LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES, never explicitly
+## pruned" pattern _leg_trace_prev_kink_angle_deg/_leg_trace_prev_kink_
+## frame_index above already establish.
+var _leg_trace_prev_wide_axis_vote_fraction: Dictionary = {}
+var _leg_trace_prev_wide_axis_vote_fraction_frame_index: Dictionary = {}
 ## LEG_TRACE_TRACKER_SPEC.md Stage 13, Item 2 -- tms_winch_speed's own
 ## REELING_IN-state rate. Mirrors rov_controller.gd's own
 ## TETHER_REEL_RATE_METERS_PER_SEC (a plain const there, not an
@@ -1983,7 +2059,22 @@ func _leg_trace_csv_header_string() -> String:
 	## column's own fixed index shifts for any prior session's analysis
 	## tooling. See _log_leg_trace_router's own computation site (right
 	## after kink_angle_deg) for the full design rationale.
-	return base_header + "," + ",".join(per_member_header_columns) + "," + ",".join(per_member_segment_header_columns) + ",live_segment_clearance_meters,live_segment_clearance_member_name,live_segment_clearance_segment_index,miter_extension_meters,miter_adjusted_clearance_meters,miter_crosses_zero"
+	##
+	## Item #6 live-flight-test HUD diagnostics (2026-08-11) --
+	## wide_axis_a_vote_fraction/wide_axis_a_vote_fraction_delta/
+	## wide_axis_selected_side. FIXES the stale Stage 10 columns above
+	## (chosen_wide_axis/path_along_wide_axis_a/path_along_wide_axis_b --
+	## see that block's own "STAGE 22 DISCLOSED LIMITATION" comment in
+	## _log_leg_trace_router, which flagged these as no longer describing
+	## what the live routing actually does since Stage 22's dense-vote
+	## mechanism replaced the old shared-direction tie-break). The old
+	## columns are left in place, unrenamed -- removing/renaming an
+	## existing CSV column would break any prior session's own analysis
+	## tooling column-index assumptions, same reasoning the miter-joint
+	## columns' own append-only placement already established -- these
+	## new ones are the columns to actually trust going forward. Also
+	## appended at the very end for the same reason.
+	return base_header + "," + ",".join(per_member_header_columns) + "," + ",".join(per_member_segment_header_columns) + ",live_segment_clearance_meters,live_segment_clearance_member_name,live_segment_clearance_segment_index,miter_extension_meters,miter_adjusted_clearance_meters,miter_crosses_zero,wide_axis_a_vote_fraction,wide_axis_a_vote_fraction_delta,wide_axis_selected_side"
 
 
 ## Runtime keyboard toggle for the leg-trace tracker (toggle_leg_trace_
@@ -3667,6 +3758,22 @@ func _simulate_rope(anchor: Vector3, end: Vector3, total_length: float, direct_d
 
 	_apply_structure_collision()
 
+	## Item #6 live-flight-test HUD diagnostics (2026-08-11) -- see
+	## _live_kink_angle_deg's own header comment for why this is a
+	## separate, always-on copy of hud_telemetry.gd's own kink_raw_max_
+	## deg formula rather than a read of that gated copy. Placed here
+	## (after _apply_structure_collision, before the leg-trace block
+	## below) so it reflects THIS frame's fully-settled _rope_points,
+	## same as everything the leg-trace block below reads.
+	var live_kink_raw_max_deg: float = 0.0
+	for live_kink_i in range(1, ROPE_POINT_COUNT - 1):
+		var live_kink_seg_in: Vector3 = _rope_points[live_kink_i] - _rope_points[live_kink_i - 1]
+		var live_kink_seg_out: Vector3 = _rope_points[live_kink_i + 1] - _rope_points[live_kink_i]
+		if live_kink_seg_in.length() < 0.0001 or live_kink_seg_out.length() < 0.0001:
+			continue
+		live_kink_raw_max_deg = maxf(live_kink_raw_max_deg, rad_to_deg(live_kink_seg_in.angle_to(live_kink_seg_out)))
+	_live_kink_angle_deg = live_kink_raw_max_deg
+
 	## LEG_TRACE_TRACKER_SPEC.md Stage 1 -- see _log_leg_trace's own header
 	## comment. default_obstacle (this frame's LOCAL result, not the
 	## _default_taut_result member var, which is blanked to {} whenever
@@ -3883,6 +3990,8 @@ func _log_leg_trace(anchor: Vector3, end: Vector3, total_length: float, default_
 	## isn't observable from outside -- see hit_iteration_cap below).
 	var max_correction_this_iteration: float = _leg_trace_max_would_be_correction(wrap_candidates)
 	var converged: bool = max_correction_this_iteration < LEG_TRACE_CONVERGENCE_EPSILON_METERS
+	## Item #6 -- see _leg_trace_live_converged's own header comment.
+	_leg_trace_live_converged = converged
 	## hit_iteration_cap -- GENUINELY NOT OBSERVABLE from outside
 	## _apply_wrap_safety_pass without editing that function's own body to
 	## record its final safety_iteration count/exit reason, which the
@@ -5134,6 +5243,42 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				hist_max = maxf(hist_max, hist_v)
 			kink_angle_oscillation_range_deg = hist_max - hist_min
 
+		## Item #6 live-flight-test HUD diagnostics (2026-08-11) --
+		## oscillation flag, per this task's own definition: the safety-
+		## pass analysis considers the rope settled (converged, computed
+		## once per frame above this function, in _log_leg_trace) AND
+		## THIS member's own live kink_angle_delta_deg (just computed
+		## above) is still moving more than a small-noise amount. member_id
+		## == "NONE" (the final leg to the pinned END, bound to no member)
+		## is skipped, same as every other member-scoped field in this row.
+		if is_driving and member_id != "NONE" and not is_nan(kink_angle_delta_deg):
+			_leg_trace_live_oscillation_by_member[member_id] = converged and absf(kink_angle_delta_deg) > LEG_TRACE_OSCILLATION_KINK_DELTA_THRESHOLD_DEG
+
+		## Item #6 -- vote_fraction/selected_side/vote_fraction_delta CSV/
+		## console columns, FIXING the stale Stage 10 chosen_wide_axis/
+		## path_along_wide_axis_a/b block above (see _leg_trace_csv_header_
+		## string's own comment). Read from _live_wide_axis_vote_fraction_
+		## by_member/_live_wide_axis_selected_side_by_member -- already
+		## freshly populated THIS frame by the real correction passes
+		## (_apply_segment_wrap_correction/_apply_wrap_safety_pass, both
+		## called earlier in _simulate_rope, before _log_leg_trace runs),
+		## not recomputed a third way. -1.0/"N/A" sentinel when this
+		## member wasn't actually touched by any correction pass this
+		## frame (e.g. comfortably clear, nothing to correct) -- same
+		## "distinct absence, not a fabricated reading" convention every
+		## other NAN/"NONE" sentinel in this function already follows.
+		var vote_fraction: float = float(_live_wide_axis_vote_fraction_by_member.get(member_id, -1.0))
+		var wide_axis_selected_side: String = String(_live_wide_axis_selected_side_by_member.get(member_id, "N/A"))
+		var vote_fraction_delta: float = NAN
+		if vote_fraction >= 0.0:
+			if _leg_trace_prev_wide_axis_vote_fraction.has(leg_id):
+				var prev_vote: float = float(_leg_trace_prev_wide_axis_vote_fraction[leg_id])
+				var prev_vote_frame: int = int(_leg_trace_prev_wide_axis_vote_fraction_frame_index[leg_id])
+				if prev_vote >= 0.0 and (frame_index - prev_vote_frame) <= LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES:
+					vote_fraction_delta = vote_fraction - prev_vote
+			_leg_trace_prev_wide_axis_vote_fraction[leg_id] = vote_fraction
+			_leg_trace_prev_wide_axis_vote_fraction_frame_index[leg_id] = frame_index
+
 		var leg_straight_line_distance: float = polyline[i].distance_to(polyline[i + 1])
 		var leg_allocated_length: float = float(leg_lengths[i])
 		var tension_deficit: float = leg_allocated_length - leg_straight_line_distance
@@ -5191,7 +5336,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			leg_trace_per_member_segment_csv_parts.append("%.6f" % leg_trace_row_segment_member_value)
 
 		if _leg_trace_logging:
-			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f kink_nearest_sample_index=%.0f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f kink_angle_delta_deg=%.4f kink_angle_oscillation_range_deg=%.4f hud_run_elapsed_seconds=%.4f live_clearance_meters=%.4f live_clearance_member_name=%s live_clearance_surface_meters=%.4f wide_axis_a_margin=%.4f wide_axis_b_margin=%.4f margin_difference=%.4f chosen_wide_axis=%s path_along_wide_axis_a=%.4f path_along_wide_axis_b=%.4f rov_position=(%.4f,%.4f,%.4f) rov_heading_deg=%.2f rov_pitch_deg=%.2f rov_roll_deg=%.2f tms_commanded_tether_length_meters=%.4f tms_payout_state=%s tms_winch_speed=%.4f margin_x=%.4f margin_y=%.4f margin_z=%.4f leg_allocated_length_delta=%.4f total_allocated_length_all_legs=%.4f length_conservation_error=%.4f hud_worst_clearance_meters=%.4f hud_worst_clearance_member=%s hud_worst_clearance_elapsed_seconds=%.4f kink_angle_deg_pre_substep=%.2f kink_angle_deg_post_substep=%.2f reseed_count=%d reseed_this_frame=%s would_be_chosen_wide_axis_with_hysteresis=%s command_line_args=%s %s live_segment_clearance_meters=%.4f live_segment_clearance_member_name=%s live_segment_clearance_segment_index=%d %s miter_extension_meters=%.4f miter_adjusted_clearance_meters=%.4f miter_crosses_zero=%s" % [
+			print("[LEG_TRACE] router=%s leg_id=%s frame_index=%d t=%.3fs current_strength=%.2f current_direction_degrees=%.1f rov_velocity=(%.4f,%.4f,%.4f) rov_velocity_mag=%.4f member_id=%s via_point_world=(%.4f,%.4f,%.4f) via_point_local=(%.4f,%.4f,%.4f) boundary_classification=%s penetration_depth_meters=%.4f leg_straight_line_distance=%.4f leg_allocated_length=%.4f tension_deficit=%.4f entry_angle_deg=%.2f departure_angle_deg=%.2f kink_angle_deg=%.2f kink_nearest_sample_index=%.0f collision_normal_dot=%.4f margin_to_threshold=%.4f physics_dt=%.4f solver_iteration_count=%d max_correction_this_iteration=%.4f converged=%s hit_iteration_cap=%s leg_correction_magnitude=%.4f correction_pre_safety_pass_magnitude=%.4f correction_safety_pass_magnitude=%.4f implicit_verlet_velocity=(%.4f,%.4f,%.4f) implicit_verlet_velocity_mag=%.4f tunneling_risk_displacement_meters=%.4f tunneling_risk_thinnest_dimension_meters=%.4f tunneling_risk_ratio=%.4f segment_residual_error_meters=%.4f segment_overstretch_pct=%.2f via_point_set_signature=%s insert_remove_reason=%s is_grace_bridging=%s grace_remaining_ms=%.1f contact_multiplicity=%.0f cumulative_correction_applied=(%.4f,%.4f,%.4f) cumulative_correction_applied_mag=%.4f position_delta=(%.4f,%.4f,%.4f) position_delta_mag=%.4f estimated_current_acceleration=(%.4f,%.4f,%.4f) estimated_current_acceleration_mag=%.4f kink_angle_delta_deg=%.4f kink_angle_oscillation_range_deg=%.4f hud_run_elapsed_seconds=%.4f live_clearance_meters=%.4f live_clearance_member_name=%s live_clearance_surface_meters=%.4f wide_axis_a_margin=%.4f wide_axis_b_margin=%.4f margin_difference=%.4f chosen_wide_axis=%s path_along_wide_axis_a=%.4f path_along_wide_axis_b=%.4f rov_position=(%.4f,%.4f,%.4f) rov_heading_deg=%.2f rov_pitch_deg=%.2f rov_roll_deg=%.2f tms_commanded_tether_length_meters=%.4f tms_payout_state=%s tms_winch_speed=%.4f margin_x=%.4f margin_y=%.4f margin_z=%.4f leg_allocated_length_delta=%.4f total_allocated_length_all_legs=%.4f length_conservation_error=%.4f hud_worst_clearance_meters=%.4f hud_worst_clearance_member=%s hud_worst_clearance_elapsed_seconds=%.4f kink_angle_deg_pre_substep=%.2f kink_angle_deg_post_substep=%.2f reseed_count=%d reseed_this_frame=%s would_be_chosen_wide_axis_with_hysteresis=%s command_line_args=%s %s live_segment_clearance_meters=%.4f live_segment_clearance_member_name=%s live_segment_clearance_segment_index=%d %s miter_extension_meters=%.4f miter_adjusted_clearance_meters=%.4f miter_crosses_zero=%s wide_axis_a_vote_fraction=%.4f wide_axis_a_vote_fraction_delta=%.4f wide_axis_selected_side=%s" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -5220,6 +5365,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				_leg_trace_live_segment_clearance_meters, _leg_trace_live_segment_clearance_member_name, _leg_trace_live_segment_clearance_segment_index,
 				" ".join(leg_trace_per_member_segment_console_parts),
 				miter_extension_meters, miter_adjusted_clearance_meters, miter_crosses_zero,
+				vote_fraction, vote_fraction_delta, wide_axis_selected_side,
 			])
 			## [TENSION_STARVATION] -- LEG_TRACE_TRACKER_SPEC.md Stage 2's own
 			## "impossible to miss even skimming console output" tagged
@@ -5267,7 +5413,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			## field needs no change -- only the argument substituted into it
 			## does.
 			var leg_trace_command_line_args_csv_field: String = "\"%s\"" % command_line_args.replace("\"", "\"\"")
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s,%s,%.6f,%s,%d,%.6f,%.6f,%s" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s,%s,%.6f,%s,%d,%.6f,%.6f,%s,%.6f,%.6f,%s" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -5296,6 +5442,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				",".join(leg_trace_per_member_segment_csv_parts),
 				_leg_trace_live_segment_clearance_meters, _leg_trace_live_segment_clearance_member_name, _leg_trace_live_segment_clearance_segment_index,
 				miter_extension_meters, miter_adjusted_clearance_meters, miter_crosses_zero,
+				vote_fraction, vote_fraction_delta, wide_axis_selected_side,
 			])
 			_leg_trace_csv_file.flush()
 
@@ -7261,7 +7408,13 @@ static func _compute_segment_wrap_correction(seg_a_local: Vector3, seg_b_local: 
 		var ease_factor: float = clampf(correction_local.length() / ease_depth_meters, 0.0, 1.0)
 		correction_local *= ease_factor
 
-	return {"hit": true, "correction": correction_local}
+	## Item #6 -- additive return keys, read by _apply_segment_wrap_
+	## correction below to stash into the always-on _live_wide_axis_*_by_
+	## member dicts (this function is static, so it cannot write instance
+	## state itself). Existing "hit"/"correction" keys and every existing
+	## caller reading only those two are unaffected.
+	var wide_axis_selected_side: String = _ston_wide_axis_selected_side(closest_on_segment_local, margined_half_extents, is_plate_like, thin_axis, wide_axis_a_vote_fraction) if is_plate_like else "N/A"
+	return {"hit": true, "correction": correction_local, "wide_axis_a_vote_fraction": wide_axis_a_vote_fraction, "wide_axis_selected_side": wide_axis_selected_side}
 
 
 func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
@@ -7322,6 +7475,12 @@ func _apply_segment_wrap_correction(candidates: Array[Dictionary]) -> void:
 			var result: Dictionary = _compute_segment_wrap_correction(seg_a_local, seg_b_local, expanded_half_extents, half_extents, tether_tube_radius + ROPE_VISUAL_STANDOFF_METERS, segment_correction_ease_by_depth, SEGMENT_CORRECTION_EASE_DEPTH_METERS, member["is_plate_like"], member["thin_axis"], Vector3.ZERO)
 			if not result["hit"]:
 				continue
+
+			## Item #6 -- see _compute_segment_wrap_correction's own
+			## comment for why these two extra keys exist on its return.
+			if member["is_plate_like"]:
+				_live_wide_axis_vote_fraction_by_member[member["name"]] = result["wide_axis_a_vote_fraction"]
+				_live_wide_axis_selected_side_by_member[member["name"]] = result["wide_axis_selected_side"]
 
 			var correction_local: Vector3 = result["correction"]
 			if correction_local.length() < 0.00001:
@@ -7649,6 +7808,15 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if member["is_plate_like"]:
 					wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(window_a_local, window_b_local, margined_half_extents, member["thin_axis"])
 				var via_local: Vector3 = _closest_point_on_box_boundary_3d(point_local, margined_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, wide_axis_a_vote_fraction)
+				## Item #6 -- see _live_wide_axis_vote_fraction_by_member's
+				## own header comment for why this is stashed here (this is
+				## the LIVE rope's own point-loop, unlike the near-identical
+				## block in _apply_wrap_correction_to_curve below, which
+				## operates on the reference curve and is deliberately left
+				## unstashed -- the HUD wants what's actually rendered).
+				if member["is_plate_like"]:
+					_live_wide_axis_vote_fraction_by_member[member["name"]] = wide_axis_a_vote_fraction
+					_live_wide_axis_selected_side_by_member[member["name"]] = _ston_wide_axis_selected_side(point_local, margined_half_extents, true, member["thin_axis"], wide_axis_a_vote_fraction)
 				var correction_local: Vector3 = via_local - point_local
 				if correction_local.length() < 0.00001:
 					continue
@@ -7776,6 +7944,11 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if member["is_plate_like"]:
 					seg_wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(seg_a_local + seg_dir_local * t_min, seg_a_local + seg_dir_local * t_max, seg_margined_half_extents, member["thin_axis"])
 				var seg_via_local: Vector3 = _closest_point_on_box_boundary_3d(closest_on_segment_local, seg_margined_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, seg_wide_axis_a_vote_fraction)
+				## Item #6 -- see _live_wide_axis_vote_fraction_by_member's
+				## own header comment for why this is stashed here.
+				if member["is_plate_like"]:
+					_live_wide_axis_vote_fraction_by_member[member["name"]] = seg_wide_axis_a_vote_fraction
+					_live_wide_axis_selected_side_by_member[member["name"]] = _ston_wide_axis_selected_side(closest_on_segment_local, seg_margined_half_extents, true, member["thin_axis"], seg_wide_axis_a_vote_fraction)
 				var seg_correction_local: Vector3 = seg_via_local - closest_on_segment_local
 				if seg_correction_local.length() < 0.00001:
 					continue
@@ -8013,6 +8186,16 @@ func _apply_wrap_safety_pass(candidates: Array[Dictionary]) -> void:
 				if member["is_plate_like"]:
 					raw_wide_axis_a_vote_fraction = _ston_wide_axis_vote_fraction(raw_seg_a_local + raw_dir_local * raw_t_min, raw_seg_a_local + raw_dir_local * raw_t_max, raw_half_extents, member["thin_axis"])
 				var raw_via_local: Vector3 = _closest_point_on_box_boundary_3d(raw_closest_on_segment_local, raw_half_extents, member["is_plate_like"], member["thin_axis"], Vector3.ZERO, raw_wide_axis_a_vote_fraction)
+				## Item #6 -- see _live_wide_axis_vote_fraction_by_member's
+				## own header comment for why this is stashed here (this is
+				## the "true last word... hard guarantee" pass, so it runs
+				## last among the three _apply_wrap_safety_pass loops and
+				## its own reading wins the last-write-wins convention that
+				## comment describes for a member touched by more than one
+				## loop this frame).
+				if member["is_plate_like"]:
+					_live_wide_axis_vote_fraction_by_member[member["name"]] = raw_wide_axis_a_vote_fraction
+					_live_wide_axis_selected_side_by_member[member["name"]] = _ston_wide_axis_selected_side(raw_closest_on_segment_local, raw_half_extents, true, member["thin_axis"], raw_wide_axis_a_vote_fraction)
 				var raw_correction_local: Vector3 = raw_via_local - raw_closest_on_segment_local
 				if raw_correction_local.length() < 0.00001:
 					continue
@@ -8485,6 +8668,50 @@ static func _ston_wide_axis_vote_fraction(window_a_local: Vector3, window_b_loca
 		if margin_a <= margin_b:
 			votes_for_a += 1.0
 	return votes_for_a / float(sample_count)
+
+## Item #6 live-flight-test HUD diagnostics (2026-08-11) -- read-only
+## classification mirroring _closest_point_on_box_boundary_3d's own
+## FULL_EDGE / BLEND / FALLBACK three-way split (see that function's own
+## SAFETY CONSTRAINT comment for the corner_point blend this reproduces).
+## Takes exactly the inputs a live call site already has in scope at the
+## point it calls _ston_wide_axis_vote_fraction/_closest_point_on_box_
+## boundary_3d, reproduces that function's own chosen_wide_axis/chosen_
+## wide_margin/threshold/blend_half_width path, and returns which
+## candidate it lands on -- for diagnostic/HUD display only. Calls
+## nothing, mutates nothing, never fed back into any correction.
+##
+## Only valid for wide_axis_a_vote_fraction >= 0.0 (a real vote was
+## supplied) -- every live call site on the Stage 22 path always supplies
+## one for a plate-like member (see that parameter's own header comment
+## above _closest_point_on_box_boundary_3d), which is also exactly the
+## case where that function's own chosen_axis == chosen_wide_axis
+## invariant holds (its own comment: "MUST use the same >= 0.5 threshold
+## so chosen_axis == chosen_wide_axis holds whenever a vote fraction is
+## supplied") -- so this helper can skip reproducing the separate
+## chosen_axis != chosen_wide_axis early-return branch that function
+## only takes when NO vote fraction was supplied.
+static func _ston_wide_axis_selected_side(point_local: Vector3, half_extents: Vector3, is_plate_like: bool, thin_axis: int, wide_axis_a_vote_fraction: float) -> String:
+	if not is_plate_like or wide_axis_a_vote_fraction < 0.0:
+		return "N/A"
+	var wide_axis_a: int = (thin_axis + 1) % 3
+	var wide_axis_b: int = (thin_axis + 2) % 3
+	var point_by_axis: PackedFloat32Array = PackedFloat32Array([point_local.x, point_local.y, point_local.z])
+	var half_extent_by_axis: PackedFloat32Array = PackedFloat32Array([half_extents.x, half_extents.y, half_extents.z])
+	var margin_by_axis: PackedFloat32Array = PackedFloat32Array([
+		half_extent_by_axis[0] - absf(point_by_axis[0]),
+		half_extent_by_axis[1] - absf(point_by_axis[1]),
+		half_extent_by_axis[2] - absf(point_by_axis[2]),
+	])
+	var chosen_wide_axis: int = wide_axis_a if wide_axis_a_vote_fraction >= 0.5 else wide_axis_b
+	var chosen_wide_margin: float = minf(margin_by_axis[wide_axis_a], margin_by_axis[wide_axis_b])
+	var thin_half_extent: float = half_extent_by_axis[thin_axis]
+	var threshold: float = thin_half_extent * PLATE_EDGE_ROUTE_MAX_RATIO
+	var blend_half_width: float = minf(thin_half_extent * PLATE_EDGE_BLEND_HALF_WIDTH_RATIO, threshold)
+	if chosen_wide_margin <= threshold - blend_half_width:
+		return "FULL_EDGE"
+	if chosen_wide_margin >= threshold + blend_half_width:
+		return "FALLBACK"
+	return "BLEND"
 
 ## path_direction_local (Manifold dead-center/off-center "clips/kinks
 ## despite WRAP: ACTIVE" investigation, tether-hard-pivot, 2026-07-21):

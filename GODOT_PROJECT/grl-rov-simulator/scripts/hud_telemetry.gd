@@ -188,6 +188,27 @@ var _turns_dot_color: Color = TURNS_OK_COLOR
 const KINK_SMOOTHING_TAU_SECONDS: float = 1.0
 var _smoothed_kink_angle_deg: float = 0.0
 
+## Item #6 live-flight-test HUD diagnostics (2026-08-11) -- this script's
+## own frame-to-frame vote_fraction history, for the VOTE Δ field in
+## _update_diagnostics_panel. Independent of tms.gd's own CSV-only delta
+## (keyed by leg_id there -- see _leg_trace_prev_wide_axis_vote_fraction's
+## own comment in tms.gd for why that copy exists separately): this one
+## is keyed by whichever member live_clearance_member_name currently
+## reports, reset whenever that member itself changes (a member SWITCH
+## must never read as a fake vote-fraction jump). NAN/"" until the first
+## real reading.
+var _prev_vote_fraction: float = NAN
+var _prev_vote_fraction_member: String = ""
+## Pass 2's own disclosed jump range (0.52-0.57) was the direct trigger
+## for this task -- 0.3 sits comfortably below that observed range while
+## still well above the ordinary frame-to-frame drift a slowly-moving
+## tie zone produces (see _ston_wide_axis_vote_fraction's own header
+## comment in tms.gd: it's a spatial AVERAGE over many samples, which by
+## construction changes smoothly as geometry moves smoothly -- a jump
+## this large in one frame is the anomaly the investigation is chasing,
+## not normal signal).
+const VOTE_FRACTION_JUMP_THRESHOLD: float = 0.3
+
 ## Diagnostic-panel Phase 1 -- the "visible" (actually-routed) tether
 ## length, shared between _update_wrap_status_readout's own existing
 ## ROUTE/STRAIGHT line and the new diagnostics panel's TETHER line, set
@@ -652,7 +673,7 @@ func _update_taut_solver_mode_readout() -> void:
 ## two flags are independent (console-only, CSV-only, or both are all
 ## real, valid combinations) and using only one would silently mislabel
 ## a CSV-only session as "OFF" while it was actively writing.
-## "(98 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 16 header
+## "(101 cols)" is the current LEG_TRACE_TRACKER_SPEC.md Stage 16 header
 ## column count -- a literal, not derived from tms.gd's own header
 ## string (adding a queryable accessor there was judged out of scope
 ## for a purely-additive HUD display task) -- update this literal by
@@ -665,10 +686,14 @@ func _update_taut_solver_mode_readout() -> void:
 ## clearance_meters/member/elapsed_seconds) -> 92 (Stage 15: kink_
 ## nearest_sample_index) -> 98 (Stage 16 Items 1/2/5/6: kink_angle_deg_
 ## pre_substep/post_substep, reseed_count/reseed_this_frame, would_be_
-## chosen_wide_axis_with_hysteresis, command_line_args). Kept in sync
-## THIS time (see Stage 15's own comment above for the 88-cols staleness
-## this exact literal was found with before) -- updated in the same
-## task that changed the real count, not left for a future fix.
+## chosen_wide_axis_with_hysteresis, command_line_args) -> 101 (Item #6
+## live-flight-test task, 2026-08-11: wide_axis_a_vote_fraction/wide_
+## axis_a_vote_fraction_delta/wide_axis_selected_side, appended to fix
+## the stale chosen_wide_axis/path_along_wide_axis_a/b columns -- see
+## tms.gd's own _leg_trace_csv_header_string comment). Kept in sync THIS
+## time (see Stage 15's own comment above for the 88-cols staleness this
+## exact literal was found with before) -- updated in the same task that
+## changed the real count, not left for a future fix.
 func _update_leg_trace_status_readout(delta: float) -> void:
 	var console_active: bool = _tms.get("_leg_trace_logging")
 	var csv_path: String = _tms.get("_leg_trace_csv_path")
@@ -711,7 +736,7 @@ func _update_leg_trace_status_readout(delta: float) -> void:
 		leg_trace_status_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
 		return
 
-	var status_line: String = "TRACKER: ACTIVE (98 cols)"
+	var status_line: String = "TRACKER: ACTIVE (101 cols)"
 	if csv_active:
 		leg_trace_status_label.text = "%s\n%s" % [status_line, csv_path]
 	else:
@@ -765,11 +790,201 @@ func _update_diagnostics_panel(delta: float) -> void:
 	var csv_active: bool = (_tms.get("_leg_trace_csv_path") as String) != ""
 	var kink_field: String = ("%.1f°" % _smoothed_kink_angle_deg) if (console_active or csv_active) else "--"
 
-	diagnostics_panel_label.text = "POS: %.1f, %.1f, %.1f\nMEMBER: %s\nCLEARANCE: %s\nCLEARANCE (SURF): %s\nTETHER: %s / %s\nKINK: %s\nFPS: %d  DT: %.1fms" % [
+	## TEMPORARY DEBUG LINE (2026-08-10, OPEN ITEM #6 live-flight guidance
+	## only -- Snyman's own next flight test decides whether this stays or
+	## gets stripped, NOT committed yet). Fully independent, redundant
+	## computation mirroring LEG_TRACE_TRACKER_SPEC.md Stage 10's own
+	## wide_axis_a/wide_axis_b/chosen_wide_axis formula (tms.gd's
+	## `_log_leg_trace_router`, itself mirroring `_closest_point_on_box_
+	## boundary_3d`'s own `is_plate_like` branch) -- reads ONLY already
+	## externally-readable tms.gd state (`_wrap_members`, `_rope_points`,
+	## `global_transform`), same "compute redundantly, touch no solver/
+	## routing code" rule Item 7's own smoothed-kink readout above already
+	## established. Zero new tms.gd state added; `_find_via_points`/
+	## `_first_crossing_in_segment` not touched. Bound to `live_member`
+	## (the same currently-relevant member this panel's own MEMBER field
+	## above already shows) rather than a specific via-point index -- see
+	## this same comment's own prior revision (raw-number version) for why:
+	## there is no externally-readable "which leg is via-point 0 this
+	## frame" without adding new tms.gd state, and `live_member` is the
+	## closest already-available proxy for "the member the tether is
+	## currently routed against."
+	##
+	## Replaces the prior raw-number "WIDE AXIS A/B: <a> / <b>" line with a
+	## visual centering gauge, per this task's own explicit instruction --
+	## the pilot needs to visually center the ROV (drive path_along_wide_
+	## axis_a/b toward a tie) BEFORE paying out tether, which a bar is
+	## much faster to read at a glance mid-flight than two raw floats.
+	var path_along_wide_axis_a: float = NAN
+	var path_along_wide_axis_b: float = NAN
+	var wide_axis_chosen_letter: String = "NONE"
+	if live_member != "":
+		var wrap_members: Array = _tms.get("_wrap_members")
+		var bound_member: Dictionary = {}
+		for m in wrap_members:
+			if m["name"] == live_member:
+				bound_member = m
+				break
+		if not bound_member.is_empty() and bound_member.get("is_plate_like", false):
+			var thin_axis: int = bound_member["thin_axis"]
+			var wide_axis_a: int = (thin_axis + 1) % 3
+			var wide_axis_b: int = (thin_axis + 2) % 3
+			var wide_axis_rope_points: PackedVector3Array = _tms.get("_rope_points")
+			if wide_axis_rope_points.size() >= 2:
+				var tms_global_transform: Transform3D = _tms.get("global_transform")
+				var overall_dir_world: Vector3 = tms_global_transform.basis * (wide_axis_rope_points[wide_axis_rope_points.size() - 1] - wide_axis_rope_points[0])
+				var member_transform: Transform3D = bound_member["transform"]
+				var escape_dir_local: Vector3 = member_transform.basis.inverse() * overall_dir_world
+				var path_by_axis: PackedFloat32Array = PackedFloat32Array([escape_dir_local.x, escape_dir_local.y, escape_dir_local.z])
+				path_along_wide_axis_a = absf(path_by_axis[wide_axis_a])
+				path_along_wide_axis_b = absf(path_by_axis[wide_axis_b])
+				## Same path-direction tie-break `_closest_point_on_box_
+				## boundary_3d`/Stage 10's own tracer use (tms.gd:8211-
+				## 8218/4648-4656) -- "NONE" only in the degenerate
+				## exactly-zero-escape-direction case, matching their own
+				## fallback trigger condition (never reached on the live
+				## correction path, kept here only so this redundant
+				## HUD-side copy can't divide by zero / index garbage).
+				if escape_dir_local != Vector3.ZERO:
+					var chosen_axis_index: int = wide_axis_a if path_along_wide_axis_a <= path_along_wide_axis_b else wide_axis_b
+					match chosen_axis_index:
+						0: wide_axis_chosen_letter = "x"
+						1: wide_axis_chosen_letter = "y"
+						_: wide_axis_chosen_letter = "z"
+
+	var wide_axis_gauge_field: String = _wide_axis_gauge_text(path_along_wide_axis_a, path_along_wide_axis_b, wide_axis_chosen_letter)
+
+	## Item #6 live-flight-test HUD diagnostics (2026-08-11) -- the fields
+	## flagged as missing in the layout task's own report. Real values,
+	## not a redundant approximation: read from tms.gd's own always-on
+	## _live_wide_axis_vote_fraction_by_member/_live_wide_axis_selected_
+	## side_by_member (populated at the actual correction call sites, see
+	## those dicts' own header comment in tms.gd), unlike the STALE
+	## global-vector gauge above (still left untouched -- Snyman's own
+	## call on whether it stays, per its own "NOT committed yet" comment).
+	## -1.0/"N/A" sentinel (member not being corrected by any pass THIS
+	## frame) shown as "--", not a fabricated reading.
+	var vote_fraction_by_member: Dictionary = _tms.get("_live_wide_axis_vote_fraction_by_member")
+	var selected_side_by_member: Dictionary = _tms.get("_live_wide_axis_selected_side_by_member")
+	var vote_fraction: float = float(vote_fraction_by_member.get(live_member, -1.0)) if live_member != "" else -1.0
+	var selected_side: String = String(selected_side_by_member.get(live_member, "N/A")) if live_member != "" else "N/A"
+	var vote_field: String = "--" if vote_fraction < 0.0 else "%.3f" % vote_fraction
+
+	## Frame-to-frame delta -- this SCRIPT's own state (see _prev_vote_
+	## fraction's own header comment for why it's independent of tms.gd's
+	## own CSV-only copy), reset on a member switch. The single most
+	## important field per this task's own brief -- flagged both in text
+	## (JUMP tag) and by flashing the WHOLE panel's font color, since this
+	## plain Label (unlike a RichTextLabel) can't color one line alone
+	## without a node-type change this layout-only panel doesn't warrant.
+	var vote_delta: float = NAN
+	if vote_fraction >= 0.0:
+		if live_member == _prev_vote_fraction_member and _prev_vote_fraction >= 0.0:
+			vote_delta = vote_fraction - _prev_vote_fraction
+		_prev_vote_fraction = vote_fraction
+	else:
+		_prev_vote_fraction = NAN
+	_prev_vote_fraction_member = live_member
+	var vote_jumped: bool = not is_nan(vote_delta) and absf(vote_delta) > VOTE_FRACTION_JUMP_THRESHOLD
+	var vote_delta_field: String = ("--" if is_nan(vote_delta) else "%+.3f" % vote_delta) + ("  *** JUMP ***" if vote_jumped else "")
+	if vote_jumped:
+		diagnostics_panel_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
+	else:
+		diagnostics_panel_label.remove_theme_color_override("font_color")
+
+	## Tie-proximity/asymmetry -- |vote_fraction - 0.5|, small = close to
+	## the true 50/50 tie the chosen_wide_axis >= 0.5 threshold flips on
+	## (tms.gd's own _closest_point_on_box_boundary_3d), i.e. the
+	## geometric configuration most prone to a real flip next frame.
+	## Reuses the same 0.05 near-tie band the wide-axis gauge's own "***
+	## TIE ZONE ***" tag above already established (_wide_axis_gauge_text),
+	## not a new, independently-chosen number.
+	var tie_proximity: float = absf(vote_fraction - 0.5) if vote_fraction >= 0.0 else NAN
+	var tie_proximity_field: String = "--" if is_nan(tie_proximity) else "%.3f%s" % [tie_proximity, ("  (TIE ZONE)" if tie_proximity < 0.05 else "")]
+
+	## Raw (unsmoothed) live kink -- tms.gd's own always-on _live_kink_
+	## angle_deg (see that var's own header comment for why it's a
+	## separate copy from this script's own gated/smoothed kink_field
+	## above), shown alongside the smoothed KINK line so a real oscillation
+	## (raw bouncing while smoothed stays flat) is visible by comparison.
+	var live_kink_raw: float = _tms.get("_live_kink_angle_deg")
+	var live_kink_field: String = "--" if is_nan(live_kink_raw) else "%.1f°" % live_kink_raw
+
+	## CONVERGED/OSCILLATION -- genuinely only meaningful while the leg-
+	## trace tracker is running (see _leg_trace_live_converged/_leg_trace_
+	## live_oscillation_by_member's own header comments in tms.gd for the
+	## gating this reflects honestly rather than papering over), same
+	## console_active/csv_active gate this function's own kink_field above
+	## already uses.
+	var converged_field: String = "--"
+	var oscillation_field: String = "--"
+	if console_active or csv_active:
+		var converged: bool = _tms.get("_leg_trace_live_converged")
+		converged_field = "YES" if converged else "NO"
+		if live_member != "":
+			var oscillation_by_member: Dictionary = _tms.get("_leg_trace_live_oscillation_by_member")
+			if oscillation_by_member.has(live_member):
+				oscillation_field = "YES" if oscillation_by_member[live_member] else "NO"
+
+	## frame_index -- Engine.get_physics_frames() directly, the exact same
+	## API tms.gd's own frame_index local (_log_leg_trace) already reads
+	## (see that var's own line there) -- no tms.gd exposure needed, this
+	## is a plain engine counter available anywhere, always-on regardless
+	## of the leg-trace tracker.
+	var frame_index_field: int = Engine.get_physics_frames()
+
+	diagnostics_panel_label.text = "POS: %.1f, %.1f, %.1f\nMEMBER: %s\nCLEARANCE: %s\nCLEARANCE (SURF): %s\nTETHER: %s / %s\nKINK: %s\n%s\nVOTE: %s  SIDE: %s\nVOTE Δ: %s\nTIE PROX: %s\nKINK (live): %s\nCONVERGED: %s  OSC: %s\nFRAME: %d\nFPS: %d  DT: %.1fms" % [
 		pos.x, pos.y, pos.z, member_field, clearance_field, surface_field,
-		visible_field, total_field, kink_field,
+		visible_field, total_field, kink_field, wide_axis_gauge_field,
+		vote_field, selected_side, vote_delta_field, tie_proximity_field, live_kink_field,
+		converged_field, oscillation_field, frame_index_field,
 		Engine.get_frames_per_second(), delta * 1000.0,
 	]
+
+
+## TEMPORARY DEBUG HELPER (2026-08-10, OPEN ITEM #6 live-flight guidance
+## only, NOT committed) -- pure string formatter for _update_diagnostics_
+## panel's own "wide axis centering gauge" line above. Touches no tms.gd
+## state at all; takes the two already-computed path_along_wide_axis_a/b
+## magnitudes and the already-computed chosen-axis letter as plain
+## arguments, per this task's own spec:
+##   ratio = (a - b) / max(a + b, 0.001), clamped to [-1, 1]
+##   21-char bar, "|" tick always at the middle character (index 10),
+##   pointer "◆" at round((ratio + 1) / 2 * 20) -- overwrites the tick
+##   when the pointer lands exactly on it (ratio == 0, a true tie), same
+##   visual behavior the task's own first example shows (pointer alone,
+##   no separate tick visible, when centered).
+## NAN-input ("UNBOUND") bar width kept at the same 21 characters as the
+## bound case for internal consistency -- the task's own UNBOUND example
+## string has 23 dashes-plus-tick, one wider than its own stated "e.g. 21
+## characters" spec; treated as a hand-typed inconsistency in the task's
+## own illustrative text, not a real 23-vs-21 requirement, so normalized
+## to 21 here rather than copied literally. Disclosed, not silently
+## picked without a note.
+static func _wide_axis_gauge_text(path_along_a: float, path_along_b: float, chosen_axis_letter: String) -> String:
+	const BAR_WIDTH: int = 21
+	const CENTER_INDEX: int = 10
+	if is_nan(path_along_a) or is_nan(path_along_b):
+		var unbound_bar: PackedStringArray = PackedStringArray()
+		unbound_bar.resize(BAR_WIDTH)
+		for i in range(BAR_WIDTH):
+			unbound_bar[i] = "-"
+		unbound_bar[CENTER_INDEX] = "|"
+		return "A [%s] B  UNBOUND" % "".join(unbound_bar)
+
+	var denom: float = maxf(path_along_a + path_along_b, 0.001)
+	var ratio: float = clampf((path_along_a - path_along_b) / denom, -1.0, 1.0)
+	var pointer_index: int = clampi(int(round((ratio + 1.0) / 2.0 * float(BAR_WIDTH - 1))), 0, BAR_WIDTH - 1)
+
+	var bar: PackedStringArray = PackedStringArray()
+	bar.resize(BAR_WIDTH)
+	for i in range(BAR_WIDTH):
+		bar[i] = "-"
+	bar[CENTER_INDEX] = "|"
+	bar[pointer_index] = "◆"
+
+	var tie_tag: String = "  *** TIE ZONE ***" if absf(ratio) < 0.05 else ""
+	return "A [%s] B  chosen=%s%s" % ["".join(bar), chosen_axis_letter, tie_tag]
 
 
 func _update_wrap_status_readout(live: float) -> void:
