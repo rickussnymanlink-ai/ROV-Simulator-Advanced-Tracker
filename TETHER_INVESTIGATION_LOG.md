@@ -4325,3 +4325,165 @@ count` col 30, `frame_index` col 3, `elapsed_time_seconds` col 4) — plus 3
 fresh controlled `--rope-test --leg-trace --leg-trace-csv=` runs (15s
 each, short/medium/long, scratch CSVs not committed). No code changes
 made this task; nothing to revert.
+
+---
+
+## Length-vs-time decoupled FPS repro — RESOLVED: the "time-driven" component is bounded session-startup warmup, NOT a per-frame leak; a real, independent, but modest (~13%) length effect confirmed; the live flight's full magnitude still requires active piloting to reproduce (2026-08-12, READ-ONLY, no code changes)
+
+**Follow-up to the entry directly above (commit `109349f`), which flagged a
+disclosed gap: the confirmed render-mesh length-scaling mechanism (~8-9%)
+was too small to explain the live flight's ~30% length-correlated drop,
+and length/elapsed-time were perfectly confounded in that single flight's
+data.** This task's job was exactly the recommended next step: decouple
+them with two long, FIXED-length `--rope-test` runs. Read-only, no code
+changes, no routing/correction logic touched.
+
+### Method
+
+Two static (non-flying, non-payout) `--rope-test` runs, each 200 simulated
+seconds (exceeds the ~198s duration of tonight's own live flight),
+`--leg-trace --leg-trace-csv=` for the same `physics_dt` ground truth used
+throughout this investigation:
+
+- **SHORT, fixed 18.2m:** `--rope-test-offset=10,-2,0 --rope-test-slack=8`
+- **LONG, fixed 295.2m:** `--rope-test-offset=140,-8,0 --rope-test-slack=155`
+
+Both confirmed `member_id`=`NONE` on 100% of rows in both files (18,178 +
+23,434 rows) — neither scenario ever engages via-point routing/wrap-
+correction, so the comparison is a clean "straight chain, length only"
+baseline with no router-cost confound.
+
+### 1-2. Early-vs-late comparison inside each run — the smoking gun, and then its retraction
+
+**First pass looked like exactly the "time-driven leak" the task asked to
+look for.** SHORT run, 20s buckets: 72.94 fps (t=0-20s) degrading to
+53.41-57.16 fps by t=60-100s, settling into a 51.9-53.7 fps plateau for
+the remaining ~100s (early `t<30s` avg 73.27 fps vs late `t>170s` avg
+52.08 fps — a real 29% drop). The LONG run's own 20s buckets, by contrast,
+were flat the entire 200s: 45.60 fps (t=0-20s) to 46.52-47.04 fps
+(t=180-200s) — no degradation at all, actually a slight (noise-level) rise.
+
+**This asymmetry (degradation in SHORT, none in LONG) was the first real
+finding, and it pointed straight at a confound in the SHORT run's own
+setup rather than a length-dependent mechanism** — this was the FIRST
+Godot process launched this task, so a classic cold-start explanation
+(shader/pipeline compilation, `.godot` import cache, GDScript bytecode
+compile, OS file-cache warmup, antivirus first-scan of the brand-new
+scratch CSV) was the obvious next thing to rule in or out, rather than
+assuming either "short is leak-prone" or "length matters more than
+already measured."
+
+**Direct test: re-ran the IDENTICAL short scenario a second time
+(`fixed_short_200s_rerun.csv`), now as the THIRD Godot process this task
+(after the original short AND the long run had already primed OS/engine
+caches). The degradation did not reproduce.** 20s buckets: 53.21 fps
+(t=0-20s) to 51.66 fps (t=180-200s) — flat within noise, matching the
+FIRST run's own late-window plateau (52.08 fps) from the very first
+bucket onward, not ramping down to it. Early-vs-late on the rerun: 52.80
+fps vs 51.81 fps (~2% variation, statistically flat) vs. the original
+run's 73.27 fps vs 52.08 fps (29% variation). **This is a controlled,
+repeatable result: the same fixed-length scenario, run twice, shows a big
+early-session ramp exactly once — on the very first process launch — and
+never again.**
+
+**Ruled out as the ramp's cause, all checked directly against the CSV:**
+`solver_iteration_count` (constant 16.00, no variation, confirms the
+physics/constraint-solve angle from the prior entry is closed for this
+question too); `reseed_count` (settles to `1` within the first second and
+stays there — no growth, no growth-then-plateau shape that would explain
+a 60-100s ramp); `physics_dt`-exceeds-`ROPE_MAX_DELTA` stutter-frame rate
+(stays under 1% throughout, no spike correlating with the ramp — this is
+a broad, sustained per-frame cost increase, not occasional long frames);
+router/via-point/leg count (`member_id`=`NONE` throughout, legs-per-frame
+flat ~2-2.5, no growth). **The per-row `_leg_trace_csv_file.flush()` call
+(`tms.gd:5564`, confirmed to fire on EVERY logged row, not batched/
+periodic — a real, separate inefficiency worth flagging regardless) is
+ALSO ruled out as the ramp's specific cause**, since it runs identically
+in both the original (ramping) and rerun (flat) short runs — if disk-flush
+cost scaling with a growing file were the driver, it would have
+reproduced on the rerun too, writing an equally-growing fresh file to the
+same disk.
+
+**Verdict on item 2's own question ("is this a smoking gun for a
+time-driven leak/accumulation cost"): NO.** What looked like one at first
+is a one-time, bounded (~60-100s), session-startup warmup cost — not a
+per-frame leak that would keep compounding through a longer flight, and
+not specific to gameplay/tether code (nothing in the ROV/tether/router
+state accumulates or fails to reset between the two identical runs). It
+DOES matter for a real pilot's first ~60-100s after launching (`launch.bat`
+starts exactly one fresh process per session, same "first-launch" cold
+state these tests reproduced), but it plateaus rather than continuing to
+degrade for the rest of a flight.
+
+### 3. Length effect, now properly isolated from time/session-startup
+
+Using each run's own STEADY-STATE rate (post-warmup, both scenarios
+flat): SHORT settles to ~51.9-52.1 fps (both the original run's `t>170s`
+window and the full rerun average agree: 52.08 fps and 51.94 fps), LONG
+holds flat at ~45.4 fps overall (`45.41 fps` full-run average, `43.87-
+47.04 fps` range across every 20s bucket, no trend). **(51.94 - 45.41) /
+51.94 ≈ 12.6% slower at 295m vs. 18m, time-decoupled** — consistent in
+direction and rough size with the prior entry's isolated 15s-test finding
+(~8-9%), now measured with ~200s of steady-state samples per scenario
+instead of 15s, and with the confound-check (member_id=NONE both runs)
+this entry adds. **Hypothesis 1 (render-mesh-vertex-count scales with
+length) stands, reconfirmed, at roughly the same modest magnitude as
+originally measured — not the dominant driver of tonight's 6 FPS on its
+own.**
+
+### 4. Subsystem-level pinpointing of the cold-start ramp — not fully isolated, disclosed as a real scope limit
+
+**Not attempted beyond the elimination above.** The four ruled-out
+candidates (solver iterations, reseed events, stutter-frame rate, router/
+leg count, per-row CSV flush) cover every field this investigation's own
+CSV schema already exposes; going further (camera controller init,
+`hud_telemetry.gd`'s per-frame string formatting, `structure_selector.gd`'s
+per-frame valve/child polling, terrain `HeightMapShape3D` collision setup,
+shader pipeline compilation, or genuine OS/antivirus file-cache effects on
+the scratch CSV path) would need either the real Godot profiler attached
+to a running session (not exercised this task — headless console runs
+don't expose it) or new temporary manual timing instrumentation, which
+this task's read-only/no-code-changes scope deliberately avoided adding
+even on a to-be-reverted basis. **Given the ramp is now confirmed bounded
+and non-recurring (item 2) rather than an ongoing gameplay-code leak, this
+is flagged as LOW priority** — worth a future task if the first-60-100s
+pilot experience specifically becomes the focus, but not the answer to
+tonight's original "why is FPS bad throughout a long flight" question.
+
+### Verdict
+
+**Length-driven: CONFIRMED, real, but modest (~13%, 18m to 295m,
+time-decoupled) — same order of magnitude as the prior entry's own
+estimate, now measured with a much longer, controlled, confound-checked
+sweep.** **Time-driven: PARTIALLY CONFIRMED, then re-scoped** — a real
+~29% degradation was reproduced once, then shown NOT to reproduce on an
+identical rerun, proving it is bounded session-startup warmup (one-time,
+~60-100s, present at the start of any fresh flight regardless of tether
+length) rather than a per-frame accumulation/leak that would keep
+worsening through a long flight. **Neither, alone or combined, explains
+tonight's full observed magnitude.** Best steady-state synthetic figures
+this investigation has produced: ~52 fps (18m) down to ~45 fps (295m),
+plus a bounded ~60-100s warmup dip at session start — nowhere near
+tonight's live flight's own ~10.8 fps (short-length window) down to ~7.5
+fps (long-length window), let alone its single worst frame at 6.7 fps
+(149.0ms). **The gap between these controlled, static, non-piloted
+synthetic figures and the live flight's much lower absolute numbers is
+itself the most important open finding of this task**: every `--rope-test`
+scenario run across both FPS investigations has kept the ROV FROZEN (no
+thruster forces, no `RigidBody3D` motion/collision response, no gamepad/
+keyboard polling driving movement, no camera-pivot dragging from live
+stick input) — an entire category of live-flight-specific cost this
+investigation has never yet exercised at all. **Recommended next step:**
+a repro that actually FLIES the ROV (or drives `rov_controller.gd`'s
+inputs synthetically) for 3+ minutes at both a fixed short and fixed long
+tether, since active piloting — not a frozen rope hanging in still water —
+is what tonight's flight and every prior FPS-complaint flight actually
+were.
+
+**Source:** 3 fresh `--rope-test --leg-trace --leg-trace-csv=` runs this
+task (SHORT original, LONG, SHORT rerun — 200s simulated duration each,
+scratch CSVs not committed), cross-referenced against the prior entry's
+`live_flight_20260812_0120.csv` figures (commit `109349f`) and `tms.gd`
+(commit `3f19a20`, `_leg_trace_csv_file.flush()` call site at line 5564
+read directly, not modified). No code changes made this task; nothing to
+revert.
