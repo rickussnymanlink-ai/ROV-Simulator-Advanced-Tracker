@@ -1772,6 +1772,11 @@ func _ready() -> void:
 				"name": "%s %s" % [node.get_parent().name, node.name],
 			})
 
+	## LEG_TRACE_TRACKER_SPEC.md Stage 22 Step 1 -- read-only diagnostic,
+	## no routing/tie-break code touched. See _log_obstacle_gap_
+	## diagnostic's own header comment for what this computes and why.
+	_log_obstacle_gap_diagnostic()
+
 	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
 	## with depth, which would otherwise dim an ordinary lit material's
 	## default gray to near-invisible at any real depth, on top of an
@@ -1795,6 +1800,115 @@ func _ready() -> void:
 	_tether_line.material_override = material
 
 	RovState.tms_anchor_transform = global_transform
+
+
+## LEG_TRACE_TRACKER_SPEC.md Stage 22 ("OPEN ITEM #6 design proposal:
+## taut-string/elastic-band path tightening") section 2's own "concrete,
+## proposed verification step": computes the TRUE governing sample-
+## spacing input for STON's own Theorem 3 (spacing <= half the minimum
+## gap) -- not just the thinnest SINGLE _wrap_members box (the "known
+## thinnest single obstacle" proxy figure that section's own table
+## already tabulates, 0.225m/TMS post-or-plate), but the smallest real
+## surface-to-surface gap between any TWO DISTINCT members. A single-
+## obstacle-thickness figure cannot see a case like a post sitting close
+## beneath a wide plate, where the governing bound is set by the GAP
+## between two members, not by how thin either one is on its own.
+##
+## READ-ONLY / DIAGNOSTIC ONLY -- Stage 22 Step 1's own explicit scope.
+## Mirrors this branch's own established diagnostic pattern (Stage
+## 8/9/17/19, the miter-joint diagnostic): a pure, redundant
+## recomputation over already-populated _wrap_members that touches no
+## solver/routing/tie-break code. Does not call, is not called by, and
+## shares no state with _find_via_points or _first_crossing_in_segment
+## (grepped for before commit -- neither name appears in this function).
+## Runs exactly ONCE, from the end of _ready(), immediately after
+## _wrap_members' own population loop above -- console-only output (same
+## "print once at activation, cost nothing ongoing" precedent as
+## _leg_trace_print_session_start), no new CSV column, because unlike
+## the Stage 8/9/17/19 per-frame clearance figures, obstacle-to-obstacle
+## gap is static scene geometry that cannot change frame to frame, so a
+## per-row CSV column would just repeat the same numbers forever.
+##
+## EXACT, not an approximation -- for AXIS-ALIGNED members only. Every
+## structure_wrap_posts node's own transform AND every one of TMS's/
+## ManifoldStructure's/JacketStructure's own root transforms use an
+## identity Basis (translation-only) in the actual scene as authored
+## (scenes/main.tscn, confirmed by reading every one of the 20 relevant
+## transform lines directly before writing this, not assumed) -- so
+## every _wrap_members entry's world-space box IS its own AABB, and two
+## axis-aligned boxes' true minimum surface distance is the closed-form
+## per-axis formula used below (no rotated-OBB edge-edge case exists to
+## miss for boxes that are actually axis-aligned). This is checked per
+## pair via basis.is_equal_approx(IDENTITY), not silently assumed: a
+## member added later with real rotation would make this diagnostic
+## under-scoped for that pair, so it logs a warning and skips that
+## pair's own gap figure rather than reporting a number that could be
+## silently wrong.
+##
+## Deliberately NOT plain corner-sampling (testing each of box A's 8
+## corners against box B via the existing _point_to_box_clearance, and
+## vice versa) despite that function already existing and being reused
+## by nearly everything else in this file -- corner-sampling alone is
+## NOT exact for two axis-aligned boxes whose footprints are nested
+## rather than merely offset (e.g. a narrow post's small footprint
+## sitting entirely inside a wide plate's footprint, offset only along
+## the vertical axis -- exactly TMS's/Manifold's/Jacket's own actual
+## post-under-plate geometry). In that configuration NONE of either
+## box's corners sit anywhere near the other box's nearest face -- the
+## true closest points lie in the interior of a face, nowhere near a
+## vertex -- so corner-sampling would report a large, WRONG, dangerously
+## optimistic gap for exactly the member pairs most likely to be
+## geometrically tight. The explicit per-axis-then-combine formula below
+## has no such blind spot for axis-aligned boxes.
+func _log_obstacle_gap_diagnostic() -> void:
+	var pair_gaps: Array[Dictionary] = []
+	var skipped_pairs: int = 0
+	for i in range(_wrap_members.size()):
+		for j in range(i + 1, _wrap_members.size()):
+			var member_a: Dictionary = _wrap_members[i]
+			var member_b: Dictionary = _wrap_members[j]
+			var transform_a: Transform3D = member_a["transform"]
+			var transform_b: Transform3D = member_b["transform"]
+			if not transform_a.basis.is_equal_approx(Basis.IDENTITY) or not transform_b.basis.is_equal_approx(Basis.IDENTITY):
+				skipped_pairs += 1
+				push_warning("tms.gd: obstacle-gap diagnostic skipped non-axis-aligned pair \"%s\" / \"%s\" -- exact axis-aligned formula does not apply to a rotated member" % [member_a["name"], member_b["name"]])
+				continue
+			var half_a: Vector3 = member_a["half_extents"]
+			var half_b: Vector3 = member_b["half_extents"]
+			var min_a: Vector3 = transform_a.origin - half_a
+			var max_a: Vector3 = transform_a.origin + half_a
+			var min_b: Vector3 = transform_b.origin - half_b
+			var max_b: Vector3 = transform_b.origin + half_b
+			## Per-axis separation: positive only where the two boxes'
+			## own projections onto that axis don't overlap; 0.0 where
+			## they do (that axis contributes nothing to the gap, exactly
+			## the standard AABB-vs-AABB minimum-distance formula).
+			var gap_x: float = maxf(maxf(min_a.x - max_b.x, min_b.x - max_a.x), 0.0)
+			var gap_y: float = maxf(maxf(min_a.y - max_b.y, min_b.y - max_a.y), 0.0)
+			var gap_z: float = maxf(maxf(min_a.z - max_b.z, min_b.z - max_a.z), 0.0)
+			var gap: float = Vector3(gap_x, gap_y, gap_z).length()
+			pair_gaps.append({
+				"pair": "%s <-> %s" % [member_a["name"], member_b["name"]],
+				"gap": gap,
+			})
+	pair_gaps.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return (a["gap"] as float) < (b["gap"] as float))
+	print("[OBSTACLE_GAP_DIAGNOSTIC] Stage 22 Step 1 -- %d member pairs tested, %d skipped (non-axis-aligned)" % [pair_gaps.size(), skipped_pairs])
+	for entry in pair_gaps:
+		print("[OBSTACLE_GAP_DIAGNOSTIC] gap=%.4fm : %s" % [entry["gap"] as float, entry["pair"]])
+	if pair_gaps.size() > 0:
+		var min_entry: Dictionary = pair_gaps[0]
+		var min_gap: float = min_entry["gap"] as float
+		## 0.225m is this scene's own thinnest SINGLE _wrap_members box
+		## (Stage 22 section 2's own table, TMS post/plate) -- compared
+		## directly here so the console output states, without requiring
+		## a second manual step, which of the two candidate bounds
+		## (thinnest single obstacle vs. tightest obstacle-to-obstacle
+		## gap) actually governs, per that section's own "whichever is
+		## smaller" framing.
+		var thinnest_single_obstacle_meters: float = 0.225
+		var governing_meters: float = minf(min_gap, thinnest_single_obstacle_meters)
+		print("[OBSTACLE_GAP_DIAGNOSTIC] MINIMUM obstacle-to-obstacle gap: %.4fm (%s)" % [min_gap, min_entry["pair"] as String])
+		print("[OBSTACLE_GAP_DIAGNOSTIC] governing figure = min(thinnest single obstacle %.4fm, tightest obstacle-to-obstacle gap %.4fm) = %.4fm -> Theorem 3 sample-spacing bound (half of governing) = %.4fm" % [thinnest_single_obstacle_meters, min_gap, governing_meters, governing_meters * 0.5])
 
 
 ## Single source of truth for the leg-trace CSV header -- used by both

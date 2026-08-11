@@ -3270,3 +3270,102 @@ revisited with any statistical confidence.** Not pursued further this
 task, per its own explicit "quick final pass... this investigation thread
 will move on regardless of outcome" scope. OPEN ITEM #5 (the original
 goal) remains open and untouched by this entry.
+
+---
+
+## Stage 22 Step 1 — obstacle-to-obstacle gap diagnostic: literal minimum is degenerate (0.0000m, joined members), real governing figure is 0.7600m (2026-08-11, READ-ONLY, no code changes)
+
+**Implemented exactly the diagnostic Stage 22 section 2 proposed as its
+own "concrete, proposed verification step": a new read-only function,
+`_log_obstacle_gap_diagnostic` (`tms.gd`, called once from the end of
+`_ready()` immediately after `_wrap_members`' own population loop),
+computing the closed-form axis-aligned-box minimum surface distance for
+every distinct pair among `_wrap_members`' 19 auto-discovered members
+(171 pairs) and printing the full sorted list plus the minimum.** Pure
+redundant recomputation over already-populated `_wrap_members` data —
+`_find_via_points` and `_first_crossing_in_segment` were not touched, not
+called by, and do not call this function (grepped for both names in the
+diff before commit). No routing/tie-break call site was touched.
+
+**Exactness scope, confirmed rather than assumed:** every one of the 20
+`structure_wrap_posts` transforms in `scenes/main.tscn`, and every one of
+`TMS`'s/`ManifoldStructure`'s/`JacketStructure`'s own root transforms,
+use an identity `Basis` (translation-only) — read directly before writing
+the function, not inferred. This makes every `_wrap_members` box a true
+world-space AABB, so the plain per-axis-separation formula used is EXACT
+for this scene, not an approximation — deliberately NOT the
+corner-sampling approach that reuses the existing `_point_to_box_
+clearance` (rejected because it silently under-reports the gap whenever
+one box's footprint sits nested inside another's, offset only along one
+axis — exactly this scene's own post-under-plate geometry — since in
+that case neither box's corners land anywhere near the other's true
+nearest face). The function also checks `basis.is_equal_approx(IDENTITY)`
+per pair at runtime and skips-with-warning rather than silently
+mis-computing, in case a future member is ever added with real rotation.
+
+**Run via the plain headless smoke test** (`--headless --path . --quit`)
+— confirmed this is the correct and only meaningful way to run it: this
+diagnostic is static scene geometry read once at `_ready()`, and this
+codebase's `--leg-trace-csv=` flag is write-only (grepped for a replay/
+read path in `tms.gd`, none exists), so there is no mechanism to "run" a
+geometry diagnostic "against" a previously-recorded flight CSV — its
+result cannot vary by which flight (if any) happens to be running,
+confirmed by construction, not just asserted. `171 member pairs tested, 0
+skipped (non-axis-aligned)` — the full 19×18/2 pair set, no gaps in
+coverage.
+
+**Result — and the run surfaced a real finding the design's own section 2
+did not anticipate, not a clean confirmation:** the literal minimum across
+all 171 pairs is **0.0000m**, from 22 distinct pairs, e.g.
+`ManifoldStructure TopFrameCollision <-> ManifoldStructure
+PostBackLeftCollision`, `TMS TopFrameCollision <-> TMS
+PostFrontLeftCollision`, `ManifoldStructure PostFrontRightCollision <->
+ManifoldStructure Valve5GuardCollision`. **Every one of these 22 is a
+directly-joined structural connection** — a post meeting the plate it
+physically supports, a valve guard meeting the post it's mounted to — not
+an open corridor the tether could ever need to route through. Section 2's
+own proposal text ("every pairwise surface-to-surface gap across
+`_wrap_members`") did not anticipate or exclude this case, and a spacing
+bound of `half * 0.0000m = 0.0000m` is degenerate/unusable as a real
+implementation input — this is the diagnostic doing its job (a
+single-obstacle-thickness proxy could never have surfaced this), not a
+bug in it.
+
+**Smallest gap between members that do NOT share a structural joint —
+the real, usable "obstacle-to-obstacle" figure this design actually
+needs: 0.7600m** (`ManifoldStructure TopFrameCollision <->
+ManifoldStructure Valve6GuardCollision`), followed by 1.1800m
+(`ManifoldStructure BasePlatformCollision <-> ManifoldStructure
+Valve5GuardCollision`) and 1.8750m (TMS's adjacent posts, the smallest
+gap within a single post cluster). **Since 0.7600m > the 0.225m
+thinnest-single-obstacle proxy Stage 22 section 2 already tabulated, the
+0.225m figure remains the governing bound overall** once the degenerate
+joined-member pairs are excluded — the obstacle-to-obstacle term does NOT
+tighten the bound below what the single-obstacle-thickness proxy already
+gave; if anything this is a mild positive result for the single-obstacle
+proxy's own sufficiency, once the joined-pair artifact is filtered out.
+
+**Secondary cross-check against real flight data (not a replacement for
+the geometric result above — a different quantity, rope-to-single-surface
+proximity, not static obstacle-to-obstacle gap):** minimum
+`live_clearance_meters` observed across 5 real flights —
+`live_flight_20260809_2106.csv` 0.1797m, `live_flight_20260810_0103.csv`
+0.0936m, `live_flight_20260810_1810.csv` 0.0665m,
+`live_flight_20260810_2025.csv` 0.0677m, `live_flight_20260811_0003.csv`
+0.1897m. These confirm the rope has genuinely operated closer to a single
+obstacle surface (as low as 0.0665m) than the 0.7600m real corridor width
+found above — expected and unremarkable, since `live_clearance_meters` is
+the rope's own commanded standoff from ONE surface, not a second
+obstacle's position, and is not in tension with today's finding.
+
+**Not done this step, and explicitly out of scope per the task's own
+"read-only diagnostic only" instruction:** no exclusion filter for
+directly-joined member pairs was added to the diagnostic itself (it still
+reports the literal 0.0000m minimum, disclosed and explained above rather
+than silently patched around) — whether the real implementation step
+should (a) hardcode an explicit joined-pair exclusion list, (b) exclude
+any pair whose gap is exactly/near 0.0000m programmatically, or (c) some
+other resolution, is an open design decision for whoever picks up Stage
+22 Step 2, not decided here. `_find_via_points`/`_first_crossing_in_
+segment` remain untouched; no spacing value has been hardcoded into any
+routing or tie-break code.
