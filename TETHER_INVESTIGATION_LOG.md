@@ -4171,3 +4171,157 @@ of the HUD box itself confirming the `--` transition live — same
 disclosed limitation the prior tooling entries carry; Snyman's own next
 live flight (which will now cross the old 20-frame-stale threshold
 routinely, unlike this short synthetic repro) is the real confirmation.
+
+---
+
+## Live flight FPS-drop diagnosis — 6 FPS / ~140ms DT correlates with tether LENGTH, not the previously-documented stuck-via-point loop; render-mesh scaling confirmed but quantitatively insufficient to fully explain the live magnitude (2026-08-12, READ-ONLY, no code changes)
+
+**Task: diagnose tonight's reported 6 FPS / ~140ms DT, GPU (RTX 3050) already
+ruled out by the pilot, so this is a CPU/script cost.** Pilot's own
+observation going in: flight felt smoother with shorter/tighter tether.
+Pure read-only profiling — no changes to `_find_via_points`/
+`_first_crossing_in_segment` or any routing/correction logic; no code
+committed this task besides this log entry.
+
+### 1. Does paid-out length increase simulated rope POINT count? No — physics point/iteration count is a fixed constant, independent of length
+
+`ROPE_POINT_COUNT` (`tms.gd:143`) is a hardcoded `const = 27`, chosen by a
+2026-07-19 point-count sweep and explicitly NOT tied to span length — same
+27 points whether the chain is 10m or 300m. `ROPE_SUBSTEP_COUNT` (8) and
+`ROPE_SUBSTEP_CONSTRAINT_ITERATIONS` (2) are likewise fixed constants
+(`tms.gd:220,224`), giving a constant `solver_iteration_count` of 16 every
+frame. **Confirmed directly against tonight's live CSV, not just the
+code:** `solver_iteration_count` reads exactly `16.00` averaged across
+every tether-length bucket checked (0-50m / 50-100m / 100-150m / 150m+) —
+zero variation. **Hypothesis 1 as literally framed (physics rope-point
+count scales with length) is DISCONFIRMED.**
+
+**But a related, distinct mechanism DOES scale with length: the rendered
+tube MESH.** `_build_render_points` (`tms.gd:2714`) subdivides each of the
+26 physics segments so no single quad exceeds
+`TUBE_MAX_RENDER_SEGMENT_METERS` (2.0m, `tms.gd:2706`) — a 2026-07-10 fix
+for an Onboard-camera "huge flat wedge" bug, deliberately decoupled from
+`ROPE_POINT_COUNT` per that section's own comment. Rough math from the
+actual constants: at a 10m chain, average physics-segment length ≈0.38m
+(no subdivision needed, ~27 render points); at 100m, ≈3.85m/segment
+(2x subdivision, ~53 render points); at 300m, ≈11.5m/segment (6x
+subdivision, ~157 render points). `_add_tube_triangles` (`tms.gd:2731`)
+rebuilds the ENTIRE tube mesh from scratch every rendered frame (called
+from `_update_tether_visual`, which runs in `_process`, not gated behind
+any dirty-check), at `tether_tube_sides=8` (`tms.gd:90`) — i.e. 6
+`surface_add_vertex` engine calls per quad per side, so total per-frame
+vertex-add calls scale from ~1,248 (10m) to ~7,488 (300m), roughly 6x.
+This is CPU-side `ImmediateMesh` construction (GDScript calling into the
+engine per vertex), NOT GPU draw time — consistent with the pilot's own
+GPU-swap test finding no improvement, since that test could never have
+touched this cost center. **Hypothesis 1, refined: render-mesh vertex
+count (not physics point count) scales with tether length — confirmed by
+code, ~6x more per-frame vertex-add calls at 300m vs 10m.**
+
+### 2. Controlled `--rope-test` sweep: real length effect, but small (~8-9%), not obviously "6 FPS"-sized
+
+Three static (non-flying) `--rope-test` scenarios, each 15s, reusing the
+existing `physics_dt` CSV column (`tms.gd:4024`, literally `var physics_dt:
+float = delta` from the same `_process` call that drives
+`_update_tether_visual` — i.e. genuine per-frame wall-clock delta, not a
+fixed physics tick) via `--leg-trace --leg-trace-csv=` — no new
+instrumentation added, nothing to revert:
+
+| scenario | args | avg length | avg physics_dt | avg FPS |
+|---|---|---|---|---|
+| short | `--rope-test-offset=10,-2,0 --rope-test-slack=8` | 18.2m | 0.0197s | 50.7 |
+| medium | `--rope-test-offset=70,-5,0 --rope-test-slack=30` | 100.2m | 0.0213s | 47.0 |
+| long | `--rope-test-offset=140,-8,0 --rope-test-slack=155` | 295.2m | 0.0215s | 46.4 |
+
+A real, monotonic, length-correlated slowdown — but only ~8-9% (50.7 to
+46.4 fps) across the full 10m-to-300m range this task asked about, and the
+headless `--rope-test` baseline itself (no window compositing, effectively
+a dummy rendering driver under `--headless`) is far faster overall than
+tonight's live flight regardless of length. **This isolates and confirms
+the render-mesh-scaling mechanism from item 1 as real, but it is
+quantitatively too small on its own to explain a drop to 6 FPS / 140ms —
+see item 3's disclosed confound for why the live flight's own effect looks
+much larger than this controlled measurement.**
+
+### 3. Tonight's live_flight_20260812_0120.csv: no stuck-via-point signature present; length and elapsed session time are perfectly confounded, and the live length-vs-FPS trend is real but cannot be cleanly separated from a time-in-session trend from this data alone
+
+**No stuck/frozen via-point anywhere in this file.** Checked for the
+`live_flight_20260811_2308.csv` signature (`via_point_set_signature`/
+`via_point_world_*` staying byte-identical across a long run of frames):
+the longest run of consecutive identical via-point world coordinates in
+this entire 5,711-row flight is **3 rows** — nowhere near the ~5,482 to
+~10,700-frame freezes documented in the 2026-08-11 entry above. `TMS
+PostBackLeftCollision` (837 rows, frames 783-4370) — the member named in
+this task — is NOT frozen either: its own via-point coordinate moves
+continuously across that whole span as length grows 26m→117m, only 8/837
+rows coincidentally matching the very first coordinate. **Hypothesis 2
+(stuck-loop-per-frame-cost) is DISCONFIRMED for tonight's flight
+specifically** — whatever caused the previously-documented visual loop
+does not appear to be active here, so it cannot be tonight's FPS driver.
+
+**Length does correlate with FPS in this flight, strongly:** bucketed
+average `physics_dt` (`tms_commanded_tether_length_meters` col 81 vs.
+`physics_dt` col 29, 5,711 rows) — 0-50m: 10.8 fps, 50-100m: 10.6 fps,
+100-150m: 7.8 fps, 150m+: 7.5 fps. The single worst-observed frame this
+flight hits `physics_dt=0.1490` (149.0ms) — matching the pilot's own
+"~140ms DT" report almost exactly — at `frame_index` within the 150m+
+bucket.
+
+**Disclosed confound, load-bearing:** `tms_commanded_tether_length_meters`
+is monotonically non-decreasing across the ENTIRE flight (checked
+explicitly: zero >2m decrease events anywhere in 5,711 rows) — this was a
+pure payout flight, tether only ever grew, and elapsed session time grew
+in lockstep with it (0-70s bucket: avg length 35.3m/10.8fps; 70-140s: avg
+114.7m/8.0fps; 140-200s: avg 167.6m/7.5fps). **Length and time-in-session
+are perfectly collinear in this single flight — this data cannot
+distinguish "longer tether costs more per frame" from "this session got
+slower the longer it ran, for a reason unrelated to length."** Ruled out
+`solver_iteration_count` and `converged` as that unrelated-to-length
+driver (both constant regardless of bucket); `legs_per_frame` (rows per
+distinct `frame_index`, a proxy for via-point/router load) was checked and
+is NOT monotonic with length (3.39 / 5.93 / 4.11 / 3.00 across the four
+buckets) so router/via-point volume does not explain the trend either. No
+next candidate (camera controllers, HUD label formatting, terrain
+collision, structure_selector's own per-frame polling) was instrumented
+this task — flagged as the natural next step, not attempted here per this
+task's explicit diagnostic-only scope.
+
+### Verdict
+
+**Both named hypotheses get a real but partial verdict, and the live
+flight's full magnitude is NOT yet fully explained by either.**
+Rope-point-count-scales-with-length, taken literally (physics/constraint
+solve), is **disconfirmed** — that cost is a hardcoded constant,
+confirmed both in code and against tonight's own CSV. Stuck-loop-per-
+frame-cost is **disconfirmed for tonight specifically** — no frozen
+via-point signature exists anywhere in `live_flight_20260812_0120.csv`,
+so the previously-documented loop mechanism cannot be driving tonight's
+FPS complaint. A **related but distinct** length-scaling mechanism —
+the rendered tube MESH (not the physics chain) rebuilding from scratch
+every frame with a vertex count that grows with tether length — is
+**confirmed real** by direct code reading and by a controlled
+`--rope-test` sweep (~8-9% slower at 300m vs. 10m), and is consistent
+with the pilot's own GPU-swap test finding no improvement (this is CPU
+mesh-construction cost, not GPU draw cost). **But it is quantitatively too
+small, on its own, to account for the live flight's much larger
+length-correlated drop (10.8 to 7.5 fps, ~30%, vs. the isolated
+mechanism's ~8-9%)** — and the live flight's own length effect is
+confounded with elapsed session time in a way this single flight's data
+cannot resolve. **Recommended prioritization for a future task: the
+render-mesh-rebuild cost is a legitimate, real, fixable contributor
+(worth addressing regardless), but should not be assumed to be the WHOLE
+story — a length-vs-time-decoupled repro (e.g. a long `--rope-test` run at
+FIXED length over several minutes, compared against one at fixed SHORT
+length over the same duration) is needed before concluding length alone
+explains tonight's 6 FPS, since this task's evidence leaves a real,
+disclosed gap between the confirmed mechanism's size and the observed
+symptom's size.**
+
+**Source:** `live_flight_20260812_0120.csv` (5,711 rows, 147-column
+schema, commit `3f19a20`), analyzed via direct column-indexed `awk`
+extraction (`physics_dt` col 29, `tms_commanded_tether_length_meters` col
+81, `member_id` col 11, `via_point_world_*` cols 12-14, `solver_iteration_
+count` col 30, `frame_index` col 3, `elapsed_time_seconds` col 4) — plus 3
+fresh controlled `--rope-test --leg-trace --leg-trace-csv=` runs (15s
+each, short/medium/long, scratch CSVs not committed). No code changes
+made this task; nothing to revert.
