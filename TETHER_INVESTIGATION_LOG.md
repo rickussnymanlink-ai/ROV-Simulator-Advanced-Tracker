@@ -4119,3 +4119,55 @@ outside a constructed near-tie geometry, not a bug); the trailing `NONE`
 rows (pinned end leg, never bound to a member) correctly read the `N/A`
 sentinel instead of a fabricated axis. No true visual screenshot of the
 HUD box itself — same limitation the prior tooling entry disclosed.
+
+---
+
+## FIX — `_leg_trace_live_oscillation_by_member` stale-reading bug (2026-08-12)
+
+**Bug (flagged two entries above):** the per-member `OSC` HUD flag is
+never pruned, so a member not revisited by any leg row for a long time
+keeps reporting whatever oscillation state it had the LAST time it WAS
+visited, arbitrarily many frames ago, as if it were live — confirmed
+live-flight: a stale `kink_angle_delta_deg=-43.16` `TRUE` reading from
+`frame_index`=25941 was still showing as `OSC=YES` 8,600+ frames later at
+`frame_index`=35259, with no via-point rebinding to that member in
+between.
+
+**Fix, tms.gd, additive only, `_find_via_points`/`_first_crossing_in_
+segment` untouched:** new companion dict `_leg_trace_live_oscillation_
+frame_index_by_member`, written alongside the existing oscillation flag
+at the same `_log_leg_trace_router` write site, plus a new gated-reader
+method `_leg_trace_oscillation_display_for_member(member_id, current_
+frame_index)` (next to `_leg_trace_sanitize_member_name_for_header`) that
+applies the SAME frame-index-recency gap check `kink_angle_delta_deg`'s
+own `_leg_trace_prev_kink_frame_index`/`LEG_TRACE_KINK_DELTA_MAX_GAP_
+FRAMES` already use elsewhere in this file (reused verbatim, not a new
+threshold) — returns `"YES"`/`"NO"` only when the member was actually
+written within the last `LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES` frames,
+`""` (stale/unknown) otherwise. The gap check lives at the point of
+read, not write, since the write side is always fresh by construction —
+it's the ABSENCE of a recent write for whichever member the HUD happens
+to be asking about right now that makes an old entry stale, and only the
+reader knows which member that is.
+
+**hud_telemetry.gd:** the OSC field now calls `_tms.call("_leg_trace_
+oscillation_display_for_member", live_member, Engine.get_physics_
+frames())` instead of reading the raw dict directly — the same
+`_tms.call(...)` reflection idiom the `_debug_*.gd` scripts already use
+elsewhere in this codebase, chosen over duplicating `LEG_TRACE_KINK_
+DELTA_MAX_GAP_FRAMES` as a second, independently-maintained constant in
+this file (no reflection path from a plain `.get()` reaches a `const`).
+`""` reads as `"--"`, same distinct-absence convention every other
+sentinel this panel already shows.
+
+**Verification:** headless smoke test (plain `--quit`) — clean, 0 script/
+parse errors. `--rope-test --rope-test-obstacle --rope-test-obstacle-
+target=manifold-topframe --leg-trace` (8s duration, console tracer
+active, which exercises `_update_diagnostics_panel`'s new `_tms.call(...)`
+path every frame) — 0 script/runtime errors across the full run (checked
+for `SCRIPT ERROR`/`Invalid call`/`Nonexistent function`/`Parser Error`
+in the complete console output, none found). No true visual screenshot
+of the HUD box itself confirming the `--` transition live — same
+disclosed limitation the prior tooling entries carry; Snyman's own next
+live flight (which will now cross the old 20-frame-stale threshold
+routinely, unlike this short synthetic repro) is the real confirmation.

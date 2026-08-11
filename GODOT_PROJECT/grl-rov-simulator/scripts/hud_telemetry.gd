@@ -920,15 +920,29 @@ func _update_diagnostics_panel(delta: float) -> void:
 	## gating this reflects honestly rather than papering over), same
 	## console_active/csv_active gate this function's own kink_field above
 	## already uses.
+	##
+	## TETHER_INVESTIGATION_LOG.md stale-reading fix (2026-08-12) -- OSC
+	## used to read the raw dict directly, which could show a real
+	## oscillation event from thousands of frames ago as if it were
+	## current (confirmed live-flight: a stale TRUE reading from one
+	## member persisted 8,600+ frames after that member was last actually
+	## visited). Routed through tms.gd's own _leg_trace_oscillation_
+	## display_for_member (see that method's own header comment) instead,
+	## via the same `_tms.call(...)` reflection idiom the debug/test
+	## scripts already use elsewhere in this codebase -- the gating logic
+	## and its LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES threshold live in
+	## tms.gd (not duplicated here) since that constant has no reflection
+	## path from this script. "" (stale/unknown) reads as "--", same as
+	## every other sentinel this panel already shows.
 	var converged_field: String = "--"
 	var oscillation_field: String = "--"
 	if console_active or csv_active:
 		var converged: bool = _tms.get("_leg_trace_live_converged")
 		converged_field = "YES" if converged else "NO"
 		if live_member != "":
-			var oscillation_by_member: Dictionary = _tms.get("_leg_trace_live_oscillation_by_member")
-			if oscillation_by_member.has(live_member):
-				oscillation_field = "YES" if oscillation_by_member[live_member] else "NO"
+			var oscillation_display: String = String(_tms.call("_leg_trace_oscillation_display_for_member", live_member, Engine.get_physics_frames()))
+			if oscillation_display != "":
+				oscillation_field = oscillation_display
 
 	## TETHER_INVESTIGATION_LOG.md gap (tooling task, 2026-08-12) --
 	## dominant-axis/flip fields, same "real values, not a redundant

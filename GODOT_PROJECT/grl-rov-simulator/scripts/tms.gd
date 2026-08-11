@@ -1484,6 +1484,26 @@ var _live_kink_angle_deg: float = NAN
 ## member's own kink angle is still visibly moving frame to frame.
 var _leg_trace_live_converged: bool = false
 var _leg_trace_live_oscillation_by_member: Dictionary = {}
+## TETHER_INVESTIGATION_LOG.md stale-reading bug (live-flight analysis,
+## 2026-08-11/12) -- _leg_trace_live_oscillation_by_member above is
+## never pruned, same "never explicitly pruned" convention _leg_trace_
+## prev_kink_angle_deg/_leg_trace_prev_wide_axis_vote_fraction already
+## establish elsewhere in this file, so a member not revisited by any
+## leg row for thousands of frames keeps reporting whatever oscillation
+## state it had the LAST time it WAS visited, however long ago that was,
+## as if it were still current -- confirmed live-flight (a stale
+## kink_angle_delta_deg=-43.16 TRUE reading from frame_index 25941 still
+## reads as OSC=YES 8,600+ frames later, at frame_index 35259, with no
+## via-point rebinding to that member in between). Companion dict,
+## frame_index recorded alongside the oscillation flag at the SAME write
+## site (_log_leg_trace_router, right below), so a consumer can apply
+## the SAME frame-index-recency gap check kink_angle_delta_deg's own
+## _leg_trace_prev_kink_frame_index/LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES
+## already use, rather than trusting an arbitrarily old entry -- see
+## _leg_trace_oscillation_display_for_member's own header comment (this
+## dict's only reader) for why the gating lives there instead of at this
+## write site.
+var _leg_trace_live_oscillation_frame_index_by_member: Dictionary = {}
 ## Threshold picked to sit comfortably above ordinary frame-to-frame
 ## floating-point/solver noise (sub-0.1deg on a settled rope, confirmed
 ## by eye against existing kink_angle_delta_deg CSV columns from past
@@ -4223,6 +4243,35 @@ static func _leg_trace_sanitize_member_name_for_header(member_name: String) -> S
 	return member_name.replace(" ", "_")
 
 
+## TETHER_INVESTIGATION_LOG.md stale-reading fix -- gated reader for
+## _leg_trace_live_oscillation_by_member, this dict's only consumer
+## (hud_telemetry.gd's OSC field, called via the same `_tms.call(...)`
+## reflection idiom the debug/test scripts already use elsewhere in this
+## codebase). The bug: that dict is never pruned, so a member not
+## revisited by any leg row in a long time keeps reporting an
+## arbitrarily old reading as if it were live. Fixed with the SAME
+## frame-index-recency gap check kink_angle_delta_deg's own
+## _leg_trace_prev_kink_frame_index/LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES
+## already use elsewhere in this file (reused verbatim, not a new
+## threshold) -- applied HERE, at the point of use, rather than at the
+## write site, because the write side is always fresh by construction
+## (it only ever runs for the member THIS row is bound to); it is the
+## ABSENCE of a recent write for some OTHER, currently-displayed member
+## that makes the old entry stale, which only the reader (who knows
+## which member is being asked about right now) can detect. Returns
+## "YES"/"NO" only when member_id was written within the last
+## LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES frames of current_frame_index,
+## "" (unknown/stale) otherwise -- callers show that as "--", same
+## distinct-absence convention every other sentinel in this system uses.
+func _leg_trace_oscillation_display_for_member(member_id: String, current_frame_index: int) -> String:
+	if not _leg_trace_live_oscillation_frame_index_by_member.has(member_id):
+		return ""
+	var last_frame_index: int = int(_leg_trace_live_oscillation_frame_index_by_member[member_id])
+	if current_frame_index - last_frame_index > LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES:
+		return ""
+	return "YES" if bool(_leg_trace_live_oscillation_by_member.get(member_id, false)) else "NO"
+
+
 ## LEG_TRACE_TRACKER_SPEC.md Stage 3 -- entry_angle_deg/departure_angle_
 ## deg/collision_normal_dot all need "the structural face's normal
 ## vector" at a via-point; grepped for an existing face-normal helper
@@ -5300,6 +5349,10 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		## is skipped, same as every other member-scoped field in this row.
 		if is_driving and member_id != "NONE" and not is_nan(kink_angle_delta_deg):
 			_leg_trace_live_oscillation_by_member[member_id] = converged and absf(kink_angle_delta_deg) > LEG_TRACE_OSCILLATION_KINK_DELTA_THRESHOLD_DEG
+			## TETHER_INVESTIGATION_LOG.md stale-reading fix -- see this
+			## companion dict's own header comment (near the oscillation
+			## dict's own declaration) for why it exists.
+			_leg_trace_live_oscillation_frame_index_by_member[member_id] = frame_index
 
 		## Item #6 -- vote_fraction/selected_side/vote_fraction_delta CSV/
 		## console columns, FIXING the stale Stage 10 chosen_wide_axis/
