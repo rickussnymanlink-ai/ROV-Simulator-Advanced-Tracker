@@ -2316,6 +2316,377 @@ Design/reasoning only. `_find_via_points` and `_first_crossing_in_segment` were 
 opened this task. No file other than this spec entry was modified — confirmed via `git
 status` at the end of this task.
 
+## Stage 22 — OPEN ITEM #6 design proposal: taut-string/elastic-band path tightening via dense uniform resampling (STON, arXiv 2012.06513) — DESIGN ONLY, no code changes
+
+**Design entry only — no implementation, no fix applied here, per Snyman's own
+standing committed task for this specific design.** Motivated directly by two
+independently reverted attempts at OPEN ITEM #6 (Stage 16 Item 8's stateful
+hysteresis; Stage 21's stateless local-tangent tie-break — see both entries
+above and `TETHER_INVESTIGATION_LOG.md`'s own Stage 21 finding entry) hitting
+the identical failure mode: a DISCRETE per-member "which wide axis to escape
+toward" decision that, under a persistent/held near-tie, feeds back on itself
+and makes the rendered rope shape MORE kinked, not less, regardless of
+whether the decision is held via explicit state (Item 8) or re-derived from
+local geometry every call (Stage 21). This entry asks a different question:
+can the discrete decision be eliminated entirely, rather than patched or
+re-timed? **This entry does NOT address, and is explicitly NOT scoped to fix,
+OPEN ITEM #5** (post penetration) — that thread was investigated separately
+this same day (four ruled-out clearance-math hypotheses, then OPEN ITEM #8's
+own inconclusive-but-real non-convergence signal, see
+`TETHER_INVESTIGATION_LOG.md`) and kink angle was directly found NOT to
+correlate with tight clearance in real flight data. Any secondary effect this
+design might have on #5 is unverified and irrelevant to this entry's own
+scope.
+
+### 1. Algorithm summary
+
+**STON = String Tightening Self-Organizing Neural Network** (Banerjee,
+originally *IEEE Transactions on Neural Networks* v18n5 2007, this arXiv
+version 2012.06513, resubmitted 2020/2021). Verbatim abstract, retrieved and
+quoted in full rather than paraphrased from a partial read: "Given a set of
+obstacles and a string with two fixed terminal points in a two dimensional
+space, the STON model continuously tightens the given string until the
+unique shortest configuration in terms of the Euclidean metric is reached.
+The STON minimizes the total length of a string on convergence by
+dynamically creating and selecting feature vectors in a competitive manner...
+Proof of correctness of this anytime algorithm and experimental results
+obtained by its deployment are presented in the paper."
+
+**Disclosed limitation of this research pass, stated plainly rather than
+glossed over:** the arXiv PDF could not be rendered to readable text in this
+environment (binary/compressed stream, no PDF-to-text tool available), and
+web-accessible summaries of the paper do not reproduce its own specific
+numeric theorem/bound. The abstract itself (quoted above, retrieved
+verbatim) IS confirmed — the algorithm identity, its self-organizing-map
+lineage, its "anytime" character, its explicit 2D scope, and its
+"homotopic path" framing are all directly sourced from the paper's own
+words, not inferred. The specific sample-spacing correctness bound in
+section 2 below is presented as the STANDARD, well-established requirement
+for this general CLASS of discretized taut-string/obstacle-avoidance
+algorithm (a Nyquist-style sampling argument, not unique to STON) — it is
+NOT a verbatim quote of the paper's own proof, which could not be retrieved
+in readable form. Re-deriving or independently confirming the bound against
+the actual paper text is flagged as a prerequisite before implementation,
+not assumed satisfied here.
+
+**Core mechanism, in terms this codebase's own vocabulary already uses:**
+rather than the wrap-correction system deciding ONE discrete escape axis per
+member per call (the `_closest_point_on_box_boundary_3d` wide-axis tie-break
+Stage 16 Item 8 and Stage 21 both targeted), a taut-string/elastic-band
+tightening pass represents the rope as a DENSE, roughly uniformly-spaced
+point set (far denser than today's `ROPE_POINT_COUNT`=27) and repeatedly
+relaxes it toward the locally shortest configuration: each point is pulled
+toward the straight line between its own neighbors (string tension) while
+being pushed off any obstacle surface it currently penetrates (the same
+per-point `_point_to_box_clearance`/`_closest_point_on_box_boundary_3d`-style
+correction this codebase already has, just applied far more densely). With
+enough points, adjacent points near a thin plate's edge can independently
+settle on whichever side is locally shorter — the WHOLE-MEMBER "one shared
+escape axis" concept that both Item 8 and Stage 21 needed (and that
+`ce12bad`'s own escape-axis-consistency fix specifically introduced to stop
+adjacent points disagreeing) is no longer needed, because there is no longer
+a single coarse decision for adjacent points to disagree about — the dense
+point set's own local relaxation naturally produces a smooth, consistent
+wrap without ever comparing two candidate axes and picking one. **This is
+the concrete mechanism by which the failure class is eliminated rather than
+patched: there is no discrete choice left to get stuck on a persistent tie.**
+
+**Family clarification, for technical accuracy:** "taut-string" and "elastic
+band" (Quinlan & Khatib 1993, "Elastic Bands: Connecting Path Planning and
+Control") name a broader FAMILY of continuous, local-energy-minimization
+path-deformation techniques, historically distinct from STON's own specific
+self-organizing-map/competitive-learning mechanism. STON is the SPECIFIC
+algorithm this entry adopts (per the task's own explicit citation); "elastic
+band" is used here as the general descriptive category it belongs to, not
+as a second, separate algorithm being proposed alongside it.
+
+### 2. Correctness bound: sample spacing ≤ half the minimum obstacle gap
+
+**Stated explicitly, per this task's own requirement:** for a piecewise-linear
+(or piecewise-relaxed) discretized path to be GUARANTEED not to miss a real
+obstacle sitting entirely between two consecutive sample points — the same
+"discrete-sampling blind-spot" class of failure OPEN ITEM #5's own Stage 19
+investigation already tested for (and ruled out, in that case, for the
+EXISTING `_rope_points` segment-vs-box check) — sample spacing must not
+exceed HALF the smallest gap or obstacle cross-section the path might need
+to route through or around. Below that spacing, no possible obstacle of that
+minimum size can sit undetected between two samples that both test clear.
+
+**Verification against this codebase's own actual obstacle geometry (from
+`scenes/main.tscn`, cross-referenced against `OPEN ITEM #5`'s own
+investigation history):**
+
+| Member | `BoxShape3D` size | Thinnest single dimension |
+|---|---|---|
+| TMS post (`BoxShape3D_tms_post`) | 0.225 × 3 × 0.225 | **0.225m** (smallest in this scene) |
+| TMS plate (`BoxShape3D_tms_plate`) | 2.625 × 0.225 × 2.625 | 0.225m |
+| Manifold post (`BoxShape3D_structure_post`) | 0.3 × 4 × 0.3 | 0.3m |
+| Manifold plate (`BoxShape3D_structure_plate`) | 3.5 × 0.3 × 3.5 | 0.3m |
+| Jacket post (`BoxShape3D_jacket_post`) | 0.3 × 5.2 × 0.3 | 0.3m |
+| Jacket plate (`BoxShape3D_jacket_plate`) | 4.55 × 0.3 × 4.55 | 0.3m |
+
+The thinnest single obstacle dimension anywhere in the currently-modeled
+scene is **TMS's own 0.225m** (post diameter / plate thickness) — giving a
+worst-case required sample spacing of **0.225 / 2 = 0.1125m**, before even
+accounting for `tether_tube_radius` (0.05m, which effectively shrinks every
+real clear gap by 0.1m total). **This entry does NOT additionally claim to
+know the smallest OBSTACLE-TO-OBSTACLE gap** (distance between two separate
+members' own surfaces, as opposed to one obstacle's own thickness) — one
+concrete real example is known from existing code comments (Manifold's own
+front-left/front-right posts, 2.8m apart center-to-center, 0.3m wide each,
+2.5m clear), but no exhaustive pairwise scan across every member pair in
+every structure has been performed. **Concrete, proposed verification step
+(design only, not built this task):** a new READ-ONLY diagnostic function,
+mirroring this branch's own established pattern (Stage 8/9/17/19/the
+miter-joint diagnostic, all pure redundant recomputations touching no
+solver/routing code), that computes every pairwise surface-to-surface gap
+across `_wrap_members` once at `_ready()` and logs the minimum — replacing
+the "known thinnest single obstacle" proxy above with the TRUE governing
+figure (whichever is smaller: half the thinnest single obstacle, or half
+the tightest obstacle-to-obstacle gap) before any spacing value is
+hardcoded into an implementation.
+
+### 3. Pipeline integration point
+
+**Replaces the discrete wide-axis tie-break specifically — the 4 call sites
+Stage 21 touched (`_apply_segment_wrap_correction`, `_apply_wrap_safety_
+pass`'s 3 shared sub-passes, `_apply_wrap_correction_to_curve`) and their
+shared `_closest_point_on_box_boundary_3d` wide-axis branch — NOT
+`_find_via_points`' own upstream role.** This distinction is grounded
+directly in the paper's own terminology: STON tightens toward the shortest
+**homotopic** path — i.e., the shortest path WITHIN a fixed topological
+class (a fixed choice of which side of each obstacle the path already
+passes on). It does not itself decide WHICH homotopy class to use. In this
+codebase's own architecture, that "which class" decision — which members
+the tether routes past at all, and roughly in what order — is exactly what
+`_find_via_points`' own sag-aware via-point walk already does (`_find_via_
+points`, tms.gd:5414 and its own header comment on the multi-point
+walk/exit-point method). Taut-string tightening would take that walk's own
+OUTPUT (the coarse via-point sequence / `reference_curve`) as its fixed
+topological starting condition and refine the SHAPE within it — exactly the
+role today's `_simulate_rope` Verlet correction plus the 4 wrap-correction
+call sites already play, just replacing their own discrete tie-break
+sub-step with continuous relaxation. `_find_via_points` and
+`_first_crossing_in_segment` are NOT proposed for modification by this
+design (see section 4).
+
+**Concretely, relative to the existing pipeline (`_update_tether_visual` →
+`_simulate_rope` → `_update_live_clearance`/`_add_tube_triangles`, all
+reading the same final `_rope_points`):** this design would sit INSIDE
+`_simulate_rope`, downstream of the reference-curve blend and the distance-
+constraint sweep, in the same position the wrap-correction/safety-pass
+block already occupies — receiving the same `wrap_candidates` list `_build_
+wrap_candidates` already produces, and producing the same shape of output
+(a corrected `PackedVector3Array` of points later fed to both clearance and
+rendering, unchanged consumers). It sits ALONGSIDE, not instead of, the
+existing distance-constraint/length-conservation machinery — see the
+sag/target-length conflict flagged as a real open risk in section 7, which
+is the main reason this cannot simply be "swap in STON's own raw output as
+the new `_rope_points`."
+
+### 4. What would change vs. stay untouched
+
+**Would change (design proposes retiring or replacing), NOT implemented
+this task:**
+- The wide-axis tie-break branch inside `_closest_point_on_box_boundary_3d`
+  (tms.gd:8219 and its `is_plate_like` decisive-edge/fallback logic) —
+  the actual discrete decision point both Item 8 and Stage 21 targeted.
+- The 4 call sites' own `escape_tie_break_direction_local` plumbing
+  (`_apply_segment_wrap_correction`, `_apply_wrap_safety_pass`'s 3
+  sub-passes, `_apply_wrap_correction_to_curve`) — these would no longer
+  need to compute or pass a tie-break direction at all, since the
+  replacement mechanism has no discrete choice to feed one into.
+- `ROPE_POINT_COUNT` (currently a flat 27) would need to become variable/
+  much larger, at minimum near obstacles — see section 5 for why a flat
+  global increase is likely impractical.
+
+**Would stay untouched, explicitly, per this task's own requirement:**
+- `_find_via_points` (tms.gd:5414) — its own sag-aware crossing-detection
+  walk, exit-point placement, and via-point-member SEQUENCE selection are
+  a separate, upstream, discrete-topology decision this design does not
+  replace (see section 3). **Not modified. Would require its own fresh
+  authorization, naming this function specifically, before any change —
+  none is proposed here.**
+- `_first_crossing_in_segment` (tms.gd:6466) — a helper within the same
+  discrete via-point-insertion machinery (`_bounded_plate_via_point_
+  insertion`/live-clearance-triggered insertion), same reasoning as above.
+  **Not modified. Would require its own fresh authorization, naming this
+  function specifically, before any change — none is proposed here.**
+- `_build_wrap_candidates`, `_point_to_box_clearance`, `_segment_to_box_
+  clearance`, `_update_live_clearance` — the underlying box-geometry
+  primitives this design would reuse (the same "compute redundantly,
+  touch no unrelated code" precedent every diagnostic addition on this
+  branch has already followed), not replace.
+- The distance-constraint sweep and reference-curve blend that establish
+  `total_length`/sag before wrap correction runs — see section 7's own
+  sag-vs-shortest-path tension for why these stay load-bearing.
+
+### 5. Performance consideration (Godot 4.3 Mobile renderer, RTX 3050 Laptop 4GB VRAM)
+
+**Rendering cost is not the concern — CPU-side correction cost is.** The
+visible tube mesh already subdivides via `_build_render_points`
+(`TUBE_MAX_RENDER_SEGMENT_METERS`=2.0m) independent of `ROPE_POINT_COUNT`,
+so GPU vertex/triangle throughput at a few thousand points × `tether_tube_
+sides`=8 is trivial for an RTX 3050's own several-teraflop budget regardless
+of this design — VRAM is not a meaningfully constraining resource here at
+any point count this design would realistically propose.
+
+**The real cost is the CPU-side, single-threaded, interpreted-GDScript
+correction loop, which runs every idle `_process` tick (target 60Hz).**
+Applying the section 2 bound (0.1125m spacing) UNIFORMLY across a real
+operational tether length quickly becomes impractical:
+
+| Tether length (real examples from live-flight data) | Points at flat 0.1125m spacing | vs. today's 27 |
+|---|---|---|
+| 62m (`0103` file's own B1/B2) | ~551 | ~20x |
+| 113m (Stage 8's own reference length) | ~1005 | ~37x |
+| 300m (`TETHER_MAX_METERS`, worst case) | ~2667 | ~99x |
+
+`_apply_wrap_safety_pass` alone already runs up to `WRAP_SAFETY_PASS_MAX_
+ITERATIONS`=50 passes over every point × every candidate member per frame
+today at 27 points; a 20-99x point-count increase, even before accounting
+for however many relaxation iterations STON's own "anytime" convergence
+needs, is a real, not hand-waved, risk of exceeding a 16.67ms frame budget
+in interpreted GDScript. **This is not assumed either way — it would need
+direct profiling once built, not estimated from first principles alone.**
+
+**This codebase has already faced an structurally identical tradeoff and
+chose adaptive-density over flat dense sampling, directly relevant
+precedent:** `_find_via_points`' own `CROSSING_DETECTION_SAMPLE_COUNT_MIN`/
+`_MAX`/`_METERS_PER_SAMPLE` (tms.gd:5279-5295) scales its own sample count
+with the ACTUAL remaining curve length (~1 sample per 1.5m, clamped
+14-48) specifically because a flat dense count was judged impractical for
+a 300m worst-case span, backed by an explicit `CROSSING_DETECTION_MARGIN_
+METERS` (0.3m) safety margin rather than raw density alone to cover the
+resulting gaps. **The same philosophy strongly suggests this design should
+NOT apply dense uniform resampling across the WHOLE tether length** — most
+of a real 60-300m tether run is open water nowhere near an obstacle and
+gains nothing from sub-0.1125m resolution — **but should instead apply
+dense resampling ADAPTIVELY, only in the region actually near an active
+wrap candidate** (the same `wrap_candidates` list already computed once per
+frame), keeping the far-field representation at or near today's coarse
+27-point density. This is flagged as the load-bearing design refinement
+that makes this practical, not an optional nicety — a flat "always dense
+everywhere" implementation is not recommended and was not what this
+section's own cost estimate above assumed favorably.
+
+**Incremental/cached, not purely per-frame-from-scratch, is also strongly
+implied as necessary, not just possible:** re-relaxing a dense point set
+from a fresh straight-line seed every single frame (the same "if this is
+the first call ever or the end point just teleported, reset the whole
+chain" pattern `_simulate_rope`'s own header comment already documents for
+the CURRENT 27-point chain) would be far more expensive for a much denser
+set. An incremental design — starting each frame's relaxation from LAST
+frame's own already-converged shape (the same persistent-state pattern
+`_rope_points`/`_rope_prev_points` already use) and running only a few
+correction iterations per frame rather than a full from-scratch tightening
+— is the natural fit, consistent with how the existing Verlet integration
+already works, but is a real design decision to make explicitly, not an
+assumed given.
+
+### 6. Validation plan
+
+**Concrete before/after case: Stage 21's own persistent-tie repro,
+scenario (a).** `--rope-test --rope-test-offset=2.0,8.34375,2.0
+--rope-test-slack=3 --rope-test-duration=15 --tether-debug`, the same
+diagonal near-anchor crossing through `TMS TopFrameCollision` used to
+find the Stage 21 regression (`TETHER_INVESTIGATION_LOG.md`'s own Stage 21
+finding entry). Known baselines from that investigation, to compare
+against once this design is built:
+
+| | BEFORE (old global vector) | Stage 21 (local tangent, REVERTED) | This design's own target |
+|---|---|---|---|
+| `kink_angle_deg` (settled) | 74.8° | 129.6° (worse) | **should not exceed 74.8°, ideally well below it** |
+| flip-rate (dominant-axis alternation) | 0.00 | 0.64 (worse) | **should not be meaningfully worse than 0.00** |
+
+**Important methodological note, not glossed over:** the flip-rate metric
+used for Stage 21/Item 8 (dominant axis of `correction_local`, x vs. z,
+across consecutive `--tether-debug` `[EASED_PASS_DEBUG]` lines) is
+DEFINED IN TERMS OF the discrete per-member escape-axis choice this design
+removes — it may not be directly meaningful once there is no longer a
+single shared axis decision per member per call. An ANALOGOUS replacement
+metric (e.g., whether each individual dense point's own side-of-obstacle
+assignment changes frame to frame, or simply relying on `kink_angle_deg`'s
+own already-logged `kink_angle_oscillation_range_deg`, Stage 6, as the
+primary stability signal) would need to be defined as part of building
+this design, not assumed to carry over unchanged. **The core acceptance
+bar, regardless of which stability metric is used, is unchanged from both
+prior attempts' own standard: BOTH the stability signal AND the resulting
+kink angle must improve together, or at minimum neither may regress — a
+design that trades one for the other (exactly what both Item 8 and Stage
+21 did, in opposite directions) does not pass.** Per the standing five-pass
+discipline already established on this branch (build, independent
+reimplementation cross-check, non-tie-scenario regression, this real-world
+repro battery including the persistent-tie case specifically, fresh
+audit), the same battery of non-tie scenarios already used for Stage 21
+(headless smoke test, `--rope-test`, `--tether-test` × 3) would need to
+pass unchanged before this could be considered for shipping, in addition
+to the persistent-tie case above.
+
+### 7. Open risks and unknowns — not presented as risk-free
+
+1. **STON's own stated scope is 2D; this codebase is fully 3D.** The
+   paper's own abstract explicitly states "a string with two fixed
+   terminal points in a two dimensional space." Every obstacle in this
+   scene is a 3D axis-aligned box and the rope threads through full 3D
+   space. Generalizing STON's own convergence/correctness proof
+   (which could not be independently verified in this task per section 1's
+   own disclosed PDF-access limitation) to 3D is a real, unverified
+   extension, not something the paper itself is confirmed to claim.
+2. **Length-target vs. shortest-path conflict — the most significant open
+   risk, not a minor detail.** STON minimizes TOTAL STRING LENGTH. This
+   codebase's rope does NOT want the shortest possible path — `total_
+   length` (`RovState.tether_length_meters`, generally longer than the
+   direct taut distance) is a deliberately-maintained TARGET the existing
+   distance-constraint sweep enforces, with the excess length draping into
+   intentional visual/physical sag. A naive application of STON's own pure
+   length-minimization objective would pull the rope perfectly taut,
+   eliminating sag entirely — the opposite of what this system needs.
+   **This is why section 3 scopes this design to REPLACING the discrete
+   wide-axis tie-break specifically, not the whole rope-shape pipeline**
+   — the existing sag/catenary length-allocation machinery
+   (`_compute_piecewise_split_multi`/`_solve_piecewise_catenary_multi`)
+   would need to stay load-bearing and interact correctly with a dense,
+   continuously-relaxing point set, a combination not directly addressed
+   by the paper and not designed in detail here.
+3. **TMS anchor / continuous re-tightening, not a single converge-once
+   computation.** STON's own "anytime algorithm" framing describes
+   iterative convergence toward a single fixed problem instance (fixed
+   obstacles, fixed terminal points). This codebase's own terminal points
+   move every frame (the ROV end continuously, under real player input)
+   while the anchor end stays fixed at the TMS's own unmoving global
+   position — meaning any real implementation runs as CONTINUOUS
+   incremental re-tightening as the problem instance itself changes every
+   frame, not a single converge-and-stop computation. Whether starting
+   each frame's relaxation from the PREVIOUS frame's own converged shape
+   (the natural, incremental approach, per section 5) risks getting stuck
+   in a stale topological configuration as the ROV moves — versus properly
+   tracking a genuinely changing shortest-homotopic-path answer — is not
+   addressed by the paper's own single-instance convergence proof and is
+   flagged as unverified.
+4. **Interaction with the existing winch/payout mechanics.** No separate
+   "drum planning" roadmap item was found in this repository's own current
+   docs (`CLAUDE.md`, this file, `TETHER_INVESTIGATION_LOG.md` all
+   searched) — this risk is stated in terms of the REAL, confirmed system
+   instead: `tms_winch_speed`/`tms_payout_state`/commanded `tether_length_
+   meters` (the pay-out/reel-in mechanics `rov_controller.gd`/`tms.gd`
+   already implement). Since `total_length` is a hard input this design's
+   own tightening pass must respect exactly (see risk 2), any interaction
+   between a per-frame-varying commanded length (active pay-out or
+   reel-in, not just a static held length) and a dense, incrementally-
+   relaxing point set is unverified — does the point count/spacing itself
+   need to be re-derived every time length changes materially, and if so,
+   how expensive is that specifically, on top of the steady-state cost in
+   section 5.
+5. **Performance is estimated, not measured (see section 5).** The
+   20-99x point-count multiplier and the adaptive-density mitigation are
+   both reasoned from this codebase's own existing precedent and stated
+   costs, not from a working prototype — real profiling on the actual
+   target hardware, once built, is required before any performance claim
+   here is trusted.
+
+---
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
@@ -2323,3 +2694,5 @@ status` at the end of this task.
 - PBD/XPBD convergence and iteration-count tradeoffs: [XPBD: Position-Based Simulation of Compliant Constrained Dynamics](https://matthias-research.github.io/pages/publications/XPBD.pdf), [Hierarchical Position Based Dynamics](https://matthias-research.github.io/pages/publications/hpbd.pdf)
 - Real-world ROV tether management (tension/length/angle monitored
   continuously through a dive): [ROV Tether Management: A Guide to Safer Underwater Missions](https://eyerov.com/blogs/rov-tether-management/), [Tracking data of a Remotely Operated Vehicle and its tether using a motion capture system and a tension sensor](https://pmc.ncbi.nlm.nih.gov/articles/PMC12808086/)
+- Taut-string/elastic-band path tightening (Stage 22, OPEN ITEM #6):
+  [String Tightening as a Self-Organizing Phenomenon: Computation of Shortest Homotopic Path, Smooth Path, and Convex Hull (arXiv:2012.06513)](https://arxiv.org/abs/2012.06513)
