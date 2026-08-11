@@ -1772,9 +1772,10 @@ func _ready() -> void:
 				"name": "%s %s" % [node.get_parent().name, node.name],
 			})
 
-	## LEG_TRACE_TRACKER_SPEC.md Stage 22 Step 1 -- read-only diagnostic,
-	## no routing/tie-break code touched. See _log_obstacle_gap_
-	## diagnostic's own header comment for what this computes and why.
+	## LEG_TRACE_TRACKER_SPEC.md Stage 22 Steps 1-2 -- read-only
+	## diagnostic, no routing/tie-break code touched. See _log_obstacle_
+	## gap_diagnostic's own header comment for what this computes and
+	## why.
 	_log_obstacle_gap_diagnostic()
 
 	## Unshaded -- depth_lighting_controller.gd darkens ambient/fog
@@ -1814,7 +1815,7 @@ func _ready() -> void:
 ## beneath a wide plate, where the governing bound is set by the GAP
 ## between two members, not by how thin either one is on its own.
 ##
-## READ-ONLY / DIAGNOSTIC ONLY -- Stage 22 Step 1's own explicit scope.
+## READ-ONLY / DIAGNOSTIC ONLY -- Stage 22 Steps 1-2's own explicit scope.
 ## Mirrors this branch's own established diagnostic pattern (Stage
 ## 8/9/17/19, the miter-joint diagnostic): a pure, redundant
 ## recomputation over already-populated _wrap_members that touches no
@@ -1860,6 +1861,30 @@ func _ready() -> void:
 ## optimistic gap for exactly the member pairs most likely to be
 ## geometrically tight. The explicit per-axis-then-combine formula below
 ## has no such blind spot for axis-aligned boxes.
+##
+## JOINED_MEMBER_GAP_THRESHOLD_METERS (Stage 22 Step 2) -- Step 1's own
+## first run of this function surfaced a real finding the section 2
+## proposal text didn't anticipate: 22 of the 171 pairs come back at
+## EXACTLY 0.0000m, and every one of them is a direct structural joint
+## (a post meeting the plate it physically supports, a valve guard
+## meeting its mounting post) -- not an open corridor the tether could
+## ever need to route through. Folding those into the "governing
+## corridor gap" minimum makes it degenerate (half of 0.0000m =
+## 0.0000m, an unusable spacing bound). This threshold formalizes the
+## exclusion Step 1's own report already did by eyeball: any pair whose
+## gap is below it is classified JOINED -- still computed and printed
+## in full below, just excluded from the non-joined minimum. 0.05m is
+## chosen with a large margin on both sides for THIS scene as currently
+## authored, not a generic constant: every real joined pair measures
+## 0.0000m exactly (float-exact, not near-zero -- these are literally
+## touching/overlapping boxes by construction) and the smallest real
+## corridor is 0.7600m, so there is a 15x gap between "largest joined
+## reading" and "smallest genuine corridor" for this threshold to sit
+## inside -- no risk of misclassifying a real narrow corridor at
+## current scene scale. Would need re-deriving, not just reused
+## unchanged, if a future member is ever added whose real corridor gap
+## could plausibly fall under ~0.05m.
+const JOINED_MEMBER_GAP_THRESHOLD_METERS: float = 0.05
 func _log_obstacle_gap_diagnostic() -> void:
 	var pair_gaps: Array[Dictionary] = []
 	var skipped_pairs: int = 0
@@ -1890,25 +1915,40 @@ func _log_obstacle_gap_diagnostic() -> void:
 			pair_gaps.append({
 				"pair": "%s <-> %s" % [member_a["name"], member_b["name"]],
 				"gap": gap,
+				"joined": gap < JOINED_MEMBER_GAP_THRESHOLD_METERS,
 			})
 	pair_gaps.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return (a["gap"] as float) < (b["gap"] as float))
-	print("[OBSTACLE_GAP_DIAGNOSTIC] Stage 22 Step 1 -- %d member pairs tested, %d skipped (non-axis-aligned)" % [pair_gaps.size(), skipped_pairs])
+	print("[OBSTACLE_GAP_DIAGNOSTIC] Stage 22 Step 2 -- %d member pairs tested, %d skipped (non-axis-aligned), joined-pair threshold=%.4fm" % [pair_gaps.size(), skipped_pairs, JOINED_MEMBER_GAP_THRESHOLD_METERS])
+	var joined_count: int = 0
 	for entry in pair_gaps:
-		print("[OBSTACLE_GAP_DIAGNOSTIC] gap=%.4fm : %s" % [entry["gap"] as float, entry["pair"]])
-	if pair_gaps.size() > 0:
-		var min_entry: Dictionary = pair_gaps[0]
-		var min_gap: float = min_entry["gap"] as float
+		var joined: bool = entry["joined"] as bool
+		if joined:
+			joined_count += 1
+		print("[OBSTACLE_GAP_DIAGNOSTIC] gap=%.4fm %s: %s" % [entry["gap"] as float, "JOINED" if joined else "corridor", entry["pair"]])
+	## Non-joined minimum -- pair_gaps is already sorted ascending, so
+	## this is the first entry NOT tagged joined, not a second full scan
+	## needing its own sort.
+	var non_joined_min_entry: Dictionary = {}
+	for entry in pair_gaps:
+		if not (entry["joined"] as bool):
+			non_joined_min_entry = entry
+			break
+	print("[OBSTACLE_GAP_DIAGNOSTIC] %d of %d pairs classified JOINED (direct structural connection, excluded from corridor minimum)" % [joined_count, pair_gaps.size()])
+	if not non_joined_min_entry.is_empty():
+		var min_gap: float = non_joined_min_entry["gap"] as float
 		## 0.225m is this scene's own thinnest SINGLE _wrap_members box
 		## (Stage 22 section 2's own table, TMS post/plate) -- compared
 		## directly here so the console output states, without requiring
 		## a second manual step, which of the two candidate bounds
-		## (thinnest single obstacle vs. tightest obstacle-to-obstacle
-		## gap) actually governs, per that section's own "whichever is
-		## smaller" framing.
+		## (thinnest single obstacle vs. tightest NON-JOINED obstacle-
+		## to-obstacle gap) actually governs, per that section's own
+		## "whichever is smaller" framing.
 		var thinnest_single_obstacle_meters: float = 0.225
 		var governing_meters: float = minf(min_gap, thinnest_single_obstacle_meters)
-		print("[OBSTACLE_GAP_DIAGNOSTIC] MINIMUM obstacle-to-obstacle gap: %.4fm (%s)" % [min_gap, min_entry["pair"] as String])
-		print("[OBSTACLE_GAP_DIAGNOSTIC] governing figure = min(thinnest single obstacle %.4fm, tightest obstacle-to-obstacle gap %.4fm) = %.4fm -> Theorem 3 sample-spacing bound (half of governing) = %.4fm" % [thinnest_single_obstacle_meters, min_gap, governing_meters, governing_meters * 0.5])
+		print("[OBSTACLE_GAP_DIAGNOSTIC] MINIMUM non-joined (real corridor) obstacle-to-obstacle gap: %.4fm (%s)" % [min_gap, non_joined_min_entry["pair"] as String])
+		print("[OBSTACLE_GAP_DIAGNOSTIC] governing figure = min(thinnest single obstacle %.4fm, tightest non-joined obstacle-to-obstacle gap %.4fm) = %.4fm -> Theorem 3 sample-spacing bound (half of governing) = %.4fm" % [thinnest_single_obstacle_meters, min_gap, governing_meters, governing_meters * 0.5])
+	else:
+		push_warning("tms.gd: obstacle-gap diagnostic found NO non-joined pairs -- every tested pair classified JOINED, cannot compute a corridor minimum")
 
 
 ## Single source of truth for the leg-trace CSV header -- used by both

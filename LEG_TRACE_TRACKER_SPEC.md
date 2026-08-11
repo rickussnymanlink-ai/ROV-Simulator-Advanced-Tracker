@@ -2463,6 +2463,50 @@ figure (whichever is smaller: half the thinnest single obstacle, or half
 the tightest obstacle-to-obstacle gap) before any spacing value is
 hardcoded into an implementation.
 
+**BUILT AND RUN, Stage 22 Steps 1-2 (2026-08-11) — the diagnostic above is
+no longer just proposed, it has been implemented, run, and its result
+confirmed.** `_log_obstacle_gap_diagnostic` (`tms.gd`), read-only, called
+once from `_ready()` — see `TETHER_INVESTIGATION_LOG.md`'s own Stage 22
+Step 1/Step 2 entries for the full build/verification detail. Two
+findings, not one, came out of actually building this rather than
+estimating it in the abstract:
+
+1. **The literal "every pairwise gap" reading of this section's own
+   proposal text is degenerate.** Of the 171 pairs across `_wrap_members`'
+   19 auto-discovered members, 22 come back at exactly 0.0000m — every one
+   of them a DIRECTLY-JOINED structural connection (a post meeting the
+   plate it physically supports, a valve guard meeting its mounting
+   post), not an open corridor the tether could ever need to route
+   through. This section's own original text did not anticipate that
+   distinction. A `JOINED_MEMBER_GAP_THRESHOLD_METERS` = 0.05m was added
+   (Step 2) to classify and exclude these from the "governing corridor
+   gap" minimum, while still computing and printing every one of them
+   (tagged `JOINED`, not silently dropped). Safe at this scene's current
+   scale with a wide margin: every genuine joined pair measures 0.0000m
+   exactly (these are literally touching/overlapping boxes by
+   construction, not near-zero), and the smallest genuine corridor is
+   0.7600m — a 15x gap for the threshold to sit inside. Would need
+   re-deriving, not reused unchanged, if a future member's real corridor
+   could plausibly measure under ~0.05m.
+2. **Confirmed governing figure: the existing 0.225m thinnest-single-
+   obstacle proxy (TMS post/plate) still governs — the obstacle-to-
+   obstacle term does NOT tighten it.** The smallest non-joined
+   obstacle-to-obstacle gap, auto-computed (not eyeballed) by the
+   diagnostic, is **0.7600m** (`ManifoldStructure TopFrameCollision <->
+   ManifoldStructure Valve6GuardCollision`), well above 0.225m. So
+   `min(0.225m, 0.7600m) = 0.225m` remains the governing figure, and
+   **Theorem 3's own sample-spacing bound stays spacing ≤ 0.1125m** (half
+   of 0.225m) — unchanged from the figure this section's own table
+   already gave, now confirmed rather than assumed, and confirmed the
+   obstacle-to-obstacle scan this section itself called for does not
+   change it.
+
+**Still not done:** no spacing value has been hardcoded into any
+implementation — this remains a design/verification-only figure per this
+section's own scope. Whether/how a real STON implementation should itself
+re-derive `JOINED_MEMBER_GAP_THRESHOLD_METERS` or the 0.225m/0.1125m
+figures if scene geometry changes later is not addressed here.
+
 ### 3. Pipeline integration point
 
 **Replaces the discrete wide-axis tie-break specifically — the 4 call sites

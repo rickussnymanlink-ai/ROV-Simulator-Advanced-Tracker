@@ -3369,3 +3369,58 @@ other resolution, is an open design decision for whoever picks up Stage
 22 Step 2, not decided here. `_find_via_points`/`_first_crossing_in_
 segment` remain untouched; no spacing value has been hardcoded into any
 routing or tie-break code.
+
+---
+
+## Stage 22 Step 2 — joined-member exclusion formalized, governing bound CONFIRMED unchanged at 0.225m/spacing≤0.1125m (2026-08-11, READ-ONLY, no code changes)
+
+**Resolved Step 1's own open item (option (b) from that entry's own
+list): `_log_obstacle_gap_diagnostic` now classifies each pair via a new
+`JOINED_MEMBER_GAP_THRESHOLD_METERS` = 0.05m constant** — any pair with
+`gap < 0.05m` is tagged `JOINED` (still computed and printed, just
+excluded from the "non-joined corridor minimum" calculation) rather than
+folded into the governing figure. Chosen with a wide, disclosed margin
+for this scene's own current scale: every real joined pair measures
+0.0000m exactly (float-exact — these are literally touching/overlapping
+boxes by construction, confirmed again this step, not assumed carried
+over from Step 1), and the smallest real corridor is 0.7600m — a 15x
+margin either side of 0.05m, no risk of misclassification at current
+scene geometry. Still read-only: no routing/tie-break call site touched,
+`_find_via_points`/`_first_crossing_in_segment` not modified (grepped for
+both names in the diff before commit, same discipline as Step 1).
+
+**Re-ran the headless smoke test — the auto-computed result matches the
+task's own expected figure exactly, with no manual inspection required:**
+`22 of 171 pairs classified JOINED (direct structural connection,
+excluded from corridor minimum)`, and `MINIMUM non-joined (real corridor)
+obstacle-to-obstacle gap: 0.7600m (ManifoldStructure TopFrameCollision
+<-> ManifoldStructure Valve6GuardCollision)` — the same pair Step 1's own
+report identified by eyeball, now produced directly by the diagnostic
+itself. Final line: `governing figure = min(thinnest single obstacle
+0.2250m, tightest non-joined obstacle-to-obstacle gap 0.7600m) = 0.2250m
+-> Theorem 3 sample-spacing bound (half of governing) = 0.1125m`.
+
+**Confirmed, not merely re-asserted: the obstacle-to-obstacle term does
+NOT tighten the existing 0.225m single-obstacle proxy.** The 0.7600m
+non-joined minimum stays comfortably above 0.225m, so the governing
+figure and the Theorem 3 spacing bound (spacing ≤ 0.1125m) are unchanged
+from what Stage 22 section 2's own table already gave before any of this
+diagnostic work started — this step's real contribution is replacing "we
+believe this because the joined-pair 0.0000m readings are obviously not
+real corridors" with an auto-computed, threshold-driven confirmation that
+doesn't depend on eyeballing the sorted list each time the scene changes.
+
+**`LEG_TRACE_TRACKER_SPEC.md`'s own Stage 22 section 2 updated in place**
+with a new "BUILT AND RUN, Stage 22 Steps 1-2" block recording both
+findings (the joined-pair degeneracy and the confirmed 0.225m/0.1125m
+bound) directly under the original proposal text, rather than only here.
+
+**Not done this step, still open:** no spacing value has been hardcoded
+into any routing/implementation code — this remains a diagnostic-only
+confirmation. `JOINED_MEMBER_GAP_THRESHOLD_METERS` is disclosed as scene-
+scale-specific (safe today given the 15x margin, not a generically-safe
+constant) and would need re-deriving if a future member's genuine
+corridor could plausibly measure under ~0.05m. Whether/how STON's own
+eventual implementation (Stage 22 sections 3-7) re-derives these figures
+at runtime, versus reusing today's hardcoded 0.225m/0.05m readings, is
+not addressed by this step.
