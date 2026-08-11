@@ -4054,3 +4054,68 @@ schema — `frame_index` (col 3), `member_id` (col 11), `via_point_world_*`
 `live_clearance_member_name` (col 67), `reseed_count`/`reseed_this_frame`
 (cols 95-96), `wide_axis_a_vote_fraction`/`wide_axis_selected_side` (cols
 143, 145). No code changes made this task.
+
+---
+
+## TOOLING — `correction_local` dominant-axis exposed live/CSV, closing the OPEN ITEM #6 CSV-analysis gap (2026-08-12)
+
+**Not a finding — logging what was added, per this task's own instruction.**
+Closes the specific gap the live-flight analysis two entries above flagged:
+"`correction_local`'s own dominant axis has no CSV column ... Task item 2's
+'correction_local dominant axis' column could not be filled in for any
+window; flagged as a real gap, not silently skipped" (that data only ever
+existed in `[EASED_PASS_DEBUG]`/`[SAFETY_PASS_DEBUG]` console prints gated
+behind `--tether-debug`, confirmed not active on that flight). Same
+pattern the wide_axis_a_vote_fraction tooling entry above already
+established, applied to a second metric.
+
+**tms.gd, additive only, `_find_via_points`/`_first_crossing_in_segment`
+untouched:**
+- `_ston_correction_dominant_axis(correction_local)` (new static helper,
+  next to `_ston_wide_axis_selected_side`) — the SAME metric Stage 21/22's
+  own Pass 4 verification computed by hand from grepped console lines for
+  flip-rate counting ("dominant axis (x vs z) of `correction_local`"),
+  generalized from that entry's x-vs-z (valid only because the one member
+  analyzed there has a vertical `thin_axis`) to all 3 axes so it means the
+  same thing for any member. Pure function of the vector, calls/reads
+  nothing else.
+- `_live_correction_dominant_axis_by_member` / `_live_correction_dominant_
+  axis_flip_by_member` (Dictionary, keyed by member name) — stashed at the
+  SAME 4 live wrap-correction call sites the vote_fraction dicts already
+  use (the eased pass and the three `_apply_wrap_safety_pass` loops),
+  right after each site already computes its own `correction_local`. Flip
+  flag is true when this member's dominant axis differs from the LAST time
+  a correction was computed for that same member (`_live_prev_correction_
+  dominant_axis_by_member`, a separate tracking dict) — i.e. the exact
+  question Pass 4's own manual consecutive-console-line comparison
+  answered, now live instead of requiring a `--tether-debug` grep after
+  the fact. Always on, not gated by `_leg_trace_logging`, same convention
+  as the vote_fraction dicts.
+- `_log_leg_trace_router`'s CSV/console row now ALSO logs
+  `correction_local_dominant_axis` / `correction_local_dominant_axis_flip`
+  (read from the always-on dicts above, not recomputed a third way),
+  appended as 2 new trailing CSV columns (147 total, up from 145) — no
+  existing column's index shifts.
+
+**hud_telemetry.gd, FLIGHT DATA box:** new `AXIS: %s  FLIP: %s` line,
+reading the tms.gd state above, keyed by the same `live_member` the
+VOTE/SIDE fields already use. `"N/A"`/`"--"` sentinel when the current
+member wasn't touched by any correction pass this frame, same convention
+as MEMBER/VOTE/SIDE. `"TRACKER: ACTIVE (NNN cols)"` literal and its own
+history comment updated 101 -> 103, following that comment's own existing
+(base-header-plus-tail-scalars) counting convention, not the true full
+147-column CSV width — see that comment's own disclosed scope.
+
+**Verification:** headless smoke test (plain `--quit`) — clean, 0 script/
+parse errors. `--rope-test --rope-test-obstacle --rope-test-obstacle-
+target=manifold-topframe --leg-trace-csv=` (15s duration) — header counted
+at exactly 147 columns, every one of 460 data rows also counted at exactly
+147 (no drift). Real, non-sentinel values populate: rows bound to
+`ManifoldStructure TopFrameCollision` (230 of 460) read
+`correction_local_dominant_axis=X, correction_local_dominant_axis_flip=
+false` throughout this run (a single-obstacle, non-tie-break scenario —
+consistent with Stage 22 Step 3b's own finding that flips are rare/absent
+outside a constructed near-tie geometry, not a bug); the trailing `NONE`
+rows (pinned end leg, never bound to a member) correctly read the `N/A`
+sentinel instead of a fabricated axis. No true visual screenshot of the
+HUD box itself — same limitation the prior tooling entry disclosed.

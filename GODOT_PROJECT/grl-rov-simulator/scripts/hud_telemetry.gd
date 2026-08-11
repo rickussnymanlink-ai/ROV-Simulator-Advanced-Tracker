@@ -690,10 +690,14 @@ func _update_taut_solver_mode_readout() -> void:
 ## live-flight-test task, 2026-08-11: wide_axis_a_vote_fraction/wide_
 ## axis_a_vote_fraction_delta/wide_axis_selected_side, appended to fix
 ## the stale chosen_wide_axis/path_along_wide_axis_a/b columns -- see
-## tms.gd's own _leg_trace_csv_header_string comment). Kept in sync THIS
-## time (see Stage 15's own comment above for the 88-cols staleness this
-## exact literal was found with before) -- updated in the same task that
-## changed the real count, not left for a future fix.
+## tms.gd's own _leg_trace_csv_header_string comment) -> 103 (TETHER_
+## INVESTIGATION_LOG.md gap, tooling task, 2026-08-12: correction_local_
+## dominant_axis/correction_local_dominant_axis_flip, closing the gap
+## that investigation flagged -- this same data only ever existed in
+## [EASED_PASS_DEBUG]/[SAFETY_PASS_DEBUG] console prints before). Kept
+## in sync THIS time (see Stage 15's own comment above for the 88-cols
+## staleness this exact literal was found with before) -- updated in the
+## same task that changed the real count, not left for a future fix.
 func _update_leg_trace_status_readout(delta: float) -> void:
 	var console_active: bool = _tms.get("_leg_trace_logging")
 	var csv_path: String = _tms.get("_leg_trace_csv_path")
@@ -736,7 +740,7 @@ func _update_leg_trace_status_readout(delta: float) -> void:
 		leg_trace_status_label.add_theme_color_override("font_color", TURNS_DANGER_COLOR)
 		return
 
-	var status_line: String = "TRACKER: ACTIVE (101 cols)"
+	var status_line: String = "TRACKER: ACTIVE (103 cols)"
 	if csv_active:
 		leg_trace_status_label.text = "%s\n%s" % [status_line, csv_path]
 	else:
@@ -926,6 +930,22 @@ func _update_diagnostics_panel(delta: float) -> void:
 			if oscillation_by_member.has(live_member):
 				oscillation_field = "YES" if oscillation_by_member[live_member] else "NO"
 
+	## TETHER_INVESTIGATION_LOG.md gap (tooling task, 2026-08-12) --
+	## dominant-axis/flip fields, same "real values, not a redundant
+	## approximation" sourcing VOTE/SIDE above already established: read
+	## from tms.gd's own always-on _live_correction_dominant_axis_by_
+	## member/_live_correction_dominant_axis_flip_by_member (see those
+	## dicts' own header comment in tms.gd, near the wide_axis_a_vote_
+	## fraction dicts). "N/A" sentinel (member not corrected by any pass
+	## THIS frame) shown as "--", same convention as MEMBER/VOTE/SIDE
+	## above -- the flip field also reads "--" in that case rather than a
+	## fabricated NO, since "no flip" and "no data" are different claims.
+	var dominant_axis_by_member: Dictionary = _tms.get("_live_correction_dominant_axis_by_member")
+	var dominant_axis_flip_by_member: Dictionary = _tms.get("_live_correction_dominant_axis_flip_by_member")
+	var dominant_axis: String = String(dominant_axis_by_member.get(live_member, "N/A")) if live_member != "" else "N/A"
+	var dominant_axis_field: String = "--" if dominant_axis == "N/A" else dominant_axis
+	var dominant_axis_flip_field: String = "--" if dominant_axis == "N/A" else ("YES" if bool(dominant_axis_flip_by_member.get(live_member, false)) else "NO")
+
 	## frame_index -- Engine.get_physics_frames() directly, the exact same
 	## API tms.gd's own frame_index local (_log_leg_trace) already reads
 	## (see that var's own line there) -- no tms.gd exposure needed, this
@@ -933,11 +953,11 @@ func _update_diagnostics_panel(delta: float) -> void:
 	## of the leg-trace tracker.
 	var frame_index_field: int = Engine.get_physics_frames()
 
-	diagnostics_panel_label.text = "POS: %.1f, %.1f, %.1f\nMEMBER: %s\nCLEARANCE: %s\nCLEARANCE (SURF): %s\nTETHER: %s / %s\nKINK: %s\n%s\nVOTE: %s  SIDE: %s\nVOTE Δ: %s\nTIE PROX: %s\nKINK (live): %s\nCONVERGED: %s  OSC: %s\nFRAME: %d\nFPS: %d  DT: %.1fms" % [
+	diagnostics_panel_label.text = "POS: %.1f, %.1f, %.1f\nMEMBER: %s\nCLEARANCE: %s\nCLEARANCE (SURF): %s\nTETHER: %s / %s\nKINK: %s\n%s\nVOTE: %s  SIDE: %s\nVOTE Δ: %s\nTIE PROX: %s\nKINK (live): %s\nCONVERGED: %s  OSC: %s\nAXIS: %s  FLIP: %s\nFRAME: %d\nFPS: %d  DT: %.1fms" % [
 		pos.x, pos.y, pos.z, member_field, clearance_field, surface_field,
 		visible_field, total_field, kink_field, wide_axis_gauge_field,
 		vote_field, selected_side, vote_delta_field, tie_proximity_field, live_kink_field,
-		converged_field, oscillation_field, frame_index_field,
+		converged_field, oscillation_field, dominant_axis_field, dominant_axis_flip_field, frame_index_field,
 		Engine.get_frames_per_second(), delta * 1000.0,
 	]
 
