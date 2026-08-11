@@ -3158,3 +3158,115 @@ flagged as candidate OPEN ITEM #8 (solver non-convergence directly
 coincident with the pilot's own witnessed flicker, `live_flight_20260810_
 1810.csv` frames 8556-8567, see that entry above) rather than any more
 elaborate static geometric model of the rendered tube.
+
+---
+
+## OPEN ITEM #8 pooled 3-file verdict: unconfirmed candidate, real signal on the underlying phenomenon, both specific sub-hypotheses weakened (2026-08-11)
+
+**Final pass on this lead, per this task's own instruction to report plainly
+and move on regardless of outcome.** The prior single-file test (`live_
+flight_20260810_0103.csv` alone) found exactly 3 penetration episodes total
+— the file's own full population, not a sample of a larger one — leaving
+duration, via-point-set volatility, and non-convergence perfectly confounded
+in a single positive case (B3). This entry pools the SAME whole-file
+episode-scan method (contiguous negative `penetration_depth_meters` runs,
+any router/member, a >15-frame gap breaks a run) across all 3 referenced
+flights.
+
+**Column availability, confirmed directly (not assumed):** `converged`,
+`leg_correction_magnitude`, and `via_point_set_signature` are present in all
+3 files (columns 31/32/46 in every header). `live_segment_clearance_member_
+name` remains Stage-19-only (`live_flight_20260810_1810.csv` alone).
+
+**Total pooled: 11 episodes across 234 frames, all three files.**
+
+- `live_flight_20260809_2106.csv`: 1 episode (the already-known frames
+  17338-17343, 3 frames, 0 non-converged, static signature).
+- `live_flight_20260810_0103.csv`: 3 episodes (the already-known B1/B2/B3 —
+  reproduced exactly, cross-validating the scan against the prior task's own
+  numbers).
+- `live_flight_20260810_1810.csv`: **7 episodes, 4 of them newly found by
+  this whole-file pass** (frames 4322-4349, 4378-4447, 5178-5223,
+  5264-5306 — 12/28/19/19 frames respectively), plus 3 single-frame blips
+  (frames 8315, 8619, 8652). None of these 7 is the file's own already-known
+  OPEN ITEM #8 origin event (frame 8556-8572) — see below.
+
+**Across ALL 298,443 pooled rows in the 3 files, the ONLY member that EVER
+shows router-candidate penetration, on either router, is `ManifoldStructure
+PostBackRightCollision`, always on DEFAULT.** No plate, no other post, no
+NEW_SOLVER row, anywhere, in any of the 3 flights.
+
+**Important scope clarification, caught while verifying: the origin OPEN
+ITEM #8 event itself (frame 8556-8572) never had negative `penetration_
+depth_meters` at all** — checked directly, it stayed positive throughout
+(0.0139m-0.0312m) despite `converged=false` at every frame 8552-8567. The
+origin event was located via the pilot's own visual report and the HUD's
+own worst-`live_clearance_meters` timing, not via router-candidate
+penetration — it sits OUTSIDE this entry's own "negative-penetration
+episode" definition entirely. The non-convergence phenomenon evidently
+occurs both with AND without router-candidate penetration; this entry's own
+pooled analysis below only covers the penetrating case, per this task's own
+explicit scope.
+
+**Pooled duration-split rate (median duration = 12 frames, `1810`'s own
+Episode 1):**
+- Below-or-at median (<=12 frames, 6 episodes: B2, A, E1, E5, E6, E7):
+  26 total frames, 8 non-converged = **30.77%**.
+- Above median (>12 frames, 5 episodes: B1, B3, E2, E3, E4): 208 total
+  frames, 49 non-converged = **23.56%**.
+- **The lower-duration bucket shows the HIGHER rate, not the higher-duration
+  bucket** — the opposite of what the single-file (n=3) analysis suggested.
+  A mean-duration split (21.27 frames) gives the same direction (35.29% vs.
+  18.12%), confirming this isn't an artifact of exactly where the median
+  falls. **Duration does not show a positive relationship with non-
+  convergence rate once pooled — this specific candidate mechanism is
+  weakened, not confirmed, by the larger sample.**
+
+**Pooled via-point-set volatility cross-tab:**
+- Episodes WITH non-convergence (5 of 11: B3, E1, E2, E3, E4): only 1 of 5
+  (20%, B3 itself) shows any signature volatility. **The other 4 — including
+  the two most severe by rate, E4 at 78.9% and E1 at 66.7% — show a
+  completely STATIC via-point-set throughout, same as every non-matching
+  episode.**
+- Episodes WITHOUT non-convergence (6 of 11): 0 of 6 (0%) show volatility.
+- **B3's own signature fluctuation, which looked like a clean 100%-vs-0%
+  separator at n=3, does not replicate — 4 of 5 real non-convergent episodes
+  in the pooled set show no via-point-set change at all. This specific
+  candidate mechanism is weakened, not confirmed, by the larger sample.**
+
+**What DOES replicate: non-convergence itself is a real, recurring
+phenomenon on this exact member, not a one-off.** 5 of 11 pooled episodes
+(45.5%) show at least one non-converged frame, including two severe cases in
+`live_flight_20260810_1810.csv` (E1: 8/12 frames, 66.7%; E4: 15/19 frames,
+78.9%) that were never examined before this entry. Pooled non-convergence
+rate across all 234 frames: 57/234 = 24.4%. This is not nothing — it is a
+real, reproducible signal that PostBackRightCollision penetration episodes
+frequently coincide with solver non-convergence, at a rate far above what a
+rare, coincidental artifact would suggest.
+
+**Verdict, stated plainly per this task's own explicit instruction not to
+force a conclusion: OPEN ITEM #8 remains an unconfirmed candidate.** The
+underlying phenomenon (non-convergence co-occurring with PostBackRightCollision
+penetration) is real and replicates across 2 of 3 files and multiple
+independent episodes — this is NOT the same "insufficient data, learned
+nothing" outcome the miter-joint hypothesis produced. But the two SPECIFIC
+mechanisms this thread proposed to explain WHY (via-point-set volatility,
+episode duration) are both weakened by the larger pooled sample, not
+strengthened — B3's own apparent signature was one data point's worth of
+coincidence, not a general pattern. **Insufficient real-flight data exists
+to identify what DOES distinguish the 5 non-convergent episodes from the 6
+convergent ones** — with only 11 total episodes, most flight sessions
+producing 0-3 each, real-flight data alone is unlikely to accumulate a
+much larger sample without many more hours of piloted flight time
+specifically near this member.
+
+**Requires either a synthetic repro capable of generating many independent
+PostBackRightCollision penetration episodes on demand (so duration,
+approach geometry, and via-point-set behavior could be varied
+independently and tested properly, the same controlled-variable approach
+the miter-joint task's own positive-control check already demonstrated is
+possible) or substantially more real flight hours before this lead can be
+revisited with any statistical confidence.** Not pursued further this
+task, per its own explicit "quick final pass... this investigation thread
+will move on regardless of outcome" scope. OPEN ITEM #5 (the original
+goal) remains open and untouched by this entry.
