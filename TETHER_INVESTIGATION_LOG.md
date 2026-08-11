@@ -3626,3 +3626,113 @@ edits — see the commit's own diff for the exact figure). `hud_telemetry.gd`
 or `assets/rov_model/` touched. `_find_via_points`/`_first_crossing_in_
 segment` confirmed untouched by a full diff grep before commit (only
 mentioned by name inside new comments, never in modified code).
+
+---
+
+## Stage 22 Step 3b — geometry sweep bracketing the tie diagonal: Pass 2's disclosed correlated-flip risk does NOT appear in the real engine (2026-08-11, READ-ONLY verification, no code changes)
+
+**Purpose: directly probe, in the real engine, the risk Step 3's own Pass 2
+disclosed rather than dismissed** — a from-scratch Python reimplementation
+of `_ston_wide_axis_vote_fraction` found that a sampling window running
+EXACTLY parallel to a plate's own x=z tie diagonal makes roughly half the
+dense samples flip their vote simultaneously, a large single-step jump the
+design's own "smooth averaging" claim doesn't survive in that specific
+synthetic construction — and Pass 4's own single tested point (the exact
+diagonal, offset x=z=2.0) didn't reach that alignment in practice, but one
+point doesn't rule it out nearby. **No code was changed this task** — the
+already-shipped mechanism (`_ston_wide_axis_vote_fraction`, the 4 call
+sites, commit `2bfbf19`) was tested as-is.
+
+**Method: 6 new `--rope-test-offset` points bracketing the exact diagonal
+from both sides**, keeping `x + z = 4.0` constant (so `x - z = 2*eps` sweeps
+through the tie exactly as Pass 2's own synthetic model did, for direct
+comparability) and `y = 8.34375`/`--rope-test-slack=3`/`--rope-test-
+duration=15`/`--tether-debug` unchanged from Pass 4's own repro:
+
+| eps | offset (x, y, z) | settled `kink_angle_deg` | `detour_length` | flip-rate (TMS TopFrameCollision) |
+|---|---|---|---|---|
+| −0.50 | 1.50, 8.34375, 2.50 | 121.8° | 10.2349m | 0.0000 (0/2715) |
+| −0.15 | 1.85, 8.34375, 2.15 | 79.4° | 8.9577m | 0.0000 (0/3615) |
+| −0.03 | 1.97, 8.34375, 2.03 | 77.9° | 8.9359m | 0.0000 (0/1807) |
+| **0 (Pass 4's own point)** | **2.00, 8.34375, 2.00** | **74.8°** | **8.9312m** | **0.0000 (0/1807)** |
+| +0.03 | 2.03, 8.34375, 1.97 | 77.9° | 8.9359m | 0.0000 (0/1807) |
+| +0.15 | 2.15, 8.34375, 1.85 | 79.4° | 8.9577m | 0.0000 (0/3615) |
+| +0.50 | 2.50, 8.34375, 1.50 | 121.8° | 10.2349m | 0.0000 (0/2715) |
+
+Flip-rate computed via the identical method Pass 4/Stage 21 both used:
+dominant axis (x vs z) of `correction_local` across every `[EASED_PASS_
+DEBUG]` line for TMS TopFrameCollision's own `member_origin=(0, -21.6625,
+20)`, transitions between consecutive logged corrections counted as a flip
+when the dominant axis changes.
+
+**Result: zero flips at every single tested point, no exception.** The
+kink-angle progression is smooth, perfectly mirror-symmetric (±0.03/±0.15/
+±0.50 pairs are numerically IDENTICAL to each other, as expected for a
+geometry symmetric about the tie diagonal), and shows no discontinuity or
+spike anywhere in the bracketed range — a clean, monotonically-widening V
+centered on the exact tie (74.8° at the tie itself, rising smoothly to
+121.8° a full 0.5m off it on either side). Zero warnings/errors in any of
+the 6 runs. One incidental observation, not a concern: WHICH axis ends up
+dominant differs across the sweep (X at ±0.03/±0.15, Z at 0/±0.50) — this
+is a valid, expected property of a symmetric near-tie (different starting
+geometries can validly converge to different final choices) and is
+unrelated to stability, since flip-rate measures oscillation WITHIN one
+run, not agreement ACROSS different runs — every single run, regardless of
+which axis it settled on, did so with zero mid-run flips.
+
+**Verdict, stated plainly per this task's own instruction: the correlated-
+flip failure mode Pass 2's synthetic model could construct in isolation
+does NOT appear at any tested angle in the real engine, across a 1.0m-wide
+bracket centered exactly on the degenerate alignment.** Plausible
+explanation, consistent with Step 3's own Pass 4 finding: the real per-
+frame sampling window is built from actual `_rope_points` neighbors under
+continuous distance-constraint/reference-curve influence, which apparently
+never sits precisely parallel to the tie diagonal long enough, or precisely
+enough, to reproduce the idealized rigid-line construction Pass 2's Python
+model used. **This is an empirical result from one repro family (TMS
+TopFrameCollision, this specific slack/offset scale), not a proof the risk
+can never manifest for a different member/geometry/scale** — Pass 2's own
+disclosed risk remains a documented, real property of the algorithm's
+worst case; it simply was not reachable within this bracket. No fix
+attempted or needed this task, per its own explicit "report only" scope.
+
+**Not investigated this task:** other plate-like members (Manifold/Jacket
+topframes, valve guards), other slack values, or a finer sweep than the
+6-point bracket used here. If OPEN ITEM #6 is ever revisited with a
+different repro that DOES trigger visible oscillation, re-running this
+same sweep methodology against that repro's own geometry would be the
+natural first diagnostic step.
+
+---
+
+## TRACKED FOLLOW-UP (low priority, no code change) — Stage 10 CSV columns describe the superseded pre-Stage-22 tie-break mechanism
+
+**Recorded here as a tracked item, not acted on.** Stage 22 Step 3's own
+commit (`2bfbf19`) deliberately left the Stage 10 CSV-logging block inside
+`_log_leg_trace_router` (`tms.gd`, the block computing `chosen_wide_axis`/
+`path_along_wide_axis_a`/`path_along_wide_axis_b` for the leg-trace CSV) un-
+updated — it is a SEPARATE, independent REDUNDANT recomputation (not a
+function call into `_ston_wide_axis_vote_fraction` or `_closest_point_on_
+box_boundary_3d`), so it still computes and logs figures based on the OLD
+"old global vector" mechanism, which no longer describes what the live
+routing at the 4 real call sites actually does as of Stage 22 Step 3. This
+was flagged in-place in `tms.gd`'s own comment at the time (a "STAGE 22
+DISCLOSED LIMITATION, NOT UPDATED THIS STAGE" block) and in Step 3's own
+report, and is restated here for durable tracking per this task's own
+instruction.
+
+**Low priority, per this entry's own assessment:** these are diagnostic CSV
+columns (leg-trace analysis/debugging aid), not anything read by live
+routing, rendering, or the HUD — a stale value here cannot cause a visible
+gameplay or safety regression, only a misleading number for anyone
+analyzing a leg-trace CSV recorded after Stage 22 Step 3 who assumes this
+column still reflects live behavior.
+
+**Recommended resolution, whenever this is picked up:** either (a) update
+the Stage 10 block to call `_ston_wide_axis_vote_fraction` directly
+(mirroring `_leg_trace_contact_analysis`'s own precedent, which DOES
+already follow the new mechanism automatically since it calls through the
+shared `_compute_segment_wrap_correction` helper), or (b) rename/re-
+document the affected CSV columns as `legacy_chosen_wide_axis` (or similar)
+to make the staleness self-evident to anyone reading the schema, rather
+than silently assuming current relevance forever.
