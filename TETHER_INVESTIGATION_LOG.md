@@ -3798,3 +3798,259 @@ for an unbound leg; `0.000000,0.000000,FULL_EDGE` for a bound one). No true
 visual screenshot of the HUD box itself — screenshot automation is
 unreliable in this environment; Snyman's own next live flight is the real
 confirmation.
+
+---
+
+## Live flight analysis — persistent tether "loop/snag" near TMS posts: not a duplicate-via-point artifact, but its formation correlates with one (2026-08-11)
+
+**Read-only CSV analysis, no code changes.** `live_flight_20260811_2308.csv`
+(94,811 rows, full 145-column schema including the Item #6 vote_fraction
+columns, commit `9dc15c2`). Investigates a pilot-observed tether loop that
+appeared visually stuck near TMS's own post members across two separate
+occurrences, per 11 HUD screenshots at named `frame_index` values (see
+task's own table). All frame numbers below are `frame_index`, DEFAULT
+router only unless stated — `NEW_SOLVER` never carries a non-NaN
+`kink_angle_deg` anywhere in this file (checked at the frames below), i.e.
+DEFAULT was the sole driving router the entire flight.
+
+**Zeroth finding, load-bearing for everything below: the screenshots'
+"MEMBER" field is NOT the via-point's own bound member.** It reads
+`live_clearance_member_name` (Stage 8's independent "closest point on the
+whole rope" scan), not `member_id` (which member THIS leg's via-point
+routes against). Confirmed directly at `frame_index`=26660: `member_id`
+(DEFAULT's own, and only, via-point) = `TMS TopFrameCollision`, while
+`live_clearance_member_name` = `TMS PostFrontLeftCollision` — the exact
+member the screenshot table names. The two only coincide when the closest
+point on the rope happens to sit near the same structure the router is
+actively routing against, which — see below — is NOT the case for most of
+this investigation's own primary window.
+
+### 1-2. Frame windows pulled, member_id/via-points/kink/converged/vote
+
+- **[15265-17413]** (first reported occurrence, "tangled" → "cleaner"):
+  `frame_index`=15265 is a genuine (non-duplicate) 2-via-point route,
+  anchor→`TMS TopFrameCollision`→`TMS PostFrontRightCollision`→end,
+  `converged=false` (matches the screenshot exactly). By 17413 it's
+  collapsed to the single `TMS TopFrameCollision` via-point,
+  `kink_angle_deg`=143.205516 (matches the screenshot's 143.2 exactly),
+  `converged=true`. This window is real via-point-level tangling/settling
+  at the via-point itself — unlike the main window below, the CSV's own
+  `kink_angle_deg` and the screenshot's reported KINK agree here.
+- **[26660-35259]** (the dense persistence window — see finding below):
+  every single frame has exactly one via-point, bound to `TMS
+  TopFrameCollision`, plus the trailing anchor/end leg (5,482 frames
+  checked, 5,482 rows each, no exceptions). `wide_axis_a_vote_fraction`=
+  `1.000000` and `wide_axis_selected_side`=`FULL_EDGE` on every single one
+  of those rows too — maximally decisive, nowhere near the 0.5 tie zone
+  (matches the screenshot's own TIE_PROX=0.500 reading at 30738 exactly:
+  `|1.0 - 0.5| = 0.5`). `converged=true` on all 5,482 rows.
+- **[30738 ± 200]:** confirms the above — `member_id`=`TMS
+  TopFrameCollision`, `wide_axis_a_vote_fraction`=1.0, `wide_axis_selected_
+  side`=FULL_EDGE, `live_clearance_member_name` briefly reads `TMS
+  TopFrameCollision` itself at exactly 30738 (reverts to
+  `PostFrontLeftCollision` at neighboring frames) — this is the one frame
+  in the whole window where the screenshot's MEMBER field and the actual
+  via-point binding genuinely coincide, which is presumably why Snyman
+  captured VOTE/SIDE/TIE_PROX there specifically (those fields are only
+  meaningful for the currently-closest member).
+- **[35259-37804]:** see the dedicated transition finding (item 4) below.
+- **[45039-48461]:** `member_id` distribution is NONE (2,322 rows, direct
+  route) / `TMS TopFrameCollision` (1,670) / `TMS PostFrontRightCollision`
+  (791) / `TMS PostFrontLeftCollision` (122) — i.e. genuinely mixed,
+  actively-routing traffic, not a second multi-thousand-frame freeze (see
+  item 5).
+
+**Not available in this CSV, disclosed rather than guessed:**
+`correction_local`'s own dominant axis has no CSV column (only
+`leg_correction_magnitude` etc., scalar magnitudes) — that data only ever
+existed in the `[EASED_PASS_DEBUG]`/`[SAFETY_PASS_DEBUG]` console prints
+gated behind `--tether-debug`, which was confirmed NOT active this flight
+(per the launch task's own report). Task item 2's "correction_local
+dominant axis" column could not be filled in for any window; flagged as a
+real gap, not silently skipped.
+
+### 3. Duplicate-via-point check (OPEN ITEM #3) — PRIMARY HYPOTHESIS: NOT CONFIRMED for the persistence window itself, but STRONGLY CORRELATED with the loop's formation
+
+**Inside the [26660-35259] persistence window: zero duplicates, the entire
+time.** Exactly 1 via-point-bound row + 1 trailing END row per frame,
+5,482/5,482 frames, no exceptions, no `via_point_set_signature` ever
+containing a `|`. **This directly contradicts the primary hypothesis as
+originally framed** — the loop does NOT persist because of an elevated or
+sustained duplicate-via-point count; there is exactly one via-point the
+entire time, and it never changes.
+
+**But immediately BEFORE the window opens, a real 4x-duplicate burst — the
+exact OPEN ITEM #3 quirk (see the 2026-08-10 entry above, and this file's
+own OPEN ITEMS section item 3) — occurs on the relevant post, and the loop
+appears to form in its immediate aftermath:**
+
+- `frame_index` 25931-25932: single via-point, `TMS PostFrontLeftCollision`,
+  `kink_angle_deg` 133.9°→137.5°.
+- `frame_index` 25934-25941 (4 frames, ~140ms): DEFAULT logs **4 identical
+  duplicate legs**, all bound to `TMS PostFrontLeftCollision`
+  (`via_point_set_signature`=`"TMS PostFrontLeftCollision|TMS
+  PostFrontLeftCollision|TMS PostFrontLeftCollision|TMS
+  PostFrontLeftCollision"`, `insert_remove_reason`=`NONE` throughout — not
+  tagged). `kink_angle_deg` swings violently across these frames: 87.9° →
+  102.5° → 163.7° → 165.4° → 122.3°, with `kink_angle_delta_deg` hitting
+  61.2 and -43.2 — real, large, single-frame jumps, not noise.
+  `converged=true` throughout despite this.
+- `frame_index` 25943 (2 frames after the last duplicate row): the
+  via-point set **abruptly switches members entirely**, from
+  `PostFrontLeftCollision` to `TMS TopFrameCollision` — a different
+  physical structure — with a fresh, low kink_angle_deg (12.07°).
+- `frame_index` 25948 (5 frames later): this new `TopFrameCollision`
+  via-point's own world-space position takes the EXACT coordinate value
+  that then stays byte-identical for the next ~10,700 frames (see finding
+  below) — `kink_angle_deg` at the via-point itself collapses to near-zero
+  (0.32°) and stays low there for the rest of the persistence window
+  (checked: min 0.024°, max 179.8°, average 19.6° across the window — the
+  via-point's OWN local kink is volatile and mostly small, not a sustained
+  180° fold — see the zeroth finding above for why this doesn't contradict
+  the screenshot's own 138-162° KINK readings).
+
+**Verdict on item 3, stated plainly: correlation with the loop's FORMATION
+is real and well-evidenced (a confirmed 4x-duplicate burst on the visually
+relevant post, ~7-17 frames before the frozen via-point and the reported
+loop both appear); correlation with the loop's PERSISTENCE is directly
+disconfirmed (zero duplicates the entire ~8,600-frame persistence span).**
+This reframes rather than confirms the original hypothesis: OPEN ITEM #3's
+quirk looks like a plausible TRIGGER for whatever physical rope
+configuration became the stuck loop, not its ongoing CAUSE.
+
+### 4. The [35259-37804] transition — what actually happened at "WRAP: INACTIVE"
+
+**The via-point does not merely change at 37804 — it disappears entirely,
+and it disappears 1,162 frames EARLIER than the screenshot's own reported
+frame.** Pinpointed exactly: `frame_index`=36640 is the LAST frame with a
+via-point bound to `TMS TopFrameCollision` (still at the same frozen
+coordinate, `(-1.6625, -21.964746, 18.3375)`, unchanged since 25948);
+`frame_index`=36642 (the very next logged frame, 2 physics frames later)
+already shows `via_point_set_signature`=`EMPTY`, a direct anchor-to-end
+route, `member_id`=`NONE`. It STAYS `EMPTY` for the next ~6,264 frames —
+5,226 of 5,227 sampled rows in [36642, 44068] are `NONE`; the via-point
+does not meaningfully return until `frame_index`≈44068, and when it does,
+it is no longer frozen (see item 5).
+
+**Ruled out an internal reset as the trigger:** `reseed_count` is
+identical (8062) and `reseed_this_frame=false` on every row spanning the
+36636→36647 transition; `rov_position` moves smoothly and continuously
+across the same span (no teleport/discontinuity). This is consistent with
+an ordinary, continuous geometric exit — the ROV's own straight-line
+anchor-to-end path simply stopped intersecting `TMS TopFrameCollision`'s
+margined box as the ROV kept moving — not an internal solver event.
+`insert_remove_reason` is `NONE` at the transition, same disclosed
+non-tagging gap as every other transition checked in this investigation.
+
+**The 1,162-frame gap between the CSV's own transition (36642) and the
+screenshot's reported frame (37804) is most plausibly the physically-
+simulated rope's own settling lag** — the via-point target disappearing
+doesn't teleport `_rope_points` straight; the distance-constraint/
+reference-curve solver has to relax the chain toward the new direct route
+over subsequent frames, and the pilot's own screenshot presumably was
+taken once that relaxation became visually obvious, not the instant the
+router's own decision changed. Not independently confirmed (would need a
+`kink_angle_deg`/point-trajectory trace through 36642-37804, not attempted
+this task — flagged as a natural follow-up if this gap itself becomes
+interesting).
+
+### 5. Frame 48461 reappearance — same MECHANISM, different SEVERITY
+
+**Same duplicate-burst-then-appearance pattern recurs, on the other
+post.** A run of 4x-duplicate `TMS PostFrontRightCollision` legs starts at
+`frame_index`≈47388 and continues past 47408 (`via_point_set_signature`
+repeating `"TMS PostFrontRightCollision|..."` ×4, same shape as the
+25934-25941 burst above). `kink_angle_delta_deg` at 47406/47408 is 0.90°/
+1.69° — real but MUCH smaller than the first occurrence's 61.2°/-43.2°
+swings.
+
+**But the aftermath is qualitatively different, not just quieter — this
+occurrence does NOT freeze.** Sampled the via-point's own world-space
+trajectory from 47410 through 48493 (spanning the reported 48461 frame):
+the coordinate is NOT byte-identical anywhere in this range — it moves
+continuously, in a damped, decelerating, oscillating pattern (e.g. X drifts
+0.804423→0.804431 in tiny steps, Y overshoots and settles back), matching
+the screenshot's own `OSC=YES` reading at this frame far more literally
+than the first occurrence's frozen span did (see the stale-OSC finding
+directly below). **Same trigger signature (duplicate burst on the post),
+different outcome (settling oscillation here vs. a hard multi-thousand-
+frame freeze at 25948) — the same mechanism recurring on a different
+member, evidently with different severity/outcome, not an identical
+repeat.**
+
+### 6. Connection to OPEN ITEM #3 and OPEN ITEM #7 — and a genuine bug found in this session's own new OSC field
+
+**OPEN ITEM #3:** see item 3 above — this is now the SECOND live-flight
+data point (after the 2026-08-10 entry) tying the confirmed 4x-duplicate
+quirk to a real, pilot-visible symptom, and the first to show it
+immediately preceding a multi-thousand-frame-persistent artifact rather
+than a single-frame jump. Stated at the same confidence level the prior
+entry used: **a well-evidenced correlation with the artifact's formation,
+not a proven causal mechanism, and not a status change for OPEN ITEM #3
+itself.**
+
+**OPEN ITEM #7 (oscillating despite converged=true) — plus a genuine,
+reportable limitation in this session's own new `_leg_trace_live_
+oscillation_by_member` HUD field.** Checked the OSC flag's own definition
+(`converged AND |kink_angle_delta_deg| > 1.0°`) directly against the
+persistence window for the `TMS TopFrameCollision` via-point itself: true
+on only 126/5,482 frames (2.3%) — NOT the near-constant `OSC=YES` the
+screenshots report throughout 26660-35259. The explanation is a real gap:
+`_leg_trace_live_oscillation_by_member` (added earlier this session,
+commit `9dc15c2`) is a dict keyed by member name that is **never pruned**
+— by design, matching every other `_leg_trace_prev_*` dict in this file.
+Checked what `TMS PostFrontLeftCollision`'s own LAST recorded oscillation
+state was before the window: `frame_index`=25941, `converged=true`,
+`kink_angle_delta_deg=-43.161318` — i.e. TRUE, and violently so, at the
+exact tail end of the 4x-duplicate burst in item 3 above. Since no
+via-point ever rebinds to `PostFrontLeftCollision` again until
+`frame_index`=47154 (well past this window), that stale `TRUE` entry is
+almost certainly what the HUD's OSC field is showing for the entire
+26660-35259 span whenever `live_clearance_member_name` reads
+`PostFrontLeftCollision` again — a carried-over reading from ~25941, not a
+live signal. **This means the screenshots' own `OSC=YES` readings during
+the persistence window most likely do NOT indicate live oscillation is
+occurring** — they indicate the member was LAST seen oscillating, at an
+arbitrarily earlier point in the flight, which for a closest-member field
+that can revisit the same structure many minutes apart is a real,
+user-visible correctness gap. **Recommended fix for a future task (not
+attempted here, per this task's own read-only scope): key oscillation
+staleness to `_log_leg_trace_router`'s own `frame_index` the same way
+`_leg_trace_prev_kink_frame_index`/`LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES`
+already do for kink history, so a sufficiently old entry reads as `--`
+instead of a fossilized `YES`/`NO`.**
+
+### Verdict
+
+**Primary hypothesis (duplicate via-points sustain the loop): disconfirmed
+for the persistence window itself — zero duplicates, one static via-point,
+the entire ~8,600 frames.** The loop's own visual "stuck" quality is fully
+explained instead by the via-point being frozen at an UNRELATED member
+(`TopFrameCollision`) while the visually-relevant, unrouted post
+(`PostFrontLeftCollision`) receives no via-point-based correction at all
+during that span — whatever rope geometry existed near the post when the
+router last touched it (during the 4x-duplicate burst, item 3) has nothing
+actively pulling it apart, consistent with it staying visually "stuck"
+until a large enough geometry change (or the safety-pass's own point/
+segment-level hard corrections, invisible to this per-via-point CSV) moves
+it. **Secondary, well-evidenced finding: the loop's FORMATION (both
+occurrences) is immediately preceded by OPEN ITEM #3's confirmed
+4x-duplicate-via-point quirk on the relevant post** — a real correlation,
+not proof of causation, consistent with and extending the 2026-08-10
+entry's own finding. **Tertiary finding, a genuine bug report rather than
+a physics/routing question: the new per-member OSC HUD field this
+session added is stale-prone** (never-pruned dict, can report an
+oscillation state from many minutes/frames earlier as if live) — this
+alone likely explains most of the screenshots' own persistent `OSC=YES`
+readings and should not be read as evidence of live oscillation during the
+frozen span. No fix attempted for any of the above, per this task's own
+explicit read-only/report-only scope.
+
+**Source:** `live_flight_20260811_2308.csv` (94,811 rows), analyzed via
+direct column-indexed `awk` extraction against the 145-column Item #6
+schema — `frame_index` (col 3), `member_id` (col 11), `via_point_world_*`
+(cols 12-14), `kink_angle_deg`/`converged`/`kink_angle_delta_deg` (cols 25,
+32, 63), `via_point_set_signature`/`insert_remove_reason` (cols 46-47),
+`live_clearance_member_name` (col 67), `reseed_count`/`reseed_this_frame`
+(cols 95-96), `wide_axis_a_vote_fraction`/`wide_axis_selected_side` (cols
+143, 145). No code changes made this task.
