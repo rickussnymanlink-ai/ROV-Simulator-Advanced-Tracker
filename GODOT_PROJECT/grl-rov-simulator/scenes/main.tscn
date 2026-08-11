@@ -2523,105 +2523,105 @@ script = ExtResource("19_gamepadcalib")
 
 [node name="TetherClearanceLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 372.0
-offset_right = 620.0
-offset_bottom = 394.0
+offset_left = 20.0
+offset_top = 10.0
+offset_right = 280.0
+offset_bottom = 32.0
 theme_override_font_sizes/font_size = 16
 text = "TETHER CLEARANCE: --"
 
 [node name="TetherClearanceWorstLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 398.0
-offset_right = 620.0
-offset_bottom = 440.0
+offset_left = 20.0
+offset_top = 34.0
+offset_right = 280.0
+offset_bottom = 76.0
 theme_override_font_sizes/font_size = 16
 text = "WORST THIS RUN: --"
 
 [node name="TetherClearanceSessionLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 446.0
-offset_right = 620.0
-offset_bottom = 488.0
+offset_left = 20.0
+offset_top = 78.0
+offset_right = 280.0
+offset_bottom = 120.0
 theme_override_font_sizes/font_size = 16
 text = "WORST THIS SESSION: --"
 
 [node name="TetherWrapStatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 494.0
-offset_right = 620.0
-offset_bottom = 536.0
+offset_left = 20.0
+offset_top = 122.0
+offset_right = 280.0
+offset_bottom = 164.0
 theme_override_colors/font_color = Color(0.6, 0.6, 0.6, 1)
 theme_override_font_sizes/font_size = 16
 text = "WRAP: INACTIVE"
 
 [node name="TetherSafetyPassLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 542.0
-offset_right = 620.0
-offset_bottom = 564.0
+offset_left = 20.0
+offset_top = 166.0
+offset_right = 280.0
+offset_bottom = 188.0
 theme_override_colors/font_color = Color(0.6, 0.6, 0.6, 1)
 theme_override_font_sizes/font_size = 16
 text = "SAFETY PASS: idle"
 
 [node name="RepeatOffenderLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 568.0
-offset_right = 620.0
-offset_bottom = 590.0
+offset_left = 20.0
+offset_top = 190.0
+offset_right = 280.0
+offset_bottom = 212.0
 theme_override_colors/font_color = Color(0.7, 0.7, 0.7, 1)
 theme_override_font_sizes/font_size = 16
 text = "REPEAT OFFENDER: --"
 
 [node name="PositionLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 596.0
-offset_right = 700.0
-offset_bottom = 618.0
+offset_left = 20.0
+offset_top = 214.0
+offset_right = 280.0
+offset_bottom = 236.0
 theme_override_font_sizes/font_size = 16
 text = "POS: 0.0, 0.0, 0.0"
 
 [node name="RelTmsLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 622.0
-offset_right = 700.0
-offset_bottom = 644.0
+offset_left = 20.0
+offset_top = 238.0
+offset_right = 280.0
+offset_bottom = 260.0
 theme_override_font_sizes/font_size = 16
 text = "REL TMS: 0.0, 0.0, 0.0"
 
 [node name="TautSolverModeLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 648.0
-offset_right = 700.0
-offset_bottom = 692.0
+offset_left = 20.0
+offset_top = 262.0
+offset_right = 280.0
+offset_bottom = 304.0
 theme_override_colors/font_color = Color(0.6, 0.6, 0.6, 1)
 theme_override_font_sizes/font_size = 16
 text = "ROUTER: DEFAULT"
 
 [node name="LegTraceStatusLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 698.0
-offset_right = 700.0
-offset_bottom = 742.0
+offset_left = 20.0
+offset_top = 306.0
+offset_right = 280.0
+offset_bottom = 348.0
 theme_override_colors/font_color = Color(0.91, 0.3, 0.24, 1)
 theme_override_font_sizes/font_size = 16
 text = "TRACKER: OFF"
 
 [node name="KinkSmoothedLabel" type="Label" parent="HUD/Control"]
 layout_mode = 1
-offset_left = 290.0
-offset_top = 748.0
-offset_right = 700.0
-offset_bottom = 770.0
+offset_left = 20.0
+offset_top = 350.0
+offset_right = 280.0
+offset_bottom = 372.0
 theme_override_colors/font_color = Color(0.7, 0.7, 0.7, 1)
 theme_override_font_sizes/font_size = 16
 visible = false
