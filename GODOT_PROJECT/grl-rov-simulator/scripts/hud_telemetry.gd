@@ -343,6 +343,12 @@ var _manual_log_line_count: int = 0
 ## _session_elapsed_seconds (which is the actual T+ value WRITTEN into
 ## each line).
 var _manual_log_frame_counter: int = 0
+## Set once in _ready() from the --tether-debug cmdline flag, same
+## pattern rov_controller.gd/tms.gd already use -- a real play session
+## never passes it, so this is a zero-cost no-op outside of deliberate
+## debugging. Gates RovState.perf_hud_update_usec (perf-trace task,
+## 2026-08-12).
+var _tether_debug_logging: bool = false
 
 
 func _ready() -> void:
@@ -431,8 +437,16 @@ func _ready() -> void:
 		_manual_log_base_timestamp = "%04d%02d%02d_%02d%02d%02d" % [dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second]
 		_open_manual_flight_log(1)
 
+	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
+
 
 func _process(delta: float) -> void:
+	## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+	## RovState.perf_hud_update_usec's own declaring comment. Wraps this
+	## entire function (every label/text assignment below plus the four
+	## _update_* calls at the bottom) rather than each piece individually,
+	## matching this task's own "HUD label/string formatting" granularity.
+	var _perf_hud_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
 	depth_label.text = "DEPTH: %.1f M" % RovState.depth_meters
 	heading_label.text = "HDG: %03d°" % (int(round(RovState.heading_degrees)) % 360)
 	altitude_label.text = "ALT: %.1f M" % RovState.altitude_meters
@@ -476,6 +490,9 @@ func _process(delta: float) -> void:
 	## _update_leg_trace_status_readout above), so both are already fresh
 	## for this frame by the time the panel reads them.
 	_update_diagnostics_panel(delta)
+
+	if _tether_debug_logging:
+		RovState.perf_hud_update_usec = float(Time.get_ticks_usec() - _perf_hud_t0)
 
 
 ## ISOLATED-BRANCH FEATURE (tether-hard-pivot-autofix) -- live tether-

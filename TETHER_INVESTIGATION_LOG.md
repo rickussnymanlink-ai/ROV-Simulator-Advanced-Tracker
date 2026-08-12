@@ -4487,3 +4487,129 @@ scratch CSVs not committed), cross-referenced against the prior entry's
 (commit `3f19a20`, `_leg_trace_csv_file.flush()` call site at line 5564
 read directly, not modified). No code changes made this task; nothing to
 revert.
+
+---
+
+## TOOLING — per-subsystem perf-trace instrumentation for the next live flight, plus a real caveat found while sanity-checking it (2026-08-12)
+
+**Not a finding — logging what was added, per this task's own
+instruction.** Directly enables the prior entry's own recommended next
+step (a repro that actually flies the ROV) to be analyzed the same way
+every prior CSV in this investigation was, instead of needing a new,
+separate synthetic harness: the next LIVE flight will carry real
+per-subsystem timing for the 5 categories the entirely-frozen `--rope-test`
+scenarios (both FPS entries above) structurally could never exercise —
+thruster force application, camera drag, gamepad-driven movement, and
+real terrain/structure proximity as the ROV actually moves.
+
+**Gate: reused `--tether-debug`, per this task's own stated preference.**
+Every new timer follows the exact per-script `_tether_debug_logging` var +
+`"--tether-debug" in OS.get_cmdline_user_args()` convention already
+established in `rov_controller.gd`/`tms.gd` — added fresh to
+`onboard_camera_controller.gd`, `remote_camera_controller.gd`, and
+`hud_telemetry.gd`, which didn't have it before. `_find_via_points`/
+`_first_crossing_in_segment` untouched; nothing here changes what force,
+camera transform, HUD text, or mesh gets computed — only wraps
+`Time.get_ticks_usec()` before/after each existing call, storing the
+delta (microseconds) into either `RovState.perf_*` (for the 4 subsystems
+living in other scripts, same "shared singleton, no direct cross-script
+reference" reasoning as `wrap_detour_length_meters`) or a local `tms.gd`
+var (for the 2 subsystems `tms.gd` already owns directly). The `t0`
+capture itself is conditional (`0` when the flag is off), so this is a
+true zero-cost no-op outside deliberate debugging, not just an unstored
+measurement.
+
+**The 6 candidates, what each actually measures, and where:**
+- `perf_thruster_force_usec` — `rov_controller.gd`'s
+  `_apply_manual_and_auto_forces/_apply_water_current/
+  _apply_negative_buoyancy/_apply_upright_correction` block in
+  `_physics_process`. Only measured while undocked (matches the existing
+  `if not RovState.docked:` gate) — reads `-1.0` for the ENTIRE duration
+  of every `--rope-test` scenario, since that harness never undocks the
+  ROV; this is the one candidate this task's own verification run could
+  not produce a real non-sentinel value for, disclosed rather than
+  silently left unverified.
+- `perf_camera_update_usec` — `onboard_camera_controller.gd` AND
+  `remote_camera_controller.gd`'s own `_process`, sharing one field
+  (last-writer-wins; only one camera is ever the active view, and the
+  inactive one's own cost is already near-zero, so this is an accepted
+  diagnostic approximation, not a precision guarantee).
+- `perf_hud_update_usec` — `hud_telemetry.gd`'s entire `_process`
+  (every label/text assignment plus all 4 `_update_*` calls, matching
+  this task's own "HUD label/string formatting" granularity, not each
+  piece separately).
+- `perf_terrain_collision_usec` — `rov_controller.gd`'s
+  `_measure_altitude()` (the `intersect_ray` call inside
+  `_update_rov_state`) — the one script-side terrain/structure collision
+  QUERY in this codebase; GDScript has no per-call visibility into the
+  physics server's own internal contact resolution, so this is the
+  closest available proxy for that candidate, not literal coverage of
+  every collision cost.
+- `perf_tether_mesh_rebuild_usec` — `tms.gd`'s `_update_tether_visual`,
+  the `_tether_mesh.clear_surfaces()`...`surface_end()` block wrapping
+  `_add_tube_triangles`. This is the length-scaling render-mesh-rebuild
+  cost identified (READ-ONLY, code-reading + estimated vertex-add counts)
+  in the entry two above this one — now timed directly.
+  `tms.gd` local var, no `RovState` hop.
+- `perf_csv_flush_usec` — `tms.gd`'s `_leg_trace_csv_file.flush()` call,
+  the per-row-flush anti-pattern flagged (READ-ONLY) in that same entry.
+  **Necessarily reports the PREVIOUS row's flush duration, not the
+  current row's** — the value has to be baked into `store_line`'s own
+  argument list before the flush it's timing happens, so there is no way
+  to time and log a single flush() within the same row it belongs to.
+  Disclosed explicitly at both the declaring var and the read site since
+  this is easy to misread as same-row otherwise. `tms.gd` local var.
+
+**CSV integration:** all 6 appended as new trailing columns (153 total,
+up from 147) via the same append-only, never-shift-an-existing-index
+discipline every prior column addition in this file has used — `-1.0`
+sentinel (not a real microsecond count) whenever `--tether-debug` was
+inactive for a given row, same convention as `wrap_detour_length_meters`.
+
+**Verification:** headless smoke test (plain `--quit`) — clean, 0 script/
+parse errors. Format-string/argument-count parity checked explicitly
+(both sides: 117), not just assumed, since a single miscount in a
+120-argument `%`-format call fails silently wrong rather than erroring.
+Two `--rope-test` runs (15s each, `--leg-trace --leg-trace-csv=`, one
+with `--tether-debug` one without): header counted at exactly 153
+columns both times; WITHOUT `--tether-debug`, all 6 new columns read
+`-1.000` on every one of 2,156 rows (gate confirmed OFF); WITH it, 5 of
+6 columns (all but `perf_thruster_force_usec` — docked, see above) show
+real, distinct, plausible per-frame values (e.g. `perf_hud_update_usec`
+~400-475us, `perf_tether_mesh_rebuild_usec` ~150-160us,
+`perf_csv_flush_usec` ~5-8us at this file's current small size).
+
+**A real caveat found while sanity-checking overhead, not something this
+task introduced or should silently pass over:** comparing the same
+15s scenario with vs. without `--tether-debug` showed physics_dt roughly
+DOUBLING (71.15 fps -> 36.40 fps) — looked at first like this task's own
+new timers were expensive. They are not: re-ran the comparison at a
+second, obstacle-distant offset and inspected the actual console output
+volume both times. **The dominant cost is a PRE-EXISTING, entirely
+unrelated `--tether-debug` console print, `[CROSSING_DEBUG]`, firing
+250-465 TIMES PER FRAME regardless of tether length or obstacle
+proximity** (272,688 lines over 1,104 frames near TMS; 348,194 lines over
+748 frames far from any obstacle) — orders of magnitude more print
+volume than this task's handful of `Time.get_ticks_usec()` calls could
+plausibly cause. **Practical implication for Snyman's next flight:** the
+6 new `perf_*` columns' own VALUES are real, meaningful per-subsystem
+timings and safe to trust: but the OVERALL fps/physics_dt logged during
+that same `--tether-debug` flight will be artificially crushed by this
+pre-existing print flood, not representative of a normal (non-debug)
+flight's real performance — don't read that flight's own aggregate FPS
+figure as "how bad the length/render-mesh/warmup effects documented
+above actually are in a real flight," only the per-subsystem `perf_*`
+breakdown should be trusted for that question. **Not fixed here** —
+`[CROSSING_DEBUG]`'s own call site was not identified or touched this
+task (out of scope, and plausibly adjacent to `_find_via_points`/
+`_first_crossing_in_segment`, which this task's standing rules
+explicitly forbid touching regardless) — flagged as a real, disclosed,
+pre-existing performance issue worth its own future task, independent of
+and unrelated to this task's own instrumentation.
+
+**Source:** `rov_state.gd`, `rov_controller.gd`,
+`onboard_camera_controller.gd`, `remote_camera_controller.gd`,
+`hud_telemetry.gd`, `tms.gd` (all edited this task, commit `5347662` was
+the prior state). No routing/correction/rendering BEHAVIOR changed —
+every edit is a `Time.get_ticks_usec()` bookend and a value store around
+an existing, unmodified call.

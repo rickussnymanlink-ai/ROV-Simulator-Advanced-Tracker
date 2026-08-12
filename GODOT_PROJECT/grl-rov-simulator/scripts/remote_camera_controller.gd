@@ -57,6 +57,12 @@ var _camera: Camera3D
 var _rov: Node3D
 var _active: bool = false
 var _dragging: bool = false
+## Set once in _ready() from the --tether-debug cmdline flag, same
+## pattern rov_controller.gd/tms.gd already use -- a real play session
+## never passes it, so this is a zero-cost no-op outside of deliberate
+## debugging. Gates RovState.perf_camera_update_usec (perf-trace task,
+## 2026-08-12).
+var _tether_debug_logging: bool = false
 
 
 func _ready() -> void:
@@ -64,14 +70,24 @@ func _ready() -> void:
 	_rov = get_node(rov_path)
 	global_position = _rov.global_position
 	_update_camera_transform()
+	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 
 
 func _process(_delta: float) -> void:
+	## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+	## RovState.perf_camera_update_usec's own declaring comment. Shares
+	## that field with onboard_camera_controller.gd -- only one of the
+	## two is ever the ACTIVE view at a time, and the inactive one's own
+	## per-frame cost is already near-zero, so last-writer-wins is an
+	## acceptable diagnostic approximation here.
+	var _perf_cam_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
 	## Keeps the orbit focus locked onto the ROV every frame -- the
 	## camera itself is a rigid child at a fixed local offset (see
 	## _update_camera_transform()), so it's carried along automatically
 	## without needing to recompute pitch/yaw/distance here.
 	global_position = _rov.global_position
+	if _tether_debug_logging:
+		RovState.perf_camera_update_usec = float(Time.get_ticks_usec() - _perf_cam_t0)
 
 
 func set_active(active: bool) -> void:

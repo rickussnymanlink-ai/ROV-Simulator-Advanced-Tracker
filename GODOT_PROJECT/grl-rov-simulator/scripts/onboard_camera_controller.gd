@@ -30,6 +30,16 @@ var _dragging: bool = false
 var _pan_degrees: float = 0.0
 var _tilt_degrees: float = 0.0
 var _recentering: bool = false
+## Set once in _ready() from the --tether-debug cmdline flag, same
+## pattern rov_controller.gd/tms.gd already use -- a real play session
+## never passes it, so this is a zero-cost no-op outside of deliberate
+## debugging. Gates RovState.perf_camera_update_usec (perf-trace task,
+## 2026-08-12).
+var _tether_debug_logging: bool = false
+
+
+func _ready() -> void:
+	_tether_debug_logging = "--tether-debug" in OS.get_cmdline_user_args()
 
 
 func set_active(active: bool) -> void:
@@ -63,7 +73,15 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+	## RovState.perf_camera_update_usec's own declaring comment. Bookends
+	## BOTH exits (the early return below and the normal fall-through) so
+	## idle frames report their real near-zero cost too, rather than
+	## leaving a stale value from the last time this actually recentered.
+	var _perf_cam_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
 	if not _active or not _recentering:
+		if _tether_debug_logging:
+			RovState.perf_camera_update_usec = float(Time.get_ticks_usec() - _perf_cam_t0)
 		return
 	var step: float = recenter_speed_degrees_per_sec * delta
 	_pan_degrees = move_toward(_pan_degrees, 0.0, step)
@@ -71,6 +89,8 @@ func _process(delta: float) -> void:
 	_apply_rotation()
 	if _pan_degrees == 0.0 and _tilt_degrees == 0.0:
 		_recentering = false
+	if _tether_debug_logging:
+		RovState.perf_camera_update_usec = float(Time.get_ticks_usec() - _perf_cam_t0)
 
 
 func _apply_rotation() -> void:

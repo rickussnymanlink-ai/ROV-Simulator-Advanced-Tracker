@@ -160,10 +160,22 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	_apply_tether_system(delta)
 	if not RovState.docked:
+		## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+		## RovState.perf_thruster_force_usec's own declaring comment.
+		## Wraps the whole force/torque application block below rather
+		## than each call individually, matching this task's own
+		## "thruster/RigidBody3D force application" granularity; the
+		## conditional t0 (0 when off, real timestamp when on) means this
+		## is a true zero-cost no-op outside of deliberate debugging, same
+		## reasoning _tether_debug_logging's own declaring comment above
+		## already established for print-based diagnostics.
+		var _perf_thruster_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
 		_apply_manual_and_auto_forces()
 		_apply_water_current()
 		_apply_negative_buoyancy()
 		_apply_upright_correction()
+		if _tether_debug_logging:
+			RovState.perf_thruster_force_usec = float(Time.get_ticks_usec() - _perf_thruster_t0)
 	_update_rov_state()
 
 
@@ -702,7 +714,18 @@ func _update_rov_state() -> void:
 	var heading: float = fposmod(rad_to_deg(atan2(forward.x, -forward.z)), 360.0)
 	RovState.set_heading(heading)
 
-	RovState.set_altitude(_measure_altitude())
+	## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+	## RovState.perf_terrain_collision_usec's own declaring comment.
+	## _measure_altitude()'s intersect_ray call is the one script-side
+	## terrain/structure collision QUERY in this codebase (as opposed to
+	## the physics server's own internal contact resolution, which
+	## GDScript has no per-call visibility into) -- exactly this task's
+	## "terrain/structure collision detection" candidate.
+	var _perf_terrain_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
+	var altitude: float = _measure_altitude()
+	if _tether_debug_logging:
+		RovState.perf_terrain_collision_usec = float(Time.get_ticks_usec() - _perf_terrain_t0)
+	RovState.set_altitude(altitude)
 
 	## Pitch from forward.y and roll from right.y rather than
 	## Basis.get_euler() -- each is a direct, unambiguous geometric

@@ -74,6 +74,27 @@ var wrap_detour_length_meters: float = -1.0
 ## TAUT" banner, same read-only-elsewhere pattern as `docked` above.
 var tether_detour_blocked: bool = false
 
+## Diagnostic-only, additive tooling (perf-trace task, 2026-08-12) -- one
+## published value per candidate subsystem named in that task, in
+## MICROSECONDS, written only while --tether-debug is active (see each
+## writer's own _tether_debug_logging gate -- rov_controller.gd,
+## onboard_camera_controller.gd, remote_camera_controller.gd,
+## hud_telemetry.gd) and read by tms.gd's _log_leg_trace_router when
+## building each leg-trace CSV row's trailing perf_* columns. -1.0
+## sentinel means "not measured this frame" (--tether-debug inactive, or
+## this subsystem hasn't run yet this session) -- same convention as
+## wrap_detour_length_meters above. Lives here rather than a direct node
+## reference for the same reason as every other cross-script field on
+## this singleton: the writers above and tms.gd (the reader) are five
+## otherwise-unrelated scripts with no existing reference to each other.
+## The tether tube mesh rebuild and CSV flush() timings are NOT here --
+## tms.gd already owns both directly and is also the CSV writer, so those
+## two stay as tms.gd's own local vars with no cross-script hop needed.
+var perf_thruster_force_usec: float = -1.0
+var perf_camera_update_usec: float = -1.0
+var perf_hud_update_usec: float = -1.0
+var perf_terrain_collision_usec: float = -1.0
+
 
 func set_depth(m: float) -> void:
 	depth_meters = m

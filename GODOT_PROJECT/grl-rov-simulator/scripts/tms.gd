@@ -1328,6 +1328,16 @@ var _flicker_trace_logging: bool = false
 var _leg_trace_logging: bool = false
 var _leg_trace_csv_path: String = ""
 var _leg_trace_csv_file: FileAccess = null
+## Diagnostic-only, additive tooling (perf-trace task, 2026-08-12) --
+## microsecond timings for the two candidate subsystems this file owns
+## directly (unlike the other 4 candidates, which publish through
+## RovState.perf_* -- see that field's own declaring comment for why).
+## -1.0 sentinel means "not measured this frame", same convention as
+## RovState.perf_*. _perf_csv_flush_usec specifically reports the
+## PREVIOUS row's flush() duration, not the current row's -- see its own
+## read site in _log_leg_trace_router for why.
+var _perf_tether_mesh_rebuild_usec: float = -1.0
+var _perf_csv_flush_usec: float = -1.0
 ## Redundant, leg-trace-only shadow of the ROV's own position (per this
 ## tracker's "compute redundantly, never touch shared state" rule --
 ## RovState has no existing per-frame velocity field to reuse). Only
@@ -2141,7 +2151,20 @@ func _leg_trace_csv_header_string() -> String:
 	## (near the wide_axis_a_vote_fraction dicts) for what these mean and
 	## _log_leg_trace_router's own computation site (right after the
 	## vote_fraction/selected_side block) for the row-side logic.
-	return base_header + "," + ",".join(per_member_header_columns) + "," + ",".join(per_member_segment_header_columns) + ",live_segment_clearance_meters,live_segment_clearance_member_name,live_segment_clearance_segment_index,miter_extension_meters,miter_adjusted_clearance_meters,miter_crosses_zero,wide_axis_a_vote_fraction,wide_axis_a_vote_fraction_delta,wide_axis_selected_side,correction_local_dominant_axis,correction_local_dominant_axis_flip"
+	##
+	## Perf-trace tooling (2026-08-12) -- perf_thruster_force_usec,
+	## perf_camera_update_usec, perf_hud_update_usec,
+	## perf_terrain_collision_usec, perf_tether_mesh_rebuild_usec,
+	## perf_csv_flush_usec, columns 148-153, appended after the existing
+	## 147 for the same reason. DIAGNOSTIC-ONLY, additive, never read by
+	## routing/correction logic -- see RovState.perf_thruster_force_usec's
+	## own declaring comment for what each measures and
+	## _log_leg_trace_router's own computation site for the row-side
+	## logic, including the one-row lag disclosed there for
+	## perf_csv_flush_usec specifically. All 6 are -1.0 (not a real
+	## microsecond count) whenever --tether-debug was not active for a
+	## given row.
+	return base_header + "," + ",".join(per_member_header_columns) + "," + ",".join(per_member_segment_header_columns) + ",live_segment_clearance_meters,live_segment_clearance_member_name,live_segment_clearance_segment_index,miter_extension_meters,miter_adjusted_clearance_meters,miter_crosses_zero,wide_axis_a_vote_fraction,wide_axis_a_vote_fraction_delta,wide_axis_selected_side,correction_local_dominant_axis,correction_local_dominant_axis_flip,perf_thruster_force_usec,perf_camera_update_usec,perf_hud_update_usec,perf_terrain_collision_usec,perf_tether_mesh_rebuild_usec,perf_csv_flush_usec"
 
 
 ## Runtime keyboard toggle for the leg-trace tracker (toggle_leg_trace_
@@ -2332,10 +2355,18 @@ func _update_tether_visual(delta: float) -> void:
 	## unidentified. tether_tube_radius now defaults to a modest 0.05m
 	## (down from the original 0.15m reported as ~50% too large) and
 	## stays an Inspector-tunable @export for further live adjustment.
+	## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+	## _perf_tether_mesh_rebuild_usec's own declaring comment. This is the
+	## length-scaling render-mesh-rebuild cost already identified (READ-
+	## ONLY) two log entries ago -- timed directly now instead of
+	## estimated from vertex-add call counts.
+	var _perf_mesh_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
 	_tether_mesh.clear_surfaces()
 	_tether_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	_add_tube_triangles(points)
 	_tether_mesh.surface_end()
+	if _tether_debug_logging:
+		_perf_tether_mesh_rebuild_usec = float(Time.get_ticks_usec() - _perf_mesh_t0)
 
 
 ## READ-ONLY diagnostic (tether-hard-pivot-autofix, live tether-clearance
@@ -5529,7 +5560,17 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			## field needs no change -- only the argument substituted into it
 			## does.
 			var leg_trace_command_line_args_csv_field: String = "\"%s\"" % command_line_args.replace("\"", "\"\"")
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s,%s,%.6f,%s,%d,%.6f,%.6f,%s,%.6f,%.6f,%s,%s,%s" % [
+			## Perf-trace tooling (2026-08-12) -- this row's own trailing
+			## perf_csv_flush_usec value has to be baked into this
+			## store_line call BEFORE the flush() a few lines below
+			## happens, so it necessarily reports the PREVIOUS row's
+			## flush() duration, not this row's own -- there is no way to
+			## time and log a single flush() within the same row it
+			## belongs to. Read here (before the call), overwritten after
+			## the call below. -1.0 (never a real duration) on the very
+			## first logged row.
+			var this_row_perf_csv_flush_usec: float = _perf_csv_flush_usec
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s,%s,%.6f,%s,%d,%.6f,%.6f,%s,%.6f,%.6f,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -5560,8 +5601,19 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				miter_extension_meters, miter_adjusted_clearance_meters, miter_crosses_zero,
 				vote_fraction, vote_fraction_delta, wide_axis_selected_side,
 				correction_local_dominant_axis, correction_local_dominant_axis_flip,
+				RovState.perf_thruster_force_usec, RovState.perf_camera_update_usec, RovState.perf_hud_update_usec, RovState.perf_terrain_collision_usec, _perf_tether_mesh_rebuild_usec, this_row_perf_csv_flush_usec,
 			])
+			## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
+			## _perf_csv_flush_usec's own declaring comment and
+			## this_row_perf_csv_flush_usec's own comment above for the
+			## one-row lag this necessarily introduces. Also directly
+			## times the per-row flush() anti-pattern flagged (READ-ONLY)
+			## in the entry two log entries ago, instead of only inferring
+			## it from before/after comparisons.
+			var _perf_flush_t0: int = Time.get_ticks_usec() if _tether_debug_logging else 0
 			_leg_trace_csv_file.flush()
+			if _tether_debug_logging:
+				_perf_csv_flush_usec = float(Time.get_ticks_usec() - _perf_flush_t0)
 
 
 ## ISOLATED-BRANCH FEATURE (tether-structure-collision, not yet merged
