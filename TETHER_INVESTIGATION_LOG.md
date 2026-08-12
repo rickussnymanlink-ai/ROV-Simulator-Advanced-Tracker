@@ -4613,3 +4613,229 @@ and unrelated to this task's own instrumentation.
 the prior state). No routing/correction/rendering BEHAVIOR changed —
 every edit is a `Time.get_ticks_usec()` bookend and a value store around
 an existing, unmodified call.
+
+---
+
+## Live flight analysis — third occurrence of the TMS post loop/snag: NO duplicate-via-point burst this time (breaks the 2-for-2 pattern), oscillation flag now CONFIRMED REAL (not stale) at 81-83% true, correction_local_dominant_axis locks to X and never flips (2026-08-12, READ-ONLY, no code changes)
+
+**Read-only CSV analysis, no code changes.** `live_flight_20260812_0217.csv`
+(42,695 rows, full 153-column schema including this session's own new
+`perf_*` columns — all `-1.0` throughout since this flight ran without
+`--tether-debug`, expected/disclosed, not relevant to this task).
+Same visual signature as the two occurrences in
+`live_flight_20260811_2308.csv` (2026-08-11 entry above): a tether
+loop/snag visually reported against **TMS PostBackLeftCollision**,
+persisting across pilot screenshots at `frame_index`=17229 (tether=13.2m,
+reported "clean"), 18681 (tether=42.9m, loop first visible), and 21619
+(tether=54.3m, loop persists). DEFAULT is again the sole driving router
+(`NEW_SOLVER` carries zero non-NaN `kink_angle_deg` anywhere checked) —
+same convention as every entry above. This flight has the fixed OSC field
+(commit `3f19a20`) and `correction_local_dominant_axis`/`_flip` (commit
+`ca850c2`, cols 146-147) live for the first time in this investigation.
+
+### Zeroth finding (carried forward): screenshot MEMBER is `live_clearance_member_name`, not `member_id`, confirmed again
+
+Same distinction the 2026-08-11 entry established. Checked directly:
+`live_clearance_member_name` reads `TMS PostBackLeftCollision`
+continuously across the ENTIRE `[15000-25000]` window (zero transitions
+away from it, checked explicitly). The router's own bound via-point
+(`member_id`) is **never** `TMS PostBackLeftCollision` anywhere in
+`[15000-25000]` — it is **exclusively** `TMS TopFrameCollision` (or
+`NONE` for the trailing anchor-end leg), 5,164 DEFAULT rows checked, zero
+exceptions. The visually-reported post and the actually-routing via-point
+are, once again, two different structural members.
+
+### 1-2. Frame windows pulled — member_id/via-points/kink/converged/OSC/axis
+
+Three distinct phases inside `[15000-25000]`, none of them a clean single
+freeze from the start (unlike the 2026-08-11 entry's abrupt
+duplicate-burst-then-instant-freeze):
+
+- **PRE-JUMP `[15000-16846]`** (1,846 frames, ~26s): via-point world
+  coordinate held **byte-identical** at `(-1.6625, -22.011015, 21.6625)`
+  the entire span — but `kink_angle_deg` still drifts substantially
+  (~1° to ~134°) purely from the ROV's own live movement changing the
+  outgoing leg's direction, since kink is measured between the incoming
+  and outgoing legs at a via-point, not a property of the via-point's own
+  static position. `converged=true` throughout, oscillation flag true
+  only 11/1,232 rows (0.9%) — genuinely calm.
+- **TRANSITION `[16847-18173]`** (1,327 frames, ~19s): at `frame_index`=
+  16847 the coordinate jumps ~0.48m in Y in a single logged step
+  (`-22.011015` → `-21.533714`), with a real, large single-frame
+  `kink_angle_delta_deg`=+34.4 to match — then wobbles through a
+  ~0.54m-wide Y band (`-22.0110` to `-21.4677` across the full
+  `[15000-25000]` span) with `kink_angle_deg` swinging violently
+  (105-179°) for the next ~1,300 frames. **This is the only window with
+  any `converged=false` rows** — all 108 of them, 0 in either the
+  pre-jump or locked phases.
+- **LOCKED `[18174-22814]`** (through the end of the file, 3,122 rows
+  checked): coordinate settles to `(-1.6625, -21.637499, 21.6625)` at
+  `frame_index`=18174 and **stays there, byte-identical, through the very
+  last logged row (22814, t=382.89s)** — the flight ends with the loop
+  still fully present, never resolving. `kink_angle_deg` continues
+  swinging wildly here too (checked at the file's last 5 rows:
+  143.9°→145.5°→169.8°→160.8°→169.5°) despite the position itself being
+  frozen — see item 4 below.
+
+**Exact readings at the pilot's own 3 cited frames** (confirming the
+frame-index alignment against the screenshots is precise — the CSV's own
+`tms_commanded_tether_length_meters` matches the screenshot's reported
+tether length exactly at all 3): `frame_index`=17229 — `via_y`=
+-21.636017 (already essentially at its final locked value, 8 frames of
+drift from the eventual -21.637499), kink=99.5°, `converged=true`,
+`axis=X`, `flip=false`. 18681 — `via_y`=-21.637499 (exactly the final
+locked value), kink=123.5°, `converged=true`, `axis=X`, `flip=false`.
+21619 — `via_y`=-21.637499, kink=161.4°, `converged=true`, `axis=X`,
+`flip=false`. **The "clean" screenshot at 17229 is taken while the
+via-point is already essentially in its final loop-forming position with
+a 99.5° kink** — consistent with the 2026-08-11 entry's own zeroth
+finding that `kink_angle_deg` doesn't map simply to a pilot's own visual
+"clean vs. tangled" read; presumably "clean" reflects Snyman's own
+overall visual impression, not this specific metric.
+
+### 3. Duplicate-via-point burst check — NEGATIVE this time, breaking the 2-for-2 pattern
+
+**No duplicate via-point burst anywhere near this loop's formation.**
+Checked `via_point_set_signature` for any `|`-joined duplicate across the
+full `[14500-19000]` window (bracketing both the 16847 jump and the 18174
+lock with wide margin): **zero rows contain a duplicate signature.**
+Confirmed independently via `member_id`: it is `TMS TopFrameCollision`/
+`NONE` only, the entire `[15000-25000]` span — there was never a
+multi-via-point route (which is what the OPEN ITEM #3 quirk actually is,
+a spurious 4x-repeat of the SAME via-point within one multi-via-point
+set) active anywhere near this occurrence at all, let alone a burst right
+before formation.
+
+**The OPEN ITEM #3 quirk DOES occur elsewhere in this same flight** — a
+genuine 4x-duplicate `via_point_set_signature` (`"TMS
+PostBackLeftCollision|TMS PostBackLeftCollision|TMS
+PostBackLeftCollision|TMS PostBackLeftCollision"`) confirmed at
+`frame_index`=1950 (t≈32s) — but that is ~13,000-15,000 frames and
+~250+ seconds before this window, nowhere near this loop's formation.
+**Verdict on item 3: the pattern the 2026-08-11 entry found twice (a
+confirmed duplicate-via-point burst immediately preceding loop formation)
+does NOT replicate a third time.** This is a real negative finding, not a
+gap in coverage — the check was run at the same rigor as the 2026-08-11
+entry and came back clean. OPEN ITEM #3's quirk remains real and
+reproducible in this codebase (confirmed again, a third flight, a third
+occurrence), but this specific loop's formation is evidently NOT always
+preceded by it — the correlation reported 2026-08-11 was accurately
+described as "well-evidenced, not proof of causation," and this occurrence
+is the disconfirming data point that claim already anticipated.
+
+### 4. NEW — the (now-fixed) oscillation flag and correction_local_dominant_axis, unavailable to last night's analysis
+
+**The oscillation flag is REAL, not stale, and reads TRUE the large
+majority of the time during the locked persistence window** — directly
+answering this task's own central question. Computed the flag exactly as
+`_leg_trace_oscillation_display_for_member` does (`converged AND
+|kink_angle_delta_deg| > 1.0`, gated by the same
+`LEG_TRACE_KINK_DELTA_MAX_GAP_FRAMES`=20 recency check that function
+uses) directly against `TMS TopFrameCollision`'s own rows, since that is
+the member actually being routed against and therefore the only one with
+a live, non-stale reading available in this window:
+
+| phase | frames | OSC=true rate |
+|---|---|---|
+| PRE-JUMP `[15000-16846]` | 1,232 | 11 (0.9%) |
+| TRANSITION `[16847-18173]` | 810 | 102 (12.6%) |
+| LOCKED `[18174-22000]` | 2,578 | 2,097 (**81.3%**) |
+| LOCKED `[18174-25000]`(=file end) | 3,122 | 2,608 (**83.5%**) |
+
+**This is the opposite conclusion from the 2026-08-11 entry's own
+finding, and that is the correct, expected outcome given what each
+entry actually measured — not a contradiction.** That entry found the
+screenshots' `OSC=YES` readings were "most likely" stale (a member last
+touched ~25941, still reporting `YES` 8,600+ frames later at 35259 with
+no re-binding in between) — a conclusion about `PostBackLeftCollision`'s
+OWN stale dict entry, using the pre-fix, never-pruned mechanism. Applying
+the SAME staleness logic here: `TMS PostBackLeftCollision` was itself
+last actually touched by the router at `frame_index`=18077 (793 total
+rows across the whole file, last one at 18077, 86.3% of them with
+`kink_angle_deg=nan` — a real, disclosed, unexplained pattern for this
+member specifically, not investigated further this task). By
+`frame_index`=18681 (604 frames later) and 21619 (3,542 frames later),
+both far past the 20-frame recency gate, **the FIXED HUD would now
+correctly show `--` for PostBackLeftCollision's own OSC field at both
+cited screenshot frames** — not a fossilized `YES`. This is a genuinely
+different, disclosed nuance the fix introduces: the member the pilot is
+actually looking at (via `live_clearance_member_name`) now correctly
+reports "no data" instead of a wrong-but-present answer, while the member
+ACTUALLY driving the visible loop (`TopFrameCollision`) is, per the table
+above, very much genuinely oscillating — just not the one whose name the
+HUD is showing. Not a bug in the fix (which does exactly what it was
+built to do), but a real information-value gap worth flagging: the
+now-correct OSC field goes silent on precisely the post the pilot is
+watching, right as the actually-relevant oscillation is happening one
+via-point over.
+
+**`correction_local_dominant_axis` locks to a single axis and never
+flips, for the entire locked persistence window.** `axis=X` on 3,122/
+3,122 rows (100.0%) in `[18174-25000]`; `correction_local_dominant_axis_
+flip`=`false` on 3,122/3,122 rows (0.0% flip rate) — confirmed
+independently at all 3 of the pilot's own cited frames (17229/18681/
+21619) individually, all reading `axis=X, flip=false`. `wide_axis_a_
+vote_fraction`/`wide_axis_selected_side` are populated (not NaN) for this
+member and read a single constant value the entire locked window —
+`0.000000`/`FULL_EDGE` — maximally decisive on the opposite extreme from
+the 2026-08-11 entry's own `1.000000`/`FULL_EDGE` reading, same "nowhere
+near the 0.5 tie zone" conclusion either way.
+
+### 5. Comparison to last night's two occurrences
+
+| | 2026-08-11 #1 (25948-36642) | 2026-08-11 #2 (48461) | 2026-08-12 (this entry, 18174-22814+) |
+|---|---|---|---|
+| Bound member (`member_id`) | `TMS TopFrameCollision` | `TMS PostFrontRightCollision` | `TMS TopFrameCollision` |
+| Screenshot-reported member | `TMS PostFrontLeftCollision` | (n/a, not disclosed) | `TMS PostBackLeftCollision` |
+| Duplicate-via-point burst immediately before formation | YES (confirmed) | YES (confirmed, smaller) | **NO (confirmed absent)** |
+| Formation mechanism | abrupt single-frame jump to a fixed coordinate | abrupt, did not fully freeze | **jump (16847) then ~1,300-frame wobble before locking (18174)** — two-stage, not one abrupt step |
+| Outcome | hard freeze, ~10,700 frames, never resolved within that file | settling oscillation, did NOT freeze | hard freeze, ~4,640+ frames through file end, never resolved |
+| Oscillation flag during persistence | not directly measurable (pre-fix, stale-prone) | not directly measurable | **83.5% true — real, confirmed, not stale** |
+
+**Same post family (TMS), same general shape (a via-point locks onto
+ONE structural member while the pilot's own closest-point reading tracks
+a DIFFERENT, visually adjacent member) — but the formation mechanism and
+duplicate-burst precondition are NOT consistent across all three
+occurrences.** Two of three showed a preceding duplicate-burst; this one
+did not. This further weakens (without fully retiring) the OPEN ITEM #3
+correlation first flagged 2026-08-10 and extended 2026-08-11 — it remains
+a real, reproducible quirk in this codebase, and a plausible contributor
+when it does co-occur, but it is now confirmed NOT to be a necessary
+precondition for this loop artifact to form.
+
+### Verdict
+
+**Zeroth/screenshot-member finding: reconfirmed a third time.**
+**Duplicate-via-point-burst precondition: DISCONFIRMED for this
+occurrence** — the 2-for-2 pattern from 2026-08-11 does not extend to a
+third data point; OPEN ITEM #3's quirk is real (confirmed again,
+elsewhere in this same flight) but not necessary for this artifact.
+**Oscillation flag: CONFIRMED REAL, not the stale artifact 2026-08-11
+had to infer around** — 81-83% true during the persistence window, using
+the actually-fixed, recency-gated logic, directly answering this task's
+own central question with real data for the first time. **A genuine,
+disclosed side effect of the fix**: the specific member the pilot's own
+HUD names (`PostBackLeftCollision`) now correctly goes silent (`--`)
+instead of showing a wrong-but-present reading, right as the real
+oscillation is happening on the adjacent via-point actually driving the
+route. **correction_local_dominant_axis: locks to X, zero flips, entire
+persistence window** — a clean, decisive, non-oscillating signal on this
+specific metric, i.e. whatever is driving the visible kink-angle
+oscillation is NOT a left-right/tie-break flip-flop at the correction
+level; the correction force consistently pulls along the same axis while
+the ANGLE that axis makes with the moving rope still swings wildly frame
+to frame. No fix attempted for any of the above, per this task's explicit
+read-only/report-only scope.
+
+**Source:** `live_flight_20260812_0217.csv` (42,695 rows, 153-column
+schema, commit `4caeeb6`), analyzed via direct column-indexed `awk`
+extraction — `frame_index` (col 3), `elapsed_time_seconds` (col 4),
+`member_id` (col 11), `via_point_world_*` (cols 12-14), `kink_angle_deg`/
+`kink_angle_delta_deg`/`converged` (cols 25, 63, 32),
+`via_point_set_signature` (col 46), `live_clearance_member_name` (col
+67), `tms_commanded_tether_length_meters` (col 81), `reseed_count`/
+`reseed_this_frame` (cols 95-96), `wide_axis_a_vote_fraction`/
+`wide_axis_selected_side` (cols 143, 145), `correction_local_dominant_
+axis`/`_flip` (cols 146-147). Cross-referenced against the 2026-08-11
+entry above for terminology and the comparison table in item 5. No code
+changes made this task.
