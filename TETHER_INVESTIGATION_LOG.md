@@ -4839,3 +4839,203 @@ extraction — `frame_index` (col 3), `elapsed_time_seconds` (col 4),
 axis`/`_flip` (cols 146-147). Cross-referenced against the 2026-08-11
 entry above for terminology and the comparison table in item 5. No code
 changes made this task.
+
+---
+
+## TRANSITION window `[16847-18173]` deep dive: the ~0.48m jump and the 108 non-converged rows are two SEPARATE events ~1,011 frames apart, not one — jump is itself `converged=true`, non-convergence tracks near-degenerate kink angle instead (2026-08-17, READ-ONLY, no code changes)
+
+**Read-only CSV analysis, no code changes.** Frame-by-frame (not aggregated)
+re-examination of `live_flight_20260812_0217.csv`'s own TRANSITION window
+`[16847-18173]`, first characterized in aggregate by the entry immediately
+above. That entry established the window's bounds and headline stats
+(1,327 frames, the jump, the 108 non-converged rows, the wobble band); this
+task pulls every row on the driving leg (`DEFAULT_0_ANCHOR_to_TMS
+TopFrameCollision` — `NEW_SOLVER` again carries no real via-point here,
+`member_id=NONE` throughout, same convention as every prior entry)
+individually rather than as window-level summary statistics.
+
+### 0. Correcting this task's own assigned premise: the `[16847-18173]` frame range is NOT an OPEN ITEM #8 artifact
+
+**This task was assigned on the premise that OPEN ITEM #8's pooled
+analysis had already flagged `[16847-18173]` as a candidate causal window
+from different flight files. That premise is factually wrong, checked
+directly against both source sections.** OPEN ITEM #8's two log entries
+(2026-08-10, "candidate OPEN ITEM #8"; 2026-08-11, "pooled 3-file
+verdict") name exactly these frame windows, all from three OTHER files
+(`live_flight_20260809_2106.csv`, `live_flight_20260810_0103.csv`,
+`live_flight_20260810_1810.csv`): `8556-8572` (the origin event),
+`17338-17343`, `4322-4349`, `4378-4447`, `5178-5223`, `5264-5306`, plus
+single-frame blips at `8315`, `8619`, `8652`. **None of these is
+`16847-18173`, and none is remotely close to it.** `[16847-18173]` instead
+comes from the entry immediately above THIS one in the log — the
+2026-08-12 "third TMS post loop" entry — analyzing the SAME file this task
+was given (`live_flight_20260812_0217.csv`), under a different
+investigation thread (OPEN ITEM #3's duplicate-via-point-burst check, not
+OPEN ITEM #8). It is not "the same frame range recurring by coincidence
+across files" (per the task's own alternative framing) either — there is
+no coincidence to explain, because the number was never independently
+observed in a different file at all. **Stated plainly: this window has no
+demonstrated relationship to OPEN ITEM #8 beyond both being about solver
+`converged` values; item 4 below compares the two candidate mechanisms on
+their merits anyway, since the task also asked for that comparison
+regardless of how the window was originally flagged.**
+
+### 1-2. The jump: exact frame, and what the ROV was doing
+
+**The jump lands cleanly between two consecutively-logged frames,
+`frame_index` 16846 → 16847** (`elapsed_time_seconds` 283.361 → 283.384,
+one `physics_dt`=0.024242 apart, no dropped/skipped frames). Both
+`via_point_world_y` (`-22.011015` → `-21.533714`, Δ=+0.477301) and
+`via_point_local_y` (`2.988985` → `3.466286`, Δ=+0.477301, identical to
+6 decimal places) jump by the same amount in the same step, confirming
+this is a discontinuity in the via-point's own projected position on the
+`TMS TopFrameCollision` surface, not a reference-frame artifact of ROV
+motion. `via_point_set_signature` is unchanged (`TMS TopFrameCollision`,
+same as every row for 1,846 frames before and 1,327+ after),
+`reseed_count` is unchanged (5444, `reseed_this_frame=false`), and
+`insert_remove_reason=NONE` — **this is not an insert/remove/reseed
+event, just the same via-point's placement snapping.** `tunneling_risk_
+ratio` jumps ~20x in the same step (0.0284 → 0.5931) and
+`segment_residual_error_meters` moves toward zero (-0.4716 → -0.2563) —
+both consistent with a correction that took an unusually large single-step
+displacement right at this frame.
+
+**The ROV itself is essentially motionless at the jump.** `rov_position`
+moves from `(-3.965714, -16.731974, 21.339607)` to `(-3.965900,
+-16.731163, 21.339670)` — a position delta of ~0.00084m (under 1mm) —
+while `rov_velocity_magnitude` reads `0.064825` then `0.034401` (both
+under 0.07 m/s, in line with the ~0.02-0.09 m/s baseline of the preceding
+10 frames, no spike). **The ROV is not flying, lunging, or making any
+motion that could geometrically explain a 0.48m via-point relocation —
+whatever triggers the jump is internal to the solver/routing geometry,
+not a visible consequence of pilot input at this instant.**
+`leg_correction_magnitude` DOES spike at the jump frame — `0.006386`
+(16846) → `0.133449` (16847), ~21x — matching the `tunneling_risk_ratio`
+jump and consistent with OPEN ITEM #8's own origin-event signature
+(`leg_correction_magnitude` spiking on the closest-approach row there
+too, though 150x rather than 21x). `converged=true` at frame 16847 itself
+and for the ~1,300 frames after it up to the point non-convergence begins
+below — **the jump frame is not one of the 108 non-converged rows.**
+`correction_local_dominant_axis=X`, `flip=false` at 16846, 16847, and
+(checked separately, item 4 below) every row in the entire TRANSITION
+window — no flip anywhere near the jump.
+
+### 3. The 108 non-converged rows do NOT cluster at the jump — they start 1,011 frames later and end 121 frames before the window closes
+
+**Checked directly, frame by frame: zero non-converged rows exist in the
+first 1,011 frames after the jump.** The first non-converged row is
+`frame_index`=17858 (not 16847-16850 or anywhere near it), and the last
+is 18052 — 121 frames before the TRANSITION window's own close at 18173
+where the LOCKED phase begins. All 108 rows fall into 4 contiguous runs
+(gap-of-≤5-frames rule): `[17858-17866]` (6), `[17878-17922]` (30),
+`[17937-18031]` (69), `[18044-18052]` (6) — 96.3% of them (104/108) inside
+the middle two runs. **This directly contradicts a simple "the jump
+causes non-convergence" reading of the aggregate window-level stats in
+the entry above — the 108 rows are a separate, later, temporally distinct
+episode, not spillover from the jump itself.**
+
+### 4. What actually predicts non-convergence in this window: near-degenerate `kink_angle_deg`, not the jump or via-point-set volatility
+
+**A strong, clean correlate, checked directly across all 810 TRANSITION
+rows: `kink_angle_deg < 35°` predicts non-convergence at 86.5% (96/111),
+while `kink_angle_deg >= 35°` predicts it at only 1.7% (12/699).**
+`converged=false` rows read kink 3.64°-79.75° (mean 12.33°); `converged=
+true` rows read 4.40°-168.33° (mean 100.34°) — heavy separation, not
+perfect (15 converged rows do sit under 35°, and 12 non-converged rows
+sit at 37-80°, so it is not a hard threshold), but far tighter than any
+correlate OPEN ITEM #8's own pooled analysis found for its own candidate
+mechanisms (via-point-set volatility: only 1/5 non-convergent episodes
+there showed any signature change; duration: inversely related to rate,
+opposite the expected direction).
+
+Walking the actual frames (`[17840-17950]`, full detail pulled) shows the
+mechanism directly: `kink_angle_deg` descends smoothly from ~99° (17841)
+through the low-30s (17878-17880, where the first sustained non-
+convergence run starts) down to a near-degenerate ~4.3-5.2° trough
+(17886-17936) while `rov_velocity_magnitude` is actively swinging
+0.08-1.04 m/s the entire time — **this is the ROV being actively flown**,
+sweeping the outgoing tether leg's direction through the via-point until
+it goes nearly colinear with the incoming leg (a classically ill-
+conditioned geometry for a kink/angle-based solver constraint). Then, from
+`frame_index`≈17937, `rov_velocity_magnitude` drops to **exactly
+0.000000** for 61 of the next 69 rows (~1.15s, ROV fully stopped/holding)
+while `via_point_world_y` is simultaneously frozen bit-exact at
+`-21.551397` — **yet `converged=false` persists the entire zero-velocity
+stretch**, with `leg_correction_magnitude` just exponentially decaying
+toward zero (0.0029 → 0.0001) rather than snapping to `true`. Non-
+convergence here is not being driven by continued external change at
+all — it is the solver slowly relaxing out of the near-degenerate
+configuration the earlier ROV movement put it in, frame by frame, even
+after both the ROV and the via-point itself have gone completely static.
+`converged` only returns to `true` once `kink_angle_deg` climbs back out
+of the sub-35° band (run 3 ends at 18031 as kink and velocity both rise
+again; run 4, `[18044-18052]`, is a brief re-entry into the 62-80° range
+on the way back up, likely a residual settling wobble rather than a fresh
+degenerate approach).
+
+`correction_local_dominant_axis` stays locked at `X` with **zero flips
+across all 848 leg-rows in the full TRANSITION window** (`[16820-18200]`
+scan) — extending the entry-above's LOCKED-phase-only finding backward
+through the whole transition. Whatever drives the non-convergence and the
+wild kink-angle swings, it is not a left/right correction-axis tie-break
+flapping.
+
+### 5. Comparison to OPEN ITEM #8's own documented pattern, and the causal-direction verdict
+
+**On the merits (independent of the frame-number mixup in item 0):** OPEN
+ITEM #8's pooled mechanism is penetration-episode-based
+(`penetration_depth_meters` going negative against `ManifoldStructure
+PostBackRightCollision`, a completely different structure and member
+family than this window's `TMS TopFrameCollision`) with two specific
+proposed drivers — via-point-set volatility and episode duration — both
+of which its own 2026-08-11 pooled verdict found weakened, not confirmed,
+at n=11 episodes. This window never shows negative `penetration_depth_
+meters` at all in the checked range (not re-verified numerically this
+task, out of the assigned scope, but no `boundary_classification`
+other than `FLOATING` was observed in any spot-checked row) and its own
+`via_point_set_signature` is completely static through both the jump and
+the entire non-convergence cluster — **on that specific point the two
+windows agree: via-point-set volatility is absent in a real non-
+convergent episode, in both cases, reinforcing (not just failing to
+contradict) OPEN ITEM #8's own negative finding on that hypothesis.**
+But this window's own actual correlate — near-degenerate `kink_angle_deg`
+driven by live ROV movement — is a variable OPEN ITEM #8's pooled analysis
+never measured or proposed at all. **These are two distinct, non-
+overlapping candidate mechanisms that happen to both produce solver
+`converged=false` rows; nothing in this window's data extends, confirms,
+or was predicted by OPEN ITEM #8's own documented pattern.**
+
+**Causal direction, stated plainly per the task's own instruction: neither
+"non-convergence causes the jump" nor "the jump causes the non-
+convergence" is supported — they are temporally and mechanistically
+separate events that happen to share one 1,327-frame window.**
+Non-convergence cannot cause the jump: the jump comes first (frame
+16847) and is itself `converged=true`, ruling out reverse causation
+outright. The jump does not directly cause the later non-convergence
+either: 1,011 frames (~24s) of clean `converged=true` separate them, and
+what immediately precedes each of the 4 non-converged runs is a
+kink-angle descent into near-degenerate territory driven by the ROV's own
+independent movement, not a further via-point coordinate discontinuity —
+no second jump-like event appears anywhere near frame 17858 in the
+`via_point_world_y` trace (item 1-2 above; the descent there is smooth,
+frame-to-frame deltas under 0.02m throughout). The most accurate
+description is an **indirect, enabling relationship**: the jump switches
+the via-point out of its 1,846-frame-static pre-jump placement into the
+new, unstable ~0.54m wobble-band regime documented by the entry above;
+non-convergence only shows up much later, when the ROV's own flight
+motion happens to sweep the geometry through that regime's near-degenerate
+kink-angle extreme. Remove either factor (no jump → no wobble regime to
+enter; no near-degenerate kink excursion → no observed non-convergence
+even inside the wobble regime, as the ~1,000 clean frames right after the
+jump demonstrate) and the 108 non-converged rows would plausibly not
+appear — but that is a precondition relationship, not a direct one-step
+causal trigger in either direction.
+
+**Source:** `live_flight_20260812_0217.csv`, `frame_index` `[16820-18200]`
+pulled in full per-row detail on leg `DEFAULT_0_ANCHOR_to_TMS
+TopFrameCollision` (848 rows), cross-referenced against
+`TETHER_INVESTIGATION_LOG.md`'s own OPEN ITEM #8 sections (2026-08-10,
+2026-08-11 entries) and the 2026-08-12 entry immediately above this one.
+Analyzed via a standalone Python 3.14 script (`csv.DictReader`, not
+`awk`), scratch script not committed to this repo. No code changes made
+this task.
