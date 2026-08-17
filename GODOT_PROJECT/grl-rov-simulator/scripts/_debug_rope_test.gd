@@ -202,6 +202,25 @@ var _obstacle_offset_override: Vector3 = Vector3(-1e30, -1e30, -1e30)
 ## "use obstacle_mode's own tiny default" -- a real slack value is never
 ## negative at this project's scale.
 var _obstacle_slack_override: float = -1.0
+## --rope-test-obstacle-winch-state=idle|payout|reel_in (tether-taut-
+## route-solver, Stage 23 harness-gap fill -- see LEG_TRACE_TRACKER_SPEC.
+## md's own Stage 23 section 2 for the gap this closes). tms_payout_state
+## (tms.gd:4876-4885) reads straight off Input.is_action_pressed("tether_
+## pay_out"/"tether_reel_in"), NOT off whether tether_length_meters is
+## actually changing -- so --rope-test-continuous-payout above, which
+## drives tether_length_meters directly, does NOT make tms_payout_state
+## read PAYING_OUT, confirmed directly in Stage 23's own verification
+## pass on this exact flag (see that section). "idle" (the default) stays
+## the CURRENT free behavior -- no action ever pressed, same as every
+## pre-existing --rope-test mode -- so this flag is additive and changes
+## no existing test's behavior when omitted or left at its default.
+## "payout"/"reel_in" press the corresponding action via Input.action_
+## press, the SAME mechanism _debug_tether_test.gd already uses headlessly
+## for its own hold-repro/debounce tests (that file's own lines 189,
+## 372-391 for the precedent this ports) -- held for the whole run, never
+## released before the test's own get_tree().quit(), matching that same
+## precedent (_run_hold_repro never releases tether_reel_in either).
+var _obstacle_winch_state: String = "HOLDING"
 
 ## Scripted position sweep (tether-structure-collision branch): once
 ## started, the ROV's offset linearly interpolates from _offset (the
@@ -512,6 +531,12 @@ func _ready() -> void:
 			_obstacle_offset_override = Vector3(float(parts[0]), float(parts[1]), float(parts[2]))
 		elif arg.begins_with("--rope-test-obstacle-slack="):
 			_obstacle_slack_override = float(arg.substr(len("--rope-test-obstacle-slack=")))
+		elif arg == "--rope-test-obstacle-winch-state=payout":
+			_obstacle_winch_state = "PAYING_OUT"
+		elif arg == "--rope-test-obstacle-winch-state=reel_in":
+			_obstacle_winch_state = "REELING_IN"
+		elif arg == "--rope-test-obstacle-winch-state=idle":
+			_obstacle_winch_state = "HOLDING"
 		elif arg == "--rope-test-obstacle-target=topframe":
 			_obstacle_target_topframe = true
 		elif arg == "--rope-test-obstacle-target=manifold-topframe":
@@ -774,6 +799,17 @@ func _process(delta: float) -> void:
 			_tms.set("taut_solver_parallel_enabled", true)
 		if _taut_solver_drive_override:
 			_tms.set("taut_solver_drive_visible_rope", true)
+		## --rope-test-obstacle-winch-state= (see that var's own comment) --
+		## "HOLDING" (the default) presses nothing, identical to every
+		## pre-existing mode's own behavior. Pressed once here, at test
+		## start, and held for the run's own full duration, same as
+		## _debug_tether_test.gd's own _run_hold_repro precedent (that
+		## file's own tether_reel_in press is likewise never released
+		## before the test quits).
+		if _obstacle_winch_state == "PAYING_OUT":
+			Input.action_press("tether_pay_out")
+		elif _obstacle_winch_state == "REELING_IN":
+			Input.action_press("tether_reel_in")
 		## Continuous mode starts perfectly taut (zero slack) and grows
 		## from there every frame below, rather than jumping straight
 		## to _slack -- that's the whole point of this mode, reproducing
@@ -791,7 +827,7 @@ func _process(delta: float) -> void:
 			_sweep_seconds = 3.0  ## sane default if the flag was passed with no explicit duration
 		_jitter_prev_reseed_count = _tms.get("_reseed_count") if _jitter_mode else 0
 		if not _incremental_payout:
-			print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s jitter_mode=%s jitter_amplitude=%.2f jitter_freq=%.2f" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active, _jitter_mode, _jitter_amplitude, _jitter_freq_hz])
+			print("[ROPE_TEST] start distance=%.2f tether_length=%.2f current_strength=%.2f current_dir=%.1f flip_interval=%.1f continuous_payout=%s sweep_active=%s jitter_mode=%s jitter_amplitude=%.2f jitter_freq=%.2f obstacle_winch_state=%s" % [_offset.length(), RovState.tether_length_meters, _current_strength, _current_direction_degrees, _current_flip_interval, _continuous_payout, _sweep_active, _jitter_mode, _jitter_amplitude, _jitter_freq_hz, _obstacle_winch_state])
 		return  ## let tms.gd's own _process build the first frame of rope points before sampling
 
 	_elapsed += delta
