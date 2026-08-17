@@ -2798,6 +2798,315 @@ to the persistent-tie case above.
 
 ---
 
+## Stage 23 — OPEN ITEM #8 synthetic repro harness design: winch-idle-hold × corner-tie-break geometry — DESIGN ONLY, no code changes
+
+**Design entry only — no implementation, no new test-harness code, no routing
+code touched, per Snyman's own standing instruction for this specific design
+task.** Motivated directly by `TETHER_INVESTIGATION_LOG.md`'s own commit
+`0388461` entry (2026-08-17), which pooled a 47-column multivariate scan
+across 11 real-flight files and found the strongest, most-consistent signal
+this whole investigation branch has produced: a `tms_payout_state`
+(winch idle-hold vs. active motion) × `chosen_wide_axis`='x' interaction
+showing a >30x non-convergence spread (0.6% best cell to 17.7% worst cell,
+6-7/8 files agreeing in direction) — real, but still correlational, gathered
+passively from real flight, at exactly the sample sizes this branch's own
+repeated experience (OPEN ITEM #3's via-point-volatility confound, this
+entry's own structure-family confound) has shown can look compelling without
+holding up. That entry explicitly recommended a synthetic repro harness as
+the better-justified next step. This entry scopes what that harness would
+need to look like, using ONLY infrastructure this task read directly
+(`tms.gd`, `_debug_rope_test.gd`, `_debug_tether_test.gd`,
+`_debug_geometry_audit.gd`) and, where a design claim could be checked by
+simply RUNNING existing headless tooling (no code written or edited), did so
+rather than guessing — see section 4.
+
+### 1. Target mechanism, re-derived from source before designing anything — and one correction to the origin entry's own framing
+
+**Read `tms.gd` again for this task specifically (the origin entry already
+did this once; re-confirmed here since a harness has to target the RIGHT
+live code path, not just the right CSV column name).** Two things worth
+flagging before any geometry is proposed:
+
+- **`tms_payout_state`** (`tms.gd` lines 4876-4885) is computed straight
+  from `Input.is_action_pressed("tether_pay_out"/"tether_reel_in")` —
+  `"HOLDING"` is simply the state where NEITHER is pressed. No test-harness
+  changes are needed to produce a genuine idle-hold: every existing
+  `--rope-test` mode already leaves both actions unpressed for the whole
+  run (confirmed by reading `_debug_rope_test.gd` in full — it never calls
+  `Input.action_press` on either action anywhere). **This half of the
+  target condition is free with existing infrastructure.**
+- **`chosen_wide_axis` (the CSV column the origin entry's own top surviving
+  categorical candidate was measured against) is explicitly flagged, IN
+  THE SOURCE'S OWN COMMENTS, as legacy/stale since Stage 22** (`tms.gd`
+  ~lines 5044-5063, "STAGE 22 DISCLOSED LIMITATION, NOT UPDATED THIS
+  STAGE... no longer describes what the live routing actually does"). The
+  4 live correction call sites now all pass `wide_axis_a_vote_fraction`
+  into `_closest_point_on_box_boundary_3d` (`tms.gd` line 9008,
+  9076-9077), which decides the SAME x/y/z choice via
+  `wide_axis_a_vote_fraction >= 0.5` instead of the older
+  `wide_axis_a_margin <= wide_axis_b_margin` comparison
+  `chosen_wide_axis`'s own CSV logging block still uses. **A harness
+  built to target `chosen_wide_axis` specifically would be targeting a
+  diagnostic-only column already disconnected from the mechanism it
+  measures.** This entry's harness design therefore treats
+  `wide_axis_a_vote_fraction`/`wide_axis_selected_side` (the live Stage 22
+  fields) as the PRIMARY variable to control and observe, logging
+  `chosen_wide_axis` alongside only for continuity with the real-flight
+  dataset already analyzed — and requires the harness's own first pass to
+  explicitly check whether the two agree at the tested geometry (not
+  assumed; see section 4's own empirical check, where they did agree, but
+  that was checked, not assumed going in).
+
+### 2. Existing infrastructure survey — what already covers this, what doesn't
+
+Read `_debug_rope_test.gd` in full (1,401 lines) and `_debug_tether_test.gd`
+(partially, targeted at its winch-input mechanism) before proposing anything
+new, per this task's own instruction to identify gaps rather than assume
+them.
+
+**Already covers (a) — positioning near a corner where the tie-break is
+live:** `--rope-test-obstacle --rope-test-obstacle-target=topframe` already
+exists and targets EXACTLY `TMS TopFrameCollision` (`TMS_TOPFRAME_LOCAL_
+CENTER`/`TMS_TOPFRAME_HALF_EXTENTS` constants, `_debug_rope_test.gd` lines
+108-118) — the same plate-like member bound as the routing via-point across
+all three TMS-post-loop occurrences this log has now documented
+(2026-08-10, 2026-08-11 x2, 2026-08-12). `--rope-test-obstacle-offset=X,Y,Z`
+lets any approach angle/offset be tested against that SAME target box
+(overrides the default dead-center aim point, `_debug_rope_test.gd` lines
+192-199, 610-627) — exactly the mechanism needed to sweep across different
+corner-approach geometries. `--rope-test-obstacle-slack=` controls tautness
+independently.
+
+**Already covers (c) — frame-by-frame logging comparable to real flight:**
+`--leg-trace --leg-trace-csv=<path>` (the same system that produced every
+`live_flight_*.csv` this whole investigation has analyzed) runs completely
+independently of `_debug_rope_test.gd`'s own scripted-position/freeze
+mechanism — `tms.gd`'s own per-frame router logging has no dependency on
+where the ROV's position came from (player input vs. a test script
+overwriting `global_position`). **Confirmed by actually running both
+together** (section 4) — no conflict, no gap here.
+
+**Gap identified — (b), a genuine sustained idle-hold IS free (see section
+1), but there is no existing way to simulate the OPPOSITE condition (winch
+actively paying out/reeling in) inside `_debug_rope_test.gd`'s own obstacle
+mode, which the harness also needs for a proper A/B against idle-hold.**
+`--rope-test-continuous-payout` exists, but it drives `RovState.tether_
+length_meters` directly (`_debug_rope_test.gd` line 842,
+`REAL_PAY_RATE_METERS_PER_SEC * delta`) — it does NOT call `Input.action_
+press("tether_pay_out")`, so `tms_payout_state` would keep reading
+`"HOLDING"` throughout a continuous-payout run despite the tether length
+actually changing, since that field reads raw input state, not length
+change (section 1). **This is a real, disclosed gap, not assumed:**
+`_debug_tether_test.gd`, a sibling script, already proves the correct
+mechanism works headlessly — `Input.action_press("tether_pay_out"/
+"tether_reel_in")` / `Input.action_release(...)`, used at that file's own
+lines 189, 372-391, 414-424, to simulate a held winch input for its own
+docking-recovery tests. **Proposed (not implemented): port this exact
+`Input.action_press`/`action_release` pattern into `_debug_rope_test.gd`'s
+obstacle mode as a new flag**, e.g.
+`--rope-test-obstacle-winch-state=PAYING_OUT|REELING_IN|HOLDING` (default
+`HOLDING`, i.e. today's existing free behavior, so this is additive and
+changes no existing test's behavior). A future implementation task would
+need to hold the simulated action pressed for the run's own duration (or a
+configurable sub-window of it) the same way `_debug_tether_test.gd`'s own
+reel-in mode holds it.
+
+### 3. Concrete corner/member/offset combinations — real geometry, not estimated
+
+**Geometry pulled directly from this scene, not assumed**, via the
+existing `--tms-dump` diagnostic (`_debug_geometry_audit.gd`, already
+built, total no-op unless passed — run headlessly this task, read-only, no
+code changes):
+
+```
+"C:/GEMINI ROV SIMULATOR/GODOT/Godot_v4.3-stable_win64_console.exe" --headless --path . -- --tms-dump --quit-after=5
+```
+
+- TMS anchor (`TMS` node's own `global_position`, confirmed against
+  `scenes/main.tscn`'s own `[node name="TMS"]` transform): world
+  `(0, -25, 20)`.
+- `TMS TopFrameCollision`: world half-extents `(1.3125, 0.1125, 1.3125)`
+  (X/Z wide, Y thin — confirmed plate-like), world center
+  `(0, -21.6625, 20)`, i.e. TMS-local center `(0, 3.3375, 0)` — matching
+  `_debug_rope_test.gd`'s own already-hardcoded `TMS_TOPFRAME_LOCAL_
+  CENTER`/`TMS_TOPFRAME_HALF_EXTENTS` constants exactly, cross-checked
+  independently rather than trusted blindly.
+- All 4 of TMS's own posts sit at gap=0.0000m against this exact plate
+  (confirmed via `_debug_geometry_audit.gd`'s sibling `--geometry-audit`
+  obstacle-gap output, run the same session) — every corner of
+  `TopFrameCollision` is structurally adjacent to a post, matching the
+  real occurrences already logged (bound via-point member ≠ pilot's own
+  visually-reported member, one post over) rather than being an
+  artificial confound to avoid.
+
+**Two treatment offsets, empirically checked this task (not just proposed —
+see section 4), both anchor-relative in TMS-local space
+(`--rope-test-offset=` convention):**
+
+1. `(2.5, 8.34, 2.5)` — approaches the +X/+Z corner region of
+   `TopFrameCollision`, near `PostBackRightCollision`.
+2. `(2.5, 8.34, -2.5)` — the mirrored +X/-Z corner, near
+   `PostFrontRightCollision`.
+
+**One baseline/negative-control offset:** `(0, 8.34, 0)` — the existing
+default dead-center aim point `--rope-test-obstacle-target=topframe`
+already uses when no `--rope-test-obstacle-offset=` override is given.
+
+### 4. Empirical pilot check of the above (read-only execution of EXISTING tooling — no code written, no harness built)
+
+**Per this task's own instruction to design against the exact mechanism
+already identified, not a generic guess, the three offsets above were
+actually run this task** (`--rope-test --rope-test-obstacle --rope-test-
+obstacle-target=topframe --rope-test-obstacle-offset=... --rope-test-
+obstacle-slack=0.3 --leg-trace --leg-trace-csv=<scratch path>`, output
+written to this session's own scratch directory, never the repo — nothing
+committed or staged from this) — this is running the engine with existing,
+already-built flags, not implementing a new harness; no `.gd` file was
+touched.
+
+| offset | `chosen_wide_axis` | `wide_axis_a_vote_fraction` (mean) | non-converged | `kink_angle_deg` range |
+|---|---|---|---|---|
+| `(2.5, 8.34, 2.5)` | `z` (100%) | 0.949 | **97.4%** (38/39 frames) | 23.5°-46.3° |
+| `(2.5, 8.34, -2.5)` | `z` (100%) | 0.983 | **99.2%** (118/119 frames) | 23.5°-46.3° |
+| `(0, 8.34, 0)` (baseline) | `z` (100%) | 0.988 | **0.0%** (0/163 frames) | 0.3°-27.1° |
+
+**Two findings, both load-bearing for this design, neither assumed going
+in:**
+
+1. **The mechanism is real and reproduces on demand at a rate far ABOVE
+   the real-flight aggregate (97-99% vs. the pooled 17.7%), not just a
+   marginal elevation.** This is the strongest confirmation available
+   short of building the full harness — a genuinely difficult corner
+   geometry, held at a fixed offset with idle-hold (free, per section 1),
+   produces near-total non-convergence within seconds, on the very member
+   this whole investigation branch has centered on.
+2. **`chosen_wide_axis` read `z` in ALL THREE runs, including the 0%
+   baseline** — directly disproving, empirically, this task's own original
+   plan to use "same corner, different axis label" as the bias-risk
+   control (item 5 below). The axis LABEL did not move at all between a
+   97-99%-non-convergent corner and a 0%-non-convergent dead-center
+   approach; what moved was `wide_axis_a_margin`/`wide_axis_b_margin`
+   (roughly `-0.35`/`+0.17` in both corner runs vs. `-0.075`/`+1.31` at
+   baseline) — i.e. **margin TIGHTNESS, not the axis choice itself, is
+   what actually separates the 0% and 97-99% cases here.** This is exactly
+   the source-code-grounded caveat section 1 raised (`chosen_wide_axis` as
+   a marker, not an independent cause) — now empirically demonstrated on
+   this task's own pilot runs, not just theorized from reading comments.
+   **Section 5 revises the bias-risk control accordingly.**
+
+**Explicitly NOT claimed from this pilot check:** the exact 97-99% figures
+are 3 data points from one plate, one slack value, one duration — not a
+characterized transition curve. A real implementation would need a proper
+sweep across the margin space (see section 5) to map where the transition
+actually sits, not treat these 3 points as the full picture.
+
+### 5. Bias-risk control — revised from the task's own original framing based on section 4's empirical result
+
+**The task's own original concern (item 5): a harness that can only
+construct `'x'`-tie-break scenarios wouldn't be a fair test.** Section 4's
+own pilot check found something more specific than that concern
+anticipated: at this member (`thin_axis`=Y, so `wide_axis_a`=Z per
+`tms.gd`'s own `(thin_axis+1)%3` derivation), the corner approaches tested
+so far all resolve to the SAME axis label (`z`) regardless of whether they
+are tight (97-99% non-converged) or loose (0%) — meaning axis LABEL was
+never actually the varying factor across the one pilot comparison run so
+far, margin tightness was. **Revised control design:**
+
+- **Primary control: a margin-tightness SWEEP, not a same-corner-different-
+  axis-label control.** Vary `--rope-test-obstacle-offset=` across a range
+  from the `(0,8.34,0)` baseline (confirmed 0%) out to the
+  `(2.5,8.34,±2.5)` corners (confirmed 97-99%), in several intermediate
+  steps, logging `wide_axis_a_margin`/`wide_axis_b_margin` alongside
+  `converged` for each — directly answers "how tight does it have to get"
+  rather than assuming a binary corner/no-corner split.
+  Success/failure of this design's own hypothesis is a monotonic (or at
+  least clearly threshold-like) relationship between margin tightness and
+  non-convergence rate across this sweep, not a specific target percentage
+  (see section 6).
+  Section 4's own two treatment points already found the tight ends;
+  finding the actual transition zone is unimplemented work for the real
+  harness build, not this design task.
+- **Secondary control, still worth keeping (the axis-label question isn't
+  fully closed by 2 data points): approach the SAME corner region from a
+  direction more aligned along X than Z**, e.g. an offset with a much
+  larger X-component relative to Z than the two treatment offsets above
+  (untested this task — `_closest_point_on_box_boundary_3d`'s own
+  `path_direction_local`/vote-fraction tie-break, `tms.gd` lines 9076-9084,
+  explicitly depends on which wide axis the approach path has the SMALLER
+  component along, so a sufficiently X-dominant approach direction should
+  be ABLE to flip the label even at this same member — this just wasn't
+  found within this task's own 3-probe budget and is flagged as the first
+  thing the real implementation should attempt, not asserted to be
+  impossible).
+- **Tertiary/stretch control (not core scope): repeat the tightness sweep
+  against a DIFFERENT plate-like member entirely** — Manifold's own
+  `TopFrameCollision`/`BasePlatformCollision` are both already available
+  via `--rope-test-obstacle-target=manifold-topframe`/`manifold-baseplate`
+  (pre-existing flags, `_debug_rope_test.gd` lines 108-141) and both showed
+  their own elevated non-convergence rates in commit `0388461`'s
+  `member_id` breakdown — checks whether the tightness relationship found
+  on TMS's own plate is a general plate-corner phenomenon or specific to
+  this one member's exact dimensions.
+
+### 6. Success criteria
+
+**Not a demand to match 17.7% exactly — that number is itself a heavily
+pooled, cross-file, confounded real-flight aggregate (commit `0388461`'s
+own disclosed caveats: `chosen_wide_axis` legacy, only 6-7/8 files agreeing
+in direction, not unanimous), not a precise physical constant a
+deterministic synthetic scenario should be expected to reproduce on the
+nose.** A synthetic scenario differs from real flight in ways that would
+shift the exact number regardless of whether the mechanism is confirmed
+(no pilot noise, a single fixed geometry vs. an averaged mix of easy and
+hard approaches across a whole flight, deterministic vs. organic ROV
+motion). **Proposed success bar, in order of how convincing each level is:**
+
+1. **Minimum bar:** the treatment condition (tight corner, idle-hold) shows
+   a non-convergence rate CLEARLY and REPEATEDLY elevated above the
+   baseline/negative-control condition (dead-center or a loose-margin point
+   from the sweep) — order-of-magnitude, not just statistically
+   distinguishable. **Already met by this task's own pilot check** (97-99%
+   vs. 0%) — but 3 points from one session isn't "repeatedly" on its own.
+2. **Real bar for calling this confirmed rather than suggestive:** the
+   SAME elevated-vs-baseline pattern holds across the full margin-tightness
+   sweep (section 5's primary control) in the expected monotonic/threshold
+   direction, AND across the secondary axis-direction control once run,
+   AND (if the tertiary stretch control is attempted) on at least one
+   non-TMS plate too. Because even a frozen-ROV `--rope-test` run still
+   produces many frames of iteratively-solving rope state per run (not one
+   static answer — matching how real `HOLDING` episodes generate thousands
+   of frames each), "repeatedly" here means checking robustness ACROSS the
+   offset sweep's own multiple points, not literally re-running one
+   identical deterministic scenario multiple times for a different answer.
+3. **Explicitly NOT required for "confirmed":** matching real flight's own
+   17.7%/0.6% figures numerically, or unanimous agreement across every
+   possible corner/member — commit `0388461`'s own real-flight result
+   wasn't unanimous either (6-7/8 files), and holding a synthetic repro to
+   a stricter bar than the real-flight evidence that motivated it would be
+   inconsistent.
+
+### 7. Scope discipline — what this entry does NOT do
+
+**No `.gd` file was edited.** The 3 pilot runs in section 4 used only
+already-existing, already-built CLI flags (`--rope-test`,
+`--rope-test-obstacle`, `--rope-test-obstacle-target=`,
+`--rope-test-obstacle-offset=`, `--rope-test-obstacle-slack=`,
+`--leg-trace`, `--leg-trace-csv=`) exactly as `_debug_rope_test.gd` and
+`tms.gd` already implement them — reading their output is equivalent to
+reading a CSV file, not writing code. **No routing/correction logic was
+read with intent to modify** — `_find_via_points`/`_first_crossing_in_
+segment` were not opened this task, consistent with this branch's own
+standing rule. **Not implemented, left for a future task:** the
+`--rope-test-obstacle-winch-state=` flag proposed in section 2, the full
+margin-tightness sweep proposed in section 5, the X-dominant-approach
+control, the tertiary non-TMS-member control, and any CSV/log-based
+pass/fail aggregation script analogous to `--tether-test`'s own
+`RESULT=PASS`/`FAIL` convention (not designed here — this entry stops at
+proposing WHAT to build and WHY, not the harness's own internal
+pass/fail-printing implementation).
+
+---
+
 ## Research basis
 
 - Continuous Collision Detection / tunneling: [Tunneling | GDQuest](https://school.gdquest.com/glossary/tunneling), [Continuous Collision Detection (CCD) | GDQuest](https://www.gdquest.com/library/glossary/continuous_collision_detection/), [Collision detection modes in Unity's Rigidbody component](https://blog.terresquall.com/2019/12/collision-detection-modes-in-unitys-rigidbody-component/)
