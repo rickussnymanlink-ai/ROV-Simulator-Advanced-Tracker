@@ -5516,3 +5516,27 @@ runs from section 1, all via `--rope-test --rope-test-obstacle
 --leg-trace-csv=`, output to this session's own scratch directory only.
 Full numeric tables also recorded in `LEG_TRACE_TRACKER_SPEC.md`'s Stage
 23 section 8.
+
+---
+
+## Margin-tightness threshold narrowed to 0.05m — turns out to be an axis-tie-break flip, not a single crossing (2026-08-17, READ-ONLY, brief follow-up)
+
+**Follow-up to the entry above, narrowing its own `[0.5, 1.0]` transition
+window (11 runs, 0.05 steps, same corner/member/idle-winch setup).**
+Result: `[0.55, 0.60]` (last 0%-rate sample at 0.55, `wide_axis_a_margin`=
+`-0.2533`; first elevated sample at 0.60, a genuinely intermediate
+**77.47%**, margin `-0.3436`). **Not a clean single-point step and not a
+smooth ramp — the window itself is real and narrow, but the mechanism
+inside it is an unstable axis-tie-break flip** (`chosen_wide_axis`
+alternates `z`/`x` almost every 0.05m step from offset 0.60 onward,
+confirmed via `wide_axis_a_vote_fraction` only ever reading decisive `0.0`
+or `1.0` — never a genuine near-tie fraction, just an unpredictable choice
+between two decisive outcomes), the same corner tie-break instability
+`tms.gd`'s own comments already document at the per-point level. Also
+explains the `-0.3500` floor value (cross-validated against real flight
+data in the prior entry): it is a clamp, not a continuous limit —
+`_closest_point_on_box_boundary_3d` returns a fixed clamped point once a
+via-point falls fully outside the box's own extended margin, so fully-
+transitioned samples read a pinned constant rather than approaching one.
+Full detail and the 11-row table in `LEG_TRACE_TRACKER_SPEC.md`'s Stage 23
+"Fine-sweep follow-up" section. No code changes this task.

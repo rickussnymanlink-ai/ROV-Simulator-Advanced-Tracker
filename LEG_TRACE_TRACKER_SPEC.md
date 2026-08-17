@@ -3241,6 +3241,78 @@ Findings also logged to `TETHER_INVESTIGATION_LOG.md` as a new dated
 entry, per this task's own instruction that this is a finding, not just
 tooling.
 
+### Fine-sweep follow-up (2026-08-17, READ-ONLY, no code changes): the transition window narrows to 0.05m, but turns out to be an axis-tie-break flip, not a single margin threshold
+
+**Section 8's own coarse sweep bounded the transition to offset window
+`0.5`-`1.0` (`wide_axis_a_margin` `-0.163`→`-0.350`) and explicitly flagged
+narrowing it further as unresolved follow-up work.** This entry runs that
+follow-up: the same diagonal `(x, 8.34, x)` offset, same target/slack/idle
+winch state, in 11 steps of 0.05 from `0.50` to `1.00`.
+
+| offset | rate | `chosen_wide_axis` | chosen-axis margin |
+|---|---|---|---|
+| 0.50 | 0.00% | `z` | -0.1630 |
+| 0.55 | 0.00% | `z` | -0.2533 |
+| **0.60** | **77.47%** | `x` | **-0.3436** |
+| 0.65 | 97.94% | `z` | -0.3500 |
+| 0.70 | 98.66% | `x` | -0.3500 |
+| 0.75-1.00 | 98.96%-99.67% | alternates `z`/`x` every step | -0.3500 (pinned) |
+
+**Not a clean single-offset step, and not a smooth ramp either — a real,
+narrow (0.05m) transition zone, complicated by something the coarse sweep
+couldn't see at its own resolution: the wide-axis tie-break itself becomes
+UNSTABLE across this exact window, flipping between `z` and `x` at
+consecutive 0.05m samples** (0.50-0.55 always `z`; from `0.60` onward it
+alternates almost every step). Checked directly, not assumed: `wide_axis_
+a_vote_fraction` only ever reads `-1.0` (no-vote sentinel, the 5 untouched
+via-point-insertion call sites), `1.0`, or `0.0` within any single run —
+never a genuine fractional near-tie — so the underlying per-frame decision
+is always decisive, but WHICH of the two decisive outcomes occurs flips
+unpredictably between adjacent offsets. This is the same corner-region
+tie-break instability already documented in `tms.gd`'s own source comments
+(Stage 23 section 1/5's own citation, `tms.gd` ~lines 9038-9061 — two
+points on the same corner independently picking different axes) — now
+observed directly at the offset-sweep level, not just the per-point level
+that comment originally described.
+
+**Best available pin, stated with its own real uncertainty rather than
+false precision:** the last 0%-rate sample is offset `0.55`
+(`wide_axis_a_margin`=`-0.2533`, axis `z`); the first sample showing ANY
+elevated rate is offset `0.60` (`77.47%`, the one genuinely intermediate
+rate found in either sweep, axis `x`, margin `-0.3436` — close to but not
+yet at the `-0.3500` floor every fully-transitioned sample settles on).
+**The transition window narrows from the coarse sweep's `[0.5, 1.0]`
+(margin `[-0.163, -0.350]`) down to `[0.55, 0.60]`** (margin roughly
+`[-0.2533, -0.3436]`, on whichever axis is actually chosen at each point,
+since that identity itself is what's unstable) — a real, meaningful
+narrowing, even though the mechanism inside that narrower window turns out
+to be entangled with axis-choice instability rather than one coordinate
+crossing one fixed threshold. Also newly explained by this pass: the
+`-0.3500` floor value already cross-validated against real flight data in
+section 8 above is not something margin approaches continuously — once a
+via-point's raw position falls fully outside the box's own extended
+margin, `_closest_point_on_box_boundary_3d`'s own first check
+(`if not clamped.is_equal_approx(point): return clamped`) clamps it
+directly, so the fully-transitioned samples read a pinned constant, not a
+smoothly-varying value — `0.60`'s own `-0.3436` is the one sample caught
+still short of that clamp.
+
+**Not pursued further this task, per its own assigned granularity (0.05m
+steps, as instructed):** resolving the `[0.55, 0.60]` window to its own
+single flip point would need a sub-0.05m sweep (e.g. `0.56`-`0.59`) and,
+separately, would need to characterize the axis-tie-break instability
+itself (is it deterministic-but-chaotic in this offset, or genuinely
+floating-point-noise-sensitive) before a single "exact offset" could be
+reported with confidence — flagged as further follow-up, not attempted
+here.
+
+**Source:** same `--rope-test-obstacle-target=topframe` / `--leg-trace
+--leg-trace-csv=` approach as section 8 above, 11 headless runs (10s /
+300-frame cap each), output to this session's own scratch directory only,
+analyzed via a standalone Python script, not committed to this repo. No
+code changes this task (read-only, existing tooling only, per this task's
+own explicit scope).
+
 ---
 
 ## Research basis
