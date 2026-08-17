@@ -5540,3 +5540,58 @@ via-point falls fully outside the box's own extended margin, so fully-
 transitioned samples read a pinned constant rather than approaching one.
 Full detail and the 11-row table in `LEG_TRACE_TRACKER_SPEC.md`'s Stage 23
 "Fine-sweep follow-up" section. No code changes this task.
+
+---
+
+## `RovState.docked` gap fixed and regression-verified; the real winch-state × corner comparison finally obtained: payout CONFIRMED protective, reel_in NOT — a partial match to the real-flight signal, not a full one (2026-08-17)
+
+**Closes the gap found in commit `3573263`.** Fix in `_debug_rope_test.gd`:
+`RovState.undock()` now fires when `--rope-test-obstacle-winch-state=` is
+`payout`/`reel_in` (not `idle`) — scoped so every pre-existing obstacle-
+mode scenario, which never sets that flag, is provably unaffected (the new
+branch is a no-op for all of them by construction). `_rov.freeze` left
+untouched; checked directly (not assumed) that `rov_controller.gd`'s own
+`_apply_tether_system` force-based reel pull is a no-op under freeze while
+its direct-position hard clamp is not, then verified empirically that the
+clamp never actually fires in this test's own geometry — `rov_position`
+showed exactly zero drift across every payout/reel_in run checked,
+including at the actual comparison offsets.
+
+**Regression check (git-stashed the fix for a true before/after,
+not assumed safe): all 5 existing obstacle-mode scenarios** (default post,
+`-target=topframe`/`manifold-topframe`/`manifold-baseplate`,
+`--rope-test-jitter`) **read identically PASS before and after**, with one
+pre-existing, unrelated source of numeric noise identified and ruled out
+(jitter mode's own tick-count timing varies run-to-run even on unmodified
+code — confirmed via two consecutive pre-fix runs differing from each
+other by a similar margin).
+
+**The winch-state × corner comparison, finally real:**
+
+| offset | idle | payout | reel_in |
+|---|---|---|---|
+| `(2.5, 8.34, 2.5)` | 99.61% | **39.84%** | 99.66% |
+| `(2.5, 8.34, -2.5)` | 99.61% | **40.89%** | 99.65% |
+
+**`payout` CONFIRMED protective** — cuts non-convergence by more than half
+at both corners, a real physical effect now that `tether_length_meters`
+actually grows (9.36m→59.28m over the 10s run). **`reel_in` shows NO
+effect** at either corner (statistically indistinguishable from idle) —
+its own reel-in floor logic prevents `tether_length_meters` from shrinking
+enough to matter (9.36m→9.11m only). **Partial match to commit `0388461`'s
+own real-flight pooled signal** (`HOLDING`=8.7%, `PAYING_OUT`=1.5%,
+`REELING_IN`=2.0%): direction agrees for `payout` (magnitude differs, as
+expected for one fixed worst-case corner vs. a pooled real-flight average)
+but `reel_in` diverges in KIND, not just degree — real flight shows it
+roughly as protective as `payout`; this harness shows it doing nothing.
+**Mechanistically consistent with everything else this Stage has found**:
+`payout` adds real slack, which the margin-tightness sections already
+established relieves the tight-corner bind; `reel_in`'s floor prevents it
+from removing enough slack to do the same. Also noted, not pursued to
+conclusion: non-convergence during the `payout` run is NOT a smooth
+decline as slack grows (`100,100,100,4,0,41,29,77,0,0`% per second) — the
+same "unstable, not a smooth function" signature the fine-sweep entry
+above already found in the axis-tie-break flip.
+
+Full tables, the freeze/undock verification detail, and the regression
+comparison table are in `LEG_TRACE_TRACKER_SPEC.md`'s Stage 23 section 9.
