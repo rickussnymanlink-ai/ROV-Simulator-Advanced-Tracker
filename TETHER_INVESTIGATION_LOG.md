@@ -5376,3 +5376,143 @@ raw-input basis of `tms_payout_state`, and the corner-tie-break mechanics
 of `chosen_wide_axis`; no edits made). Analyzed via `pandas` 3.0.5
 (installed into this session only) in standalone scratch scripts, not
 committed to this repo. No code changes made this task.
+
+---
+
+## Synthetic repro harness built and run: margin-tightness threshold CONFIRMED and cross-validated against real flight; winch-state × non-convergence interaction INCONCLUSIVE — a second, previously-undiscovered test-harness gap found, not a disconfirmation (2026-08-17)
+
+**Implements and runs the Stage 23 design proposed in
+`LEG_TRACE_TRACKER_SPEC.md` (commit `1ccd5a4`).** That design identified
+one gap in existing test infrastructure — `_debug_rope_test.gd`'s obstacle
+mode had no way to simulate an actively-working winch (`Input.action_
+press` was never called there) — and proposed closing it. This task closes
+that gap, verifies it, and runs the two comparisons the design called for:
+the winch-state × corner-tie-break interaction (this investigation's own
+primary target, from commit `0388461`'s pooled real-flight scan) and the
+margin-tightness sweep (the design's own revised bias-risk control). Full
+numeric detail lives in `LEG_TRACE_TRACKER_SPEC.md`'s own Stage 23 section
+8, added this task — this entry summarizes the findings for the
+investigation log specifically, per this task's own instruction that this
+is a finding, not just tooling.
+
+### 1. Flag built, verified correct on its own terms
+
+`--rope-test-obstacle-winch-state=idle|payout|reel_in` added to
+`_debug_rope_test.gd`, porting `_debug_tether_test.gd`'s own already-
+proven-headless-safe `Input.action_press`/`action_release` pattern.
+Checked directly against CSV output (not just the console startup line):
+all three states produce the exactly-expected `tms_payout_state` value on
+100% of rows (`idle`→`HOLDING`, `payout`→`PAYING_OUT`, `reel_in`→
+`REELING_IN`). Purely additive — `idle` (default) presses nothing,
+identical to every pre-existing `--rope-test` mode. Headless smoke test
+(`--quit`, full scene load) run both after the edit and again after the
+full verification pass, zero parse/script errors either time.
+
+### 2. Margin-tightness sweep: CONFIRMED, and sharper than the design assumed
+
+Six offsets along the diagonal `(x, 8.34, x)` from `TMS`'s own anchor,
+approaching `TMS TopFrameCollision`'s `+X/+Z` corner, held at `idle`
+winch state, 10s/~220-300 logged frames each:
+
+| offset | non-converged | `wide_axis_a_margin` | `wide_axis_b_margin` |
+|---|---|---|---|
+| 0.0 (dead-center baseline) | 0.00% | -0.0750 | 1.3125 |
+| 0.5 | 0.00% | -0.1630 | 1.0847 |
+| 1.0 | **99.59%** | -0.3500 | 0.8569 |
+| 1.5 | 99.55% | -0.3500 | 0.6290 |
+| 2.0 | 99.53% | -0.3500 | 0.4012 |
+| 2.5 | 99.55% | -0.3500 | 0.1734 |
+
+**Real, reproducible, and sharper than the design's own "monotonic or
+threshold-like" framing anticipated: this is a hard STEP, not a ramp.**
+Non-convergence sits flat at 0% for the loose half of the sweep and flat
+at ~99.5% for the tight half, with the entire transition occurring between
+offsets 0.5 and 1.0 (`wide_axis_a_margin` crossing from -0.163 to -0.350)
+and NO intermediate rate anywhere sampled. `wide_axis_b_margin` keeps
+declining smoothly and monotonically across all 6 points and never crosses
+zero, yet has no further effect on the rate once `wide_axis_a_margin` has
+already made its own jump — **the transition tracks `wide_axis_a_margin`
+specifically, not overall corner tightness in general.** The precise
+threshold value (somewhere between -0.163 and -0.350) is not pinned down
+by this pass — a finer sweep (offsets 0.6-0.9) is flagged as follow-up,
+not resolved here.
+
+**Independent cross-validation, not planned in advance:** `wide_axis_a_
+margin`'s own floor value once past the transition, exactly `-0.350`,
+matches the identical figure independently read off real
+`live_flight_20260812_0217.csv` data in this investigation's own earlier
+TRANSITION-window entry (`frame_index`=16844, `wide_axis_a_margin`=
+`-0.350000`). The synthetic harness is reproducing the same underlying
+geometric constant real flight data already showed, not a scaffolding
+artifact.
+
+### 3. Winch-state × corner interaction: INCONCLUSIVE — traced to a second, real gap, not a failed hypothesis
+
+The same two corner offsets that hit 97-99% non-convergence at `idle`
+(Stage 23's own section 4), re-run at `payout` and `reel_in`:
+
+| offset | idle | payout | reel_in |
+|---|---|---|---|
+| `(2.5, 8.34, 2.5)` | 99.6% | 99.6% | 99.5% |
+| `(2.5, 8.34, -2.5)` | 99.5% | 99.5% | 99.5% |
+
+**Flat across all three winch states, at both corners — but checked WHY
+before reporting this as a disconfirmation of the real-flight signal, and
+the reason rules that reading out.** `tms_commanded_tether_length_meters`
+never changes at all during the `payout` runs (constant to 6 decimal
+places for the entire 10s), despite `tms_payout_state` correctly reading
+`PAYING_OUT` throughout (section 1 confirms the flag itself works). Traced
+into `rov_controller.gd`: `_apply_tether_system` — the ONLY function that
+actually applies pay-out/reel-in to `tether_length_meters` and everything
+physically downstream — opens with `if RovState.docked: return`.
+`RovState.docked` defaults `true` and `_debug_rope_test.gd`'s obstacle
+mode never calls `RovState.undock()` (only its separate `_jitter_mode`
+branch does, for an unrelated pre-existing reason). **The new flag changes
+the raw input state `tms_payout_state` reads correctly; it cannot yet make
+that input have any physical consequence in obstacle-mode tests, because
+the one function that would apply it never runs there at all, regardless
+of this flag.** This is a second, previously-undiscovered infrastructure
+gap, not a property of the tether-routing/convergence mechanism this
+investigation is actually about — **not implemented this task**, since
+fixing it (calling `RovState.undock()` in obstacle mode, and reconsidering
+that mode's own `_rov.freeze` assumption alongside it) risks changing
+behavior for every OTHER existing obstacle-mode test built and validated
+under the current docked/frozen assumption, judged out of this task's own
+narrower scope.
+
+### 4. Verdict
+
+**Stated plainly, per this task's own instruction — confirmed, weakened,
+or more complicated than the design assumed, item by item:**
+
+- **Margin-tightness mechanism (the design's own revised bias-risk
+  control, section 5 of Stage 23): CONFIRMED**, real and reproducible, now
+  characterized more precisely (a sharp threshold, not a gradual ramp) than
+  the design's own hypothesis specified, and independently cross-validated
+  against real-flight data collected in an earlier, unrelated task.
+- **Winch-state × axis-tie-break interaction (commit `0388461`'s own
+  primary real-flight signal, the thing this whole harness was built to
+  test): INCONCLUSIVE, not weakened and not confirmed.** The test built to
+  check it is not yet capable of exercising the code path the real-flight
+  correlation would depend on — a genuinely more complicated outcome than
+  the design assumed ("once the flag works, run the comparison"), since
+  the flag working correctly (section 1) turned out not to be sufficient
+  on its own. **This does NOT retract commit `0388461`'s own real-flight
+  finding** — that finding stands on its own real-flight evidence,
+  unaffected by this task; what's now known is specifically that this
+  particular synthetic test cannot yet speak to it either way.
+- **Next concrete step, not vague:** extend `RovState.undock()` into
+  obstacle mode (with its own `_rov.freeze` interaction considered
+  explicitly, not assumed harmless) as its own follow-up task, scoped and
+  verified against the FULL existing suite of obstacle-mode tests before
+  being trusted, then re-run this exact winch-state comparison.
+
+**Source:** `_debug_rope_test.gd` (edited this task, `--rope-test-
+obstacle-winch-state=` flag only), `rov_controller.gd`/`rov_state.gd`
+(read-only, tracing the `docked` gap). 12 headless runs (6 corner×winch-
+state, 6 margin sweep, 10s/300-frame-cap each) plus the 3 flag-verification
+runs from section 1, all via `--rope-test --rope-test-obstacle
+--rope-test-obstacle-target=topframe` combined with `--leg-trace
+--leg-trace-csv=`, output to this session's own scratch directory only.
+Full numeric tables also recorded in `LEG_TRACE_TRACKER_SPEC.md`'s Stage
+23 section 8.
