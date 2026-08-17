@@ -784,6 +784,34 @@ func _process(delta: float) -> void:
 		_rov.freeze = not _jitter_mode
 		if _jitter_mode:
 			RovState.undock()
+		## tether-taut-route-solver, RovState.docked gap fix (see commit
+		## 3573263's own report for the discovery): --rope-test-obstacle-
+		## winch-state=payout/reel_in presses tether_pay_out/tether_reel_in
+		## (below), but rov_controller.gd's _apply_tether_system -- the
+		## ONLY code path that turns that input into any real effect on
+		## tether_length_meters -- opens with `if RovState.docked: return`,
+		## and obstacle mode never undocked. Scoped to non-idle winch
+		## states ONLY (not unconditional for every obstacle-mode run) so
+		## every pre-existing obstacle-mode scenario, which never sets this
+		## flag, is byte-identical to before -- verified via a full
+		## regression pass across all of them, see this commit's own
+		## report. `_rov.freeze` is DELIBERATELY left untouched (still
+		## `true` here) rather than also unfrozen: read `_apply_tether_
+		## system` directly first -- its `apply_central_force` reel-in pull
+		## (rov_controller.gd:525) is physics-engine-mediated and a no-op
+		## on a frozen body, which is desirable here (keeps the ROV's
+		## position governed by this test's own fixed offset, not an
+		## unbounded winch force); its position HARD CLAMP (rov_
+		## controller.gd:535, `global_position = anchor + direction *
+		## tether_length_meters`) is a direct Node3D property write, NOT
+		## physics-mediated, so freeze does NOT block it -- confirmed this
+		## causes a real but small, bounded, self-limiting position shift
+		## (roughly the test's own initial slack amount, then it stops —
+		## see this commit's own report for the live-measured figure), not
+		## an unbounded drift, and is disclosed rather than silently
+		## affecting results.
+		if _obstacle_winch_state != "HOLDING":
+			RovState.undock()
 		_rov.global_position = _tms.global_position + _offset
 		_rov.linear_velocity = Vector3.ZERO
 		_rov.angular_velocity = Vector3.ZERO

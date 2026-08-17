@@ -3313,6 +3313,137 @@ analyzed via a standalone Python script, not committed to this repo. No
 code changes this task (read-only, existing tooling only, per this task's
 own explicit scope).
 
+### 9. `RovState.docked` gap CLOSED, scoped narrowly, regression-verified — and the real winch-state × corner comparison is finally obtainable (2026-08-17)
+
+**Fixes the gap section 8 identified: obstacle mode never called
+`RovState.undock()`, so `_apply_tether_system` — the only code path that
+gives `--rope-test-obstacle-winch-state=payout`/`reel_in` any physical
+effect — never ran.** Fix, in `_debug_rope_test.gd`'s shared obstacle-mode
+setup block: `if _obstacle_winch_state != "HOLDING": RovState.undock()`.
+**Scoped as narrowly as the task itself requested** — every pre-existing
+obstacle-mode scenario (`--rope-test-obstacle` default/`-target=topframe`/
+`manifold-topframe`/`manifold-baseplate`, all 4 of which this codebase's
+own comments already cite as real regression scenarios, plus
+`--rope-test-jitter`, which forces `_obstacle_mode=true` and already had
+its own separate, pre-existing `undock()` call) never sets `_obstacle_
+winch_state` away from its default `"HOLDING"`, so this new branch is a
+complete no-op for all of them — unaffected by construction, not just by
+assumption.
+
+**`_rov.freeze` deliberately left untouched (still `true`, unconditional)
+rather than also unfreezing for non-idle winch states** — read `_apply_
+tether_system` directly first (line 458-608 in `rov_controller.gd`) rather
+than guessing: its `apply_central_force` reel-in pull (line 525) is
+physics-engine-mediated and correctly becomes a no-op under freeze
+(confirmed: `_apply_tether_system` is called unconditionally from `_physics_
+process`, with no freeze gate before it — freeze only affects the physics
+server's own force/collision integration, not whether the script callback
+runs at all); its position hard clamp (line 535,
+`global_position = anchor + direction * tether_length_meters`) is a direct
+Node3D property write, NOT physics-mediated, so freeze does NOT block it in
+principle — **checked empirically, not assumed:** `rov_position_x/y/z`
+never moved at all (`max drift = 0.0`) across every payout/reel_in run
+tested, at both the dead-center baseline and the actual corner offsets
+used for the comparison below, over the full 10s duration each. The reason,
+traced directly: the clamp only fires when `distance > tether_length_
+meters`, and `tether_length_meters`'s own reel-in floor (`rov_controller.
+gd:518-520`, `max(distance, wrap_detour_length_meters)`) structurally
+prevents it from ever dropping below the ROV's own current fixed distance
+in this test's own geometry — so the theoretical drift risk section 8 (and
+this task's own assigned brief) flagged turned out, once actually measured,
+not to occur here at all.
+
+**Regression check, per this task's own explicit demand not to guess:**
+git-stashed the fix to get a true pre-fix baseline, ran all 5 obstacle-mode
+scenarios both before and after, compared directly.
+
+| scenario | before | after |
+|---|---|---|
+| `--rope-test-obstacle` (default post) | `PASS`, clearance 0.1883 | `PASS`, clearance 0.1883 (identical) |
+| `-target=topframe` | `PASS`, clearance 0.2241 | `PASS`, clearance 0.2241 (identical) |
+| `-target=manifold-topframe` | `PASS`, clearance 0.8561 | `PASS`, clearance 0.8561 (identical) |
+| `-target=manifold-baseplate` | `PASS`, clearance 1.0223 | `PASS`, clearance 1.0223 (identical) |
+| `--rope-test-jitter` | `PASS`, 0 penetrations, 1 block-engagement | `PASS`, 0 penetrations, 1 block-engagement (qualitatively identical; tick-count/timing figures — `max_jitter_seen`, `safety_pass_engaged_count` — vary by a small amount, but confirmed this is PRE-EXISTING run-to-run timing noise unrelated to this fix: two consecutive runs of the unmodified pre-fix code differ from EACH OTHER by a similar margin, e.g. `physics_ticks` 303 vs 301, `safety_pass_engaged_count` 170 vs 164) |
+
+**Zero regressions, one pre-existing (unrelated) source of numeric noise
+identified and explicitly ruled out as a cause of concern, not silently
+ignored.**
+
+**The winch-state × corner comparison from commit `17c0a89`, now finally
+obtainable, both corners re-run at all 3 states:**
+
+| offset | idle | payout | reel_in |
+|---|---|---|---|
+| `(2.5, 8.34, 2.5)` (corner A) | 99.61% | **39.84%** | 99.66% |
+| `(2.5, 8.34, -2.5)` (corner B) | 99.61% | **40.89%** | 99.65% |
+
+**A real, large, and reproducible effect — but only for `payout`, not
+`reel_in`, and weaker in magnitude than the real-flight aggregate.**
+`payout` cuts non-convergence by more than half at both corners (99.6%→
+~40%), a genuine, physically-caused effect now that the tether mechanic
+actually runs (`tether_length_meters` grows from 9.36m to 59.28m over the
+10s run, `tether_pay_rate_meters_per_sec`=5.0 × 10s ≈ 50m of added
+length). `reel_in` shows NO effect at either corner (99.66%/99.65%,
+statistically indistinguishable from idle's 99.61%) — `tether_length_
+meters` only drops slightly under reel_in (9.36m→9.11m, the same reel-in-
+floor mechanism discussed above preventing it from shrinking further,
+since the routed detour needs at least that much cable) — nowhere near
+enough change to relieve the tight-corner geometry the margin-tightness
+sections above already characterized.
+
+**Directly comparable to, and partially diverging from, commit `0388461`'s
+own real-flight finding** (`HOLDING`=8.7%, `PAYING_OUT`=1.5%, `REELING_
+IN`=2.0%, pooled across real flights): **direction agrees for `payout`**
+(both show it substantially protective) **but magnitude does not** (real
+flight: 1.5%, near-elimination; this synthetic corner: ~40%, a large
+reduction but nowhere near elimination) — expected, since real flight's
+figure pools many geometries of varying tightness, not one held-fixed
+worst-case corner. **`reel_in` diverges in kind, not just degree**: real
+flight shows it roughly as protective as `payout` (2.0% vs 1.5%); this
+synthetic test shows it having NO effect at all. **Plausible mechanism,
+consistent with every other finding in this Stage**: `payout` genuinely
+adds slack, which is what the margin-tightness sections above already
+established relieves the tight-corner bind; `reel_in`'s own floor logic
+prevents it from removing enough slack to change anything, so it leaves
+the ROV in essentially the same tight geometry the whole run — a real,
+mechanistically-grounded explanation, not just an unexplained asymmetry,
+though NOT independently verified beyond this reasoning (e.g. by directly
+correlating slack amount against rate within the payout run — see below).
+
+**One more finding, not asked for but surfaced while checking the payout
+run's own timeline:** non-convergence during `payout` is NOT a smooth
+decline as slack grows — bucketed by second: `100%, 100%, 100%, 4%, 0%,
+41%, 29%, 77%, 0%, 0%` across the 10s run (tether length growing
+~9→~55m throughout) — swinging non-monotonically even as slack
+increases substantially, the same qualitative "unstable, not a smooth
+function of any single parameter" signature the margin-tightness sweep's
+own axis-tie-break flip-flopping already showed. Not characterized further
+this task — flagged as a further-follow-up data point, not a new finding
+pursued to conclusion here.
+
+**Verdict:** the `RovState.docked` gap is closed, scoped narrowly, and
+verified regression-free by direct before/after comparison, not
+assumption. The winch-state × corner interaction — this whole harness's
+original target — is now **CONFIRMED for `payout` specifically** (real,
+large, reproducible at both corners, mechanistically explained) and
+**NOT CONFIRMED for `reel_in`** (no effect, diverging from the real-flight
+aggregate's own equally-protective reading for that state) — a more
+precise, only-partially-matching picture than commit `0388461`'s pooled
+real-flight signal alone could offer, exactly the kind of clarification a
+synthetic repro was built to provide.
+
+**Source:** `_debug_rope_test.gd` (edited this task — the scoped `RovState.
+undock()` fix only), `rov_controller.gd` (read-only, `_apply_tether_
+system`'s full body, lines 458-608). 5 before/after regression pairs (10
+headless runs) plus 2 position-drift verification runs plus 6 winch-state
+× corner comparison runs (10s/300-frame cap each), all via existing
+`--rope-test-obstacle`/`--leg-trace` flags, output to this session's own
+scratch directory only, analyzed via standalone Python scripts, not
+committed to this repo. Headless smoke test (`--quit`, full scene load)
+run 3 times this task (immediately after the edit, after the stash/pop
+round-trip, and again at the end before committing), zero parse/script
+errors every time. Findings also logged to `TETHER_INVESTIGATION_LOG.md`.
+
 ---
 
 ## Research basis
