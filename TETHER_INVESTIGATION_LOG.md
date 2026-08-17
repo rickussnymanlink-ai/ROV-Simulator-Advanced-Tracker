@@ -5165,3 +5165,214 @@ predictive rule elsewhere, and found that it does not.
 frame-windowed), analyzed via a standalone Python 3.14 script
 (`csv.DictReader`), scratch script not committed to this repo. No code
 changes made this task.
+
+---
+
+## OPEN ITEM #8 broad multivariate scan, pooled across all 11 usable files: a real, source-confirmed, majority-consistent combined signal DOES emerge (tether winch state × wide-axis choice), but the single strongest raw effect is circular and the second-largest categorical effect is flight-confounded — synthetic repro now the better-justified next step (2026-08-17, READ-ONLY, no code changes)
+
+**Read-only CSV + source-code-reading analysis (no code edited).** Three
+single-variable thresholds tried so far this branch (episode duration,
+via-point-set volatility, `kink_angle_deg`<35°) all failed to survive
+pooling. This task stops guessing individual variables pre-selected by
+hand and instead scans every available numeric/categorical column in the
+same 11-file pool as commit `041bde2`, ranks by effect size (not
+significance alone, per this branch's own already-learned lesson that
+tiny-but-"significant" effects don't generalize), and checks per-file
+directional consistency before trusting anything.
+
+### 1. File set and per-frame collapse
+
+**Same 11 usable files as `041bde2`**, same 4 exclusions (1 empty header-
+only file, 3 files where `kink_angle_deg`="nan" and `member_id`="NONE" on
+every row — the tether never routed through a via-point in those flights).
+Loaded via `pandas` 3.0.5 (installed into this session's Python via `pip
+install pandas`, a scratch-environment change only, not a repo
+dependency). Each file's `router=DEFAULT` rows were collapsed from two
+leg-rows per frame (one per active via-point leg, one trailing
+`_to_END` leg, confirmed identical `converged` values across both —
+0/14,294 frames disagree, checked directly on the origin file before
+trusting the collapse) down to one row per `frame_index`, preferring the
+leg with a real `member_id` when one exists. Pooled result: **161,293
+frame-rows, 12,559 non-converged (7.79% pooled base rate)**, spanning 35
+numeric and 12 categorical candidate columns (the task's own named list —
+velocity, `kink_angle_delta_deg`, `wide_axis_a_vote_fraction`,
+`correction_local_dominant_axis`, tether payout length, route/straight-
+line ratio, `member_id`, `reseed_count`, frame-to-frame via-point
+coordinate delta, plus every other varying numeric/categorical column in
+the 153-column schema). Two engineered columns were added:
+`via_point_delta_mag` (frame-to-frame Euclidean delta of
+`via_point_world_x/y/z`) and `route_ratio`
+(`leg_allocated_length`/`leg_straight_line_distance`).
+
+**The oscillation flag was computed but excluded from ranking by
+construction, not by finding**: per every prior entry's own formula
+(`converged AND |kink_angle_delta_deg|>1.0`), `OSC=true` is only ever
+possible when `converged=true` — splitting by `converged` would trivially
+show `OSC` reading `false` on 100% of the `converged=false` side by
+definition, a tautology, not a discovered relationship.
+
+### 2-3. Ranked results: one huge circular effect, a family of related solver-internal effects, and two real, non-circular candidates
+
+**Top numeric effect, `max_correction_this_iteration`, Cohen's d=+2.88,
+10/10 file agreement — confirmed CIRCULAR, not a finding.** Checked both
+statistically and against the source: `converged=true` rows read
+0-0.000997 (98.7% within 1e-6 of zero); `converged=false` rows read
+0.001-0.142 (0% within 1e-6 of zero) — a hard split at exactly 0.001.
+Read `tms.gd` directly (read-only, not edited) and confirmed why: line
+4090, `var converged: bool = max_correction_this_iteration <
+LEG_TRACE_CONVERGENCE_EPSILON_METERS`, with `LEG_TRACE_CONVERGENCE_
+EPSILON_METERS` = `0.001` (line 1669). **`converged` is LITERALLY defined
+as a threshold on this column** — ranking it as a "predictor" of itself
+was the scan surfacing its own ground truth, not a mechanism. Reported
+here explicitly so it isn't mistaken for a finding by a future task
+re-running a similar scan.
+
+**A cluster of solver-internal state columns cluster just below it**
+(`route_ratio` d=-0.373 at 10/10 file agreement, `tension_deficit`
+d=-0.353 at 9/10, `penetration_depth_meters` d=-0.319 at 8/10,
+`margin_to_threshold` d=+0.319 at 8/10, `cumulative_correction_applied_
+magnitude` d=+0.273 at 7/10) — real, moderate, reasonably-consistent
+effects, but checked directly and two of them (`penetration_depth_
+meters`, `margin_to_threshold`) show **near-identical medians between
+the converged/non-converged groups** (0.494975 vs 0.494974;
+-0.194975 vs -0.194974) despite a real mean-level Cohen's d — meaning the
+effect is being driven by tail/outlier skew, not a clean central-tendency
+separation. All five are solver-computed outputs describing the CURRENT
+solve state (allocated length, tension, penetration, margin, cumulative
+correction) — the same general family as item 1 above, not independent,
+externally-manipulable variables. Reported for completeness, not
+promoted.
+
+**Two genuinely external, non-circular candidates emerge with real
+pooled effect AND majority per-file consistency:**
+
+- **`tms_payout_state`**: `HOLDING`=8.7% non-converged, `PAYING_OUT`=1.5%,
+  `REELING_IN`=2.0% (pooled, active-via-point rows). Computed straight
+  from raw pilot input (`Input.is_action_pressed("tether_pay_out"/
+  "tether_reel_in")`, confirmed reading `tms.gd` lines 4876-4885) —
+  **completely independent of the routing/correction geometry**, the
+  cleanest non-circular candidate in the whole scan. File-agreement 9/11.
+  Reading it plainly: **actively operating the winch, either direction,
+  associates with dramatically lower non-convergence than holding the
+  winch idle** — not specifically a "paying out helps" story, a "winch
+  motion vs. static hold" one.
+- **`chosen_wide_axis`='x'**: 16.8% non-converged vs. 8.5% for `z`
+  (pooled). File-agreement 8/10 on the `x`-vs-rest split. **Read the
+  computation in `tms.gd` before trusting this one — it is NOT
+  independent of the correction geometry.** `chosen_wide_axis` is decided
+  by the same margin-based tie-break the wrap-correction pass itself uses
+  (`wide_axis_a_margin`/`wide_axis_b_margin`, `tms.gd` ~line 5086 and the
+  `_ston_wide_axis_selected_side`/large corner-tie-break block ~lines
+  8896-9098), and that same source file's own comments (~lines 9038-9061)
+  document a KNOWN instability of this exact tie-break specifically in
+  corner regions — two points on the same box's own corner picking
+  different `chosen_wide_axis` values independently, "even though both
+  are being corrected against the exact same box in the same frame."
+  **The most defensible reading: `chosen_wide_axis`='x' is a MARKER of
+  corner-proximity geometry, not an independent cause of non-convergence
+  — corner geometry plausibly drives both the axis tie-break instability
+  and the convergence difficulty from the same underlying tightness, not
+  one causing the other.**
+
+**Two large categorical effects were found and explicitly downgraded for
+a confound this task's own per-file check caught, not missed:**
+`member_id`/structure family (`ManifoldStructure`=18.9% vs `TMS`=6.8%
+pooled, active-via-point rows, a big gap) and `boundary_classification`
+(`ON_BOUNDARY`=47.5% vs `FLOATING`=12.3% baseline among active rows).
+**Checked directly: only 1 of 11 files (`live_flight_20260809_2106.csv`)
+ever has BOTH structure families active with enough data to compare
+within the same flight — every other file's tether only ever visited ONE
+family the entire session.** This is a between-flight comparison wearing
+pooled-total clothing, not a within-flight-controlled one — the same
+"locally compelling, doesn't replicate independently" trap this branch
+already learned from OPEN ITEM #8's own via-point-volatility sub-
+hypothesis, caught here before being reported as confirmed.
+`boundary_classification`'s `ON_BOUNDARY`/`INSIDE` levels are similarly
+thin — only 4 of 11 files ever reach them at all (3 to 762 rows each,
+1,361 rows total, under 1% of the pool). Both are reported as real,
+suggestive, currently-unvalidatable-by-more-real-flight-data signals, not
+confirmed candidates.
+
+**`kink_angle_deg` (d=-0.178), `abs_kink_delta` (d=+0.010), and
+`via_point_delta_mag` (d=-0.007)** all read as negligible-to-nonexistent
+effects by this method too — corroborating, via a completely different
+statistic (standardized effect size + per-file sign count, not raw
+percentage split), the entry immediately above's own finding that none of
+these generalize past their one origin window. `rov_velocity_magnitude`
+(d=-0.230, 8/10 file agreement) is small but real and genuinely external —
+consistent in direction, if not magnitude, with the TRANSITION window's
+own account of ROV-motion-driven kink excursions.
+
+### 4. Interaction check: `tms_payout_state` × `chosen_wide_axis`
+
+The two non-circular, majority-consistent candidates, combined (pooled,
+all 11 files):
+
+| `chosen_wide_axis`='x' | `PAYING_OUT` | non-converged | n |
+|---|---|---|---|
+| No | No (holding/reeling) | 4.9% | 108,501 |
+| No | Yes | 0.6% | 10,338 |
+| Yes | No (holding/reeling) | **17.7%** | 39,590 |
+| Yes | Yes | 5.1% | 2,864 |
+
+**A real, non-trivial interaction: the worst cell (`axis`='x' AND NOT
+paying out) reads 17.7%, over 30x the best cell (`axis`≠'x' AND paying
+out, 0.6%), and each factor moves the rate in the same direction within
+both levels of the other** (axis='x' raises the rate ~3.6-9x whether or
+not paying out; paying out lowers it ~3-3.5x whether or not axis='x').
+**Per-file check of the worst cell against the rest of each file:** 6 of
+8 files with adequate data (n≥20 both sides) show the cell reading clearly
+above the file's own remaining rate (`_2033`: 24.2% vs 3.2%; `_0042`:
+24.7% vs 0.4%; `_0103`: 28.4% vs 8.2%; `_2025`: 12.3% vs 5.7%; `_0003`:
+7.8% vs 0.0%; `_2308`: 22.6% vs 6.4%); 1 file (`_1810`) shows the cell
+essentially tied with the rest (20.0% vs 21.9%, both already elevated —
+that file's own base rate is 21.6%, the highest of any file, so the
+"rest" bucket is itself unusually bad); 1 file (`_0120`) shows a small
+reversal at low support (cell n=169, 0.0% vs 1.0%); 2 files (`_0041`,
+`_0217`) lack adequate data in the worst cell at all (`_0217` — the
+origin TRANSITION-window file — has ZERO `axis='x' AND NOT paying out`
+rows in its entire span). **6-7 of 8 usable files agree in direction, not
+a clean unanimous 10/10 like the circular/solver-internal columns above,
+but a real majority on the strongest-magnitude combination found in this
+entire scan.**
+
+### 5. Verdict
+
+**Stated plainly, per this task's own explicit question: something real
+DOES emerge — this is not the same "no simple pattern exists" outcome as
+the three single-variable tests before it.** The winch-state × wide-axis
+combination is the strongest, most consistent, and most mechanistically
+interpretable signal found across every test this investigation branch
+has run to date (kink threshold, duration, via-point volatility, and now
+this 47-column scan). It clears both bars the task set: a real pooled
+effect size (>30x spread between best/worst cells) AND majority per-file
+consistency (6-7/8, not 1/11 like the structure-family confound). **But
+it comes with two disclosed, load-bearing caveats, not a clean "cause
+found":** (1) the `chosen_wide_axis` half is most defensibly a MARKER of
+corner-proximity geometry per the source code's own documented tie-break
+instability there, not an independently pullable lever; (2) it remains
+correlational, gathered from passive real-flight logging, at exactly the
+sample sizes (per-file, per-combination) that this branch's own repeated
+experience (via-point volatility, structure-family confound) has shown
+can look compelling and not hold up.
+
+**Recommendation: a synthetic repro harness (flagged as a future task by
+the 2026-08-11 OPEN ITEM #8 pooled verdict, never built) is now
+BETTER-justified than before, not because nothing was found here but
+because something WAS** — a repro that can hold the ROV near a structure
+corner (to vary `chosen_wide_axis` while controlling for real geometric
+tightness directly, rather than inferring it from the tie-break's own
+noisy proxy) and independently vary winch state (paying-out vs. holding
+vs. reeling-in, at matched geometry) would finally let duration,
+geometry, and winch-state be manipulated independently — exactly the
+controlled-variable capability real-flight data has now failed to provide
+across four consecutive tests on this branch. **Not pursued further this
+task, per its own read-only/report-only scope.**
+
+**Source:** all 11 usable `live_flight_*.csv` files (same set as commit
+`041bde2`), `tms.gd` (read-only, lines ~1669, ~4076-4098, ~4876-4886,
+~5086-5141, ~8896-9141 — confirming `converged`'s own definition, the
+raw-input basis of `tms_payout_state`, and the corner-tie-break mechanics
+of `chosen_wide_axis`; no edits made). Analyzed via `pandas` 3.0.5
+(installed into this session only) in standalone scratch scripts, not
+committed to this repo. No code changes made this task.
