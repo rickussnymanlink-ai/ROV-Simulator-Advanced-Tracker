@@ -5039,3 +5039,129 @@ TopFrameCollision` (848 rows), cross-referenced against
 Analyzed via a standalone Python 3.14 script (`csv.DictReader`, not
 `awk`), scratch script not committed to this repo. No code changes made
 this task.
+
+---
+
+## Pooled multi-file test of the `kink_angle_deg<35°` non-convergence correlate: does NOT hold at scale, reverses in the naive pooled total, and shows no consistent direction file-to-file — a genuine negative, same shape as OPEN ITEM #8's own via-point-volatility/duration sub-hypotheses (2026-08-17, READ-ONLY, no code changes)
+
+**Read-only CSV analysis, no code changes.** The entry immediately above
+found an 86.5%-vs-1.7% non-convergence split at `kink_angle_deg`<35° vs
+>=35° inside ONE window (`[16847-18173]`) of ONE file
+(`live_flight_20260812_0217.csv`, commit `ee6c706`). This task tests
+whether that split holds up as a general predictor across every other
+available `live_flight_*.csv` at the tracker root, pooling the same way
+OPEN ITEM #8's own 2026-08-11 pooled verdict did — i.e. treating the
+single-window finding as exactly what it was labeled, a candidate from one
+event, and checking it against a larger sample before trusting the
+magnitude.
+
+### 1. File inventory and usability
+
+**15 `live_flight_*.csv` files at the tracker root, all sharing the same
+column names for the needed fields** (`kink_angle_deg`, `converged`,
+`router`, `member_id`) even across the schema-version range documented in
+prior entries (88 to 153 columns) — the older/narrower files never dropped
+these specific columns, only added new ones over time. Of the 15:
+
+- **11 usable** (valid `kink_angle_deg`/`converged` pairs present):
+  `live_flight_20260809_2033.csv`, `_2106.csv`, `_20260810_0042.csv`,
+  `_0103.csv`, `_1810.csv`, `_2025.csv`, `_20260811_0003.csv`, `_2308.csv`,
+  `_20260812_0041.csv`, `_0120.csv`, `_0217.csv` (the origin file).
+- **1 empty**, header-only: `live_flight_20260809_2212.csv` (0 data rows,
+  not a usable-vs-unusable question, nothing to analyze).
+- **3 skipped, checked directly, not assumed:** `live_flight_20260809_
+  2151.csv` (106,484 rows), `live_flight_20260810_2315.csv` (790 rows),
+  `live_flight_stage13_full.csv` (1,296 rows). All three read
+  `kink_angle_deg="nan"` on literally every row and `member_id="NONE"` on
+  literally every row — confirmed by direct inspection, not a parsing
+  gap. **The tether never routed through any via-point at all during these
+  three flights** (straight-line ANCHOR-to-ROV the entire time), so there
+  is no kink angle to have ever been defined and `converged` reads
+  trivially `true` throughout (nothing for the solver to fail to converge
+  on). A real, disclosed reason to exclude them, not a data-quality
+  problem.
+- **Router check, all 11 usable files:** every valid (non-NaN-kink) row
+  is `router=DEFAULT`; `NEW_SOLVER` contributes zero valid rows in any
+  file — the NaN-filter alone reproduces the "NEW_SOLVER carries no real
+  kink signal" finding every prior entry in this log has made explicitly,
+  with no separate router filter needed.
+
+### 2-3. The pooled result: reverses at raw scale, and the per-file direction is close to a coin flip
+
+**Pooled totals across all 11 usable files, 222,357 valid rows:** low
+(kink<35°) = 19,435/184,351 non-converged = **10.54%**; high (kink>=35°)
+= 4,785/38,006 non-converged = **12.59%**. **The split does not merely
+weaken — it reverses**, with the "high" bucket now showing the higher
+non-convergence rate, the opposite of the 86.5%-vs-1.7% direction found
+in the single window.
+
+**Per-file breakdown, all 11 files:**
+
+| file | low% | high% | direction |
+|---|---|---|---|
+| `_20260809_2033` | 12.6 | 17.8 | high>low |
+| `_20260809_2106` | 0.1 | 1.0 | high>low |
+| `_20260810_0042` | 12.3 | 3.3 | low>high |
+| `_20260810_0103` | 18.3 | 33.0 | high>low |
+| `_20260810_1810` | 30.2 | 11.8 | low>high |
+| `_20260810_2025` | 22.0 | 13.2 | low>high |
+| `_20260811_0003` | 6.7 | 1.2 | low>high |
+| `_20260811_2308` | 28.3 | 11.3 | low>high |
+| `_20260812_0041` | 0.0 | 10.1 | high>low |
+| `_20260812_0120` | 1.0 | 5.6 | high>low |
+| `_20260812_0217` (origin file, WHOLE file not just the TRANSITION window) | 1.3 | 0.5 | low>high |
+
+**`low>high` in 6/11 files, `high>low` in 5/11 files — statistically
+indistinguishable from a coin flip.** Individual per-file magnitudes also
+swing wildly regardless of direction (0.0% to 33.0%), with no visible
+relationship to flight length, schema version, or date.
+
+**Sensitivity checks, both confirming the raw pooled number is not a
+fluke of one large file dominating:**
+- Unweighted mean of the 11 per-file rates (equal weight per file, not per
+  row): low=12.06%, high=9.87% — direction flips back to `low>high` here,
+  underscoring how unstable the aggregate direction is depending on
+  whether one file's row count is allowed to dominate.
+- Pooled totals with the single largest file (`_20260809_2106.csv`,
+  85,299 of the 222,357 valid rows, 38%) excluded: low=19.03%,
+  high=13.43% — `low>high` restored, but at ~1.4x, nowhere near the
+  origin window's ~50x (86.5%/1.7%).
+- **Within the origin file itself** (`live_flight_20260812_0217.csv`),
+  the whole-file rate is 1.3% vs 0.5% — same direction as the TRANSITION
+  window's own finding, but a ~2.6x gap, not the ~50x gap the window-
+  restricted numbers showed. **The window-specific magnitude was
+  substantially inflated by cherry-picking the one anomalous episode**,
+  not representative even of its own source file's general behavior.
+
+### 4. Verdict
+
+**Stated plainly, per this task's own explicit instruction: the
+`kink_angle_deg<35°` correlate does NOT hold up at pooled scale — it
+weakens, reverses under naive row-weighted pooling, and shows no
+consistent per-file direction (6-vs-5, effectively random).** This is not
+promoted to a confirmed candidate mechanism. The magnitude and reliability
+seen in the single TRANSITION window (86.5%/1.7%, and internally
+consistent with zero-velocity persistence, a smooth kink descent, and no
+router/axis-flip confound — see the entry above) is real for THAT episode
+but does not generalize as "low kink angle predicts non-convergence" in
+general, across files or even across the rest of its own source file.
+
+**This is the same shape of outcome OPEN ITEM #8's own two sub-hypotheses
+(via-point-set volatility, episode duration) produced when pooled past
+n=3** — locally compelling from one event, not confirmed and in one case
+actively contradicted by direction once tested against a larger sample.
+Per that entry's own established pattern for this investigation branch:
+report the negative plainly and move on, rather than forcing the single-
+window finding into a general mechanism it doesn't support. **What DOES
+remain true and undisturbed by this task:** the TRANSITION window's own
+internal account (item 4-5 of the entry above — the specific frame-by-
+frame mechanics of that one episode, the ROV-motion-driven kink descent,
+the zero-velocity persistence, the axis lock) is unaffected — this task
+only tested whether that account's kink-angle threshold generalizes as a
+predictive rule elsewhere, and found that it does not.
+
+**Source:** all 15 `live_flight_*.csv` files at
+`C:\ROV SIMULATOR WITH ADVANCED TRACKER\`, full-file scans (not
+frame-windowed), analyzed via a standalone Python 3.14 script
+(`csv.DictReader`), scratch script not committed to this repo. No code
+changes made this task.
