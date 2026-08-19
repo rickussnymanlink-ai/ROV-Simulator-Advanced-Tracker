@@ -5832,3 +5832,167 @@ before it is written up.
 All analysis scripts and intermediate column extracts are outside the repo
 at `%TEMP%\reelin_audit\` (`extract.py`, `an1.py`–`an8.py`). Read-only
 throughout; no repo file other than this log was modified by the analysis.
+
+---
+
+## ABOVE-the-pin DISCONFIRMED (sixth correlation killed at the bar); the DEFAULT-vs-NEW_SOLVER router signal REFUTED at source — `converged` is a FRAME-level flag both routers share, not a per-router outcome (2026-08-19, READ-ONLY analysis)
+
+Two findings from one session. The first is another null at the now-standard
+double-stratification bar. The second is a **schema fact that invalidates a
+whole class of comparison** and should be read before any future work touches
+the `router` column.
+
+### 1. ABOVE-the-pin: V2, dies at the bar
+
+Following the Stage 24 closure entry above, the surviving lead was that via
+points ABOVE the pin (`wide_axis_a/b_margin > -0.349`, i.e. the point sits
+INSIDE the 0.35 m inflated box) showed much higher non-convergence than pinned
+points — 36.47% vs 8.77% on axis A within `TMS TopFrameCollision`. That region
+is already unsaturated in the current schema, so it needed no new column. It
+does not survive.
+
+| test | result |
+|---|---|
+| axis A, within-FILE × within-MEMBER | **15 pairs, 7 harder / 8 easier, median −0.11 pp** (all 15 adequately powered) |
+| axis B, within-FILE × within-MEMBER | **16 pairs, 8 / 8, median −0.72 pp** (10 powered: 5 / 5) |
+| triple-stratified (+ `router`) | 27 pairs, 13 / 14, median −0.17 pp |
+
+**B2 and B3 AGREE, and that agreement is what makes this a clean null rather
+than a thin one.** The gradient test is independent of the stratification test
+and reaches the same place: binning margin across the ABOVE band gives
+non-monotonic, roughly U-shaped non-convergence on both axes (axis A:
+11.82 / 32.05 / 22.89 / 7.98 / 6.58 / 25.10 / 22.52 %; axis B peaks at 49.94% in
+`(0.5,1.0]` then collapses to 1.17% in `(1.5,2.0]`), and the per-file Spearman
+rho between margin and non-convergence **flips sign from −0.86 to +0.73**. The
+two axes disagree in sign on all three contributing members. A real geometric
+mechanism does not do that; a composition artifact does.
+
+**NOT a winch-state proxy — this explicitly does NOT fold into OPEN ITEM #8.**
+Restricted to `HOLDING` rows only, axis A gives **15 pairs, 6 harder / 9 easier,
+median −0.04 pp**. The association is already null before winch state is
+reachable, so #8 stays narrowed to `payout` and gains nothing here.
+
+**The lead's apparent strength was one file.** The +27.69 pp within-member
+effect for `TMS TopFrameCollision` on axis A came from `20260811_2308`
+(+46.30 pp); `20260812_0217`, at comparable cell size (9,288 vs 13,576 pinned
+rows), reverses to −2.17 pp, and `20260812_0120` gives +0.80 pp.
+
+**Same-member sign reversal between flights recurs, on both axes** — the
+signature that has now identified six of these. `ManifoldStructure
+BasePlatformCollision`: +33.40 pp (0103) vs −18.93 pp (1810) vs −15.83 pp
+(2025). `ManifoldStructure TopFrameCollision`: +23.90 pp (2033) vs −56.18 pp
+(0042) vs −29.53 pp (1810).
+
+Structural facts worth not re-deriving:
+- **The ABOVE band on axis A is a genuine continuum**, not another mode — the
+  single most common value accounts for only **2.60%** of the band (93,796 rows,
+  margin −0.3489 to 1.7499). The unsaturated resolution the lead was built on is
+  real; it simply carries no signal. Axis B is partly clustered (modal value
+  15.39% of its 17,668 rows).
+- **Axis-A-ABOVE and axis-B-ABOVE are statistically independent.** P(A above)
+  61.81%, P(B above) 11.64%, P(both) **7.11%** against 7.20% expected under
+  independence. Knowing one tells you nothing about the other.
+- **Effective sample is ~86 episodes on axis A and ~63 on axis B**, not 93,796
+  and 17,668 rows. `20260809_2033`'s entire 9,922-row axis-A ABOVE population is
+  **TWO contiguous episodes**.
+
+### 2. SCHEMA CAVEAT — `converged` is FRAME-level, and both routers share it
+
+**This is the most important thing in this entry. Read it before writing any
+analysis over `router`, and before trusting any per-leg reading of
+`converged`.**
+
+`tms.gd:4090`:
+
+```
+var converged: bool = max_correction_this_iteration < LEG_TRACE_CONVERGENCE_EPSILON_METERS
+```
+
+It is computed **once per frame**, from the ONE physically-simulated
+`_rope_points` solver pass. It is then passed **as the same variable, unchanged**
+to both logging calls — `_log_leg_trace_router("DEFAULT", …)` at `tms.gd:4177`
+and `_log_leg_trace_router("NEW_SOLVER", …)` at `tms.gd:4185`. So are
+`solver_iteration_count`, `max_correction_this_iteration`, `hit_iteration_cap`,
+`physics_dt`, `segment_length`, `contact_analysis`, and
+`estimated_current_acceleration`.
+
+Verified empirically as well as by reading: across all 738,771 rows there are
+212,486 distinct `(file, frame_index)` groups and **ZERO** in which `converged`
+differs between rows. Not a small number — zero.
+
+**Consequences:**
+
+1. **Neither router's own convergence is measured anywhere in this schema.**
+   `find_taut_via_points_sag_aware` runs in parallel as an observational
+   computation; unless `taut_solver_drive_visible_rope` is set it does not even
+   drive the rope that `converged` describes. There is no per-router convergence
+   outcome to compare.
+2. **`converged` is replicated once per LEG**, and the two routers emit
+   different numbers of legs per frame — mean **2.0646 rows/frame for DEFAULT
+   vs 1.4122 for NEW_SOLVER** (DEFAULT emits more in 68,473 frames, NEW_SOLVER
+   more in 6,998, equal in 137,015). Any apparent per-router or per-member
+   difference in "non-convergence rate" is row multiplicity and member
+   attribution, not solver behaviour.
+3. **`member_id = NONE` rows are byte-identical between the two routers** —
+   same n, same non-convergence to 4 dp (e.g. `20260809_2106`: DEFAULT 34,195
+   rows @ 0.1287%, NEW_SOLVER 34,195 @ 0.1287%). When neither router finds a via
+   point both emit one anchor-to-end row carrying the same frame flag. **`NONE`
+   is 58.6% of all rows**, so every pooled DEFAULT-vs-NEW_SOLVER comparison is
+   majority-duplicate and understated. **Any router analysis must exclude
+   `NONE` — and per point 1, must not use `converged` as the outcome at all.**
+
+**ANY ROUTER COMPARISON MADE IN AN EARLIER SESSION NEEDS RE-CHECKING AGAINST
+THIS.** Flagged as needing re-check, not as confirmed wrong — this entry has not
+audited prior entries. Anything that compared DEFAULT to NEW_SOLVER using
+`converged`, or that pooled router rows without excluding `NONE`, is suspect
+until re-read.
+
+**What is NOT affected:** comparisons made *within* one router between row
+bands (winch state, margin band, member) do not share a flag by construction —
+there `converged` is a coarse frame-level attribution, which is a real
+limitation on precision but not a circular one. The six nulls in this log are
+unaffected in direction; a null stays null. The one PASS was re-checked
+directly: **`payout` survives frame-level de-duplication** (one row per
+`(file, frame_index)`, 212,486 rows) — 13 files, **9 protective / 4 not, median
+−3.74 pp**, pooled `PAYING_OUT` 1.43% vs `HOLDING` 6.41%. Note that frame-level
+de-duplication dissolves the member dimension entirely and so cannot re-run the
+file × member test that killed `reel_in`; at the coarser file-only frame level
+`reel_in` reads 4 protective / 2 not, which is consistent with the
+frame-window-matched and episode-level results already recorded above and does
+not disturb that entry's verdict.
+
+### 3. The router "lead": REFUTED, not merely unconfirmed
+
+A DEFAULT-vs-NEW_SOLVER signal surfaced while auditing the ABOVE band —
+excluding `NONE`, **19 of 27 (file, member) pairs had NEW_SOLVER worse, median
++3.33 pp, mean +10.54 pp**, with two large unexplained contrary pairs
+(`ManifoldStructure Valve5GuardCollision` −30.08 pp and −15.34 pp). At 70%
+directional agreement it was the first candidate in six to come out of the bar
+non-null, and it was carried forward as suggestive.
+
+**Section 2 refutes it at source.** The two routers cannot differ in
+`converged` because they are handed the same frame-level flag; measured, they
+never do, in 212,486 frames. The 19/27 split is entirely row multiplicity ×
+member attribution: whichever router places more via-points on a given member
+replicates that frame's single flag more times against that member. The
+Valve5Guard reversals need no special explanation — they are the same artifact
+with the multiplicity running the other way.
+
+**Do not cite the router result as a finding.** It is not "unconfirmed pending a
+confound audit"; the outcome variable is not a property of the thing being
+compared. A genuine router comparison would need a per-router convergence
+measurement that the schema does not currently contain.
+
+### Scoreboard — the double-stratification bar
+
+**SIX correlations killed, one passed.**
+
+Killed at within-FILE × within-MEMBER: episode duration; via-point-set
+volatility; `kink_angle_deg < 35`; `reel_in` winch state; pin-band membership;
+ABOVE-the-pin (this entry).
+
+Passed: **`payout`** — and now additionally verified to survive frame-level
+de-duplication, so it is not a leg-multiplicity artifact either.
+
+The router candidate did not reach the bar as a valid comparison at all, so it
+is not counted on either side of this scoreboard.
