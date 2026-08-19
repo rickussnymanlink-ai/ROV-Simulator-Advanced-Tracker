@@ -5595,3 +5595,240 @@ above already found in the axis-tie-break flip.
 
 Full tables, the freeze/undock verification detail, and the regression
 comparison table are in `LEG_TRACE_TRACKER_SPEC.md`'s Stage 23 section 9.
+
+---
+
+## Real-flight `reel_in` protective signal DISCONFIRMED — H2, a file × member composition confound; the Stage 23 harness stands and OPEN ITEM #8 narrows to `payout` only (2026-08-19, READ-ONLY analysis)
+
+**Closes the mismatch opened by the entry above.** That entry ended with
+`reel_in` diverging in KIND between the synthetic harness (no effect at
+either tight corner) and the pooled real-flight signal (`REELING_IN`
+roughly as protective as `PAYING_OUT`), and flagged it as unresolved. The
+question this task asked was deliberately narrow: **before rebuilding any
+synthetic geometry, does the real-flight `reel_in` signal itself survive
+the same per-file / per-confound scrutiny that killed the previous three
+locally-compelling correlations?** It does not.
+
+No code was changed, no engine was run. Pure analysis over all 15
+`live_flight_*.csv` captures (738,771 usable rows across 14 files; the
+15th, `live_flight_20260809_2212.csv`, is header-only with zero data rows).
+
+### Verdict: H2 — the protection is a confound, not a physical effect
+
+The evidence chain, in the order it arrives, matters more than the
+conclusion, because the signal looks real for two of the three steps:
+
+1. **Pooled, it reproduces.** `REELING_IN` 3.54% non-convergence vs.
+   `HOLDING` 10.45% (`PAYING_OUT` 2.68%) — a −6.91 pp effect, the same
+   shape commit `0388461` originally reported (8.7 / 1.5 / 2.0; this pass
+   reads ~1.3–1.5 pp higher uniformly across all three states, presumably a
+   different file subset in that earlier pass — the ordering and the
+   `reel_in`≈`payout` near-parity are identical).
+2. **Within-member, it SURVIVES.** Restricting to members with ≥200 rows in
+   both states: **5 of 5 members protective**, median −4.31 pp, mean
+   −6.03 pp. Member composition alone explains only ~0.9 pp of the 6.91 pp
+   pooled gap. Anyone stopping here would report a real effect.
+3. **Within-FILE × within-MEMBER, it DIES.** 12 (file, member) pairs
+   qualify: **6 protective / 6 none-or-inverse, median difference
+   −0.02 pp.** And the failure is diagnostic, not merely null — **the same
+   member reverses sign between flights:**
+   - `member_id=NONE`: **−15.69 pp** in `20260810_0103` vs. **+3.95 pp** in
+     `20260810_2025`
+   - `TMS TopFrameCollision`: **−27.90 pp** in `20260811_2308` vs.
+     **+0.60 pp** in `20260812_0217`
+
+   A physical mechanism does not reverse sign between two recordings of the
+   same member under the same winch state. Per-flight composition does
+   exactly that. The split falls along FLIGHT lines, not member lines.
+
+### The `payout` control — why this is a real asymmetry, not "everything is noise"
+
+`payout` was put through the **identical** within-file × within-member
+test, as a control:
+
+| | pairs protective | median diff | largest consistent effects |
+|---|---|---|---|
+| `PAYING_OUT` | **14 of 22** | **−0.96 pp** | −33.42, −19.35, −14.46, −12.96, −10.41 pp |
+| `REELING_IN` | 6 of 12 | −0.02 pp | −27.90 pp, cancelled by +3.95/+0.60 elsewhere |
+
+`payout` survives the bar that `reel_in` fails, on the same data, with the
+same code, in the same test. This is what makes the disconfirmation
+specific rather than a general statement about the data being too weak to
+show anything. It is also mechanistically consistent with the harness
+finding directly above: `payout` grows `tether_length_meters` 9.36m→59.28m
+and genuinely relieves the tight-corner bind; `reel_in`'s own floor logic
+holds it to 9.36m→9.11m and it cannot.
+
+**The synthetic harness result stands. No geometry rebuild is warranted.
+OPEN ITEM #8 narrows to `payout` only. Thread #1 (the `reel_in` mismatch)
+is CLOSED as resolved-by-disconfirmation.**
+
+### Structural facts about `reel_in` exposure — do not re-derive these
+
+- `REELING_IN` is **3.285%** of all rows (24,267 of 738,771). `HOLDING`
+  91.186%, `PAYING_OUT` 5.529%.
+- **Only 8 of 14 files contain any `reel_in` rows at all.** Six contain
+  none (`..._2151`, `..._0042`, `..._2315`, `..._0041`, `..._0120`,
+  `live_flight_stage13_full`).
+- **Two files supply 64.3%** of all `reel_in` rows (`20260811_2308` with
+  8,107 and `20260812_0217` with 7,500) — and those two land on OPPOSITE
+  sides of the verdict. `..._0217`, which has the highest `reel_in` share
+  of any flight (17.57% of its own rows), is INVERSE in every cell it
+  contributes.
+- **The effective sample is ~104 contiguous episodes, not 24,267 rows.**
+  Splitting `reel_in` runs on frame gaps >5 gives 5–54 episodes per file,
+  ~104 with ≥20 rows in total. Non-convergence inside them is BURSTY — e.g.
+  `..._1810`'s reel episodes read 100%, 66.67%, 75%, 70%, 100%, 53.33%, 25%
+  with fourteen others at exactly 0.00%; `..._2033`'s 129 non-converged
+  reel rows are essentially two episodes out of 25.
+- **Consequence: row-level p-values in this space are inflated by roughly
+  two orders of magnitude.** None are quoted in this entry or in the
+  underlying analysis, deliberately.
+
+### The composition skew that manufactures the pooled effect
+
+**67.05% of all `reel_in` rows carry `member_id = NONE`** (no boundary
+member engaged), against 57.53% of `HOLDING` rows. `NONE` has an intrinsic
+non-convergence of **5.81%** against a pooled base rate of 9.79%. So
+`reel_in` is over-represented by ~10 pp of composition on the single
+easiest population in the dataset.
+
+Symmetrically, **all five of the hardest members are UNDER-represented
+under `reel_in`** relative to `HOLDING`: `Valve5Guard` (38.96% intrinsic
+nc), `ManifoldStructure PostBackRight` (29.71%), `ManifoldStructure
+PostFrontRight` (26.88%), `ManifoldStructure PostFrontLeft` (24.38%),
+`ManifoldStructure BasePlatform` (22.21%).
+
+A naive pooled comparison is therefore biased toward "`reel_in` is
+protective" before any physics enters the picture.
+
+### Phase separation (context for why the confound exists at all)
+
+`reel_in` is not sampled from the same flight envelope as `HOLDING`:
+
+| | HOLDING | PAYING_OUT | REELING_IN |
+|---|---|---|---|
+| `frame_index` median | 20,629 | 6,282 | **32,337** (late-flight) |
+| `elapsed_time_seconds` median | 346.7 | 108.4 | **542.2** |
+| `live_clearance_meters` median | 0.722 | 1.543 | **2.086** |
+| rows within 0.30 m of a member | **31.38%** | 7.15% | **16.61%** |
+| anchor→ROV distance IQR (m) † | 13.9–44.8 | 7.4–28.6 | **12.3–17.7** |
+
+† `leg_straight_line_distance` restricted to `leg_id` containing
+`ANCHOR_to_END`. **NOTE FOR REUSE: there is no anchor-to-ROV distance
+column in the schema** under that or any equivalent name — this is a proxy.
+`tms_commanded_tether_length_meters` is a *commanded* value, and the TMS
+anchor world position is not logged, so `rov_position_*` cannot be turned
+into a distance.
+
+`reel_in` is a late-flight manoeuvre held at a narrow standoff band (5.3 m
+wide vs. 30.9 m for holding) and systematically further from structure.
+That is the shape of the confound.
+
+### The honest qualification — two stratifications did NOT die
+
+This is not a clean sweep and should not be cited as one:
+
+- **Frame-window-matched** (restrict `HOLDING` to the exact frame span each
+  file's `reel_in` rows occupy): **7 of 8 files still protective**, median
+  −1.78 pp.
+- **Episode-level** (contiguous episode as the unit, % of episodes
+  containing any non-convergence): **6 of 8 files still protective**.
+
+Neither controls for member, which is why both are weighted below the
+within-file × within-member result — but neither is being hidden. If a
+residual real `reel_in` effect exists, it is **small, and it lives OUTSIDE
+the tight-corner regime**: non-convergence in the non-tight regime is 3.53%
+(`reel_in`) vs. 10.06% (`holding`), which is essentially the entire pooled
+effect, while inside the tight regime the stratified comparison gives 1
+protective / 3 none-inverse, median **+0.84 pp**, with the only adequately
+powered cell inverse.
+
+### H3 (different-regimes) cannot be settled with the current schema
+
+H3's strong form — "real flights rarely enter the tight-corner regime under
+`reel_in`" — is **FALSE**. They enter it routinely: 51.84% of `reel_in`
+rows with a defined `wide_axis_a_margin` sit at or past −0.350, 2,488 of
+them on `TMS TopFrameCollision`, the synthetic harness's own member (vs.
+36.82% for `HOLDING` — `reel_in` is if anything MORE concentrated there).
+
+But the regimes are not the same severity and the schema cannot see the
+difference. Inside the nominally-identical tight regime on the same member,
+real-flight idle non-convergence is **10.80%** while the synthetic corner
+at the same nominal value is **99.61%** — a nine-fold gap. The cause is
+saturation of `wide_axis_a_margin` at −0.350: every geometry from "just
+past the transition" to "catastrophically pinched" logs the same value, so
+the column can prove non-overlap (it did not) but cannot prove overlap.
+**Settling H3 requires an unclamped tightness observable that does not
+currently exist.** A Stage 24 design for one was requested in the same
+session as this entry and is **BLOCKED, not written**: determining the call
+graph first (as that task itself required) showed
+`_closest_point_on_box_boundary_3d` is reached from BOTH `_find_via_points`
+and `_first_crossing_in_segment`, which are not authorized for
+modification. Nothing has been added to `LEG_TRACE_TRACKER_SPEC.md`. The
+same investigation also established that the −0.350 value is **not** an
+early-return clamp inside `_closest_point_on_box_boundary_3d` — it is the
+0.35 m PLACEMENT margin (`tether_tube_radius` 0.05 +
+`CROSSING_DETECTION_MARGIN_METERS` 0.30) measured against the RAW
+half-extents by `_log_leg_trace_router`. Details in that session's report;
+recorded here only so the mechanism is not re-derived from the wrong
+premise.
+
+### Corrections for the record
+
+**1. Winch-state value names.** The CSV values are **`HOLDING` /
+`PAYING_OUT` / `REELING_IN`**. There is no value spelled `idle`, `payout`,
+or `reel_in` anywhere in the data — those are the
+`--rope-test-obstacle-winch-state=` flag spellings and they have been
+drifting into prose. Cross-checked against `tms_winch_speed`, which is
+exactly 0.0 on every `HOLDING` row and exactly 5.0 on every `PAYING_OUT`
+and `REELING_IN` row, so `HOLDING` genuinely means "winch not working" and
+is not a fourth state.
+
+**2. CORRECTED FIGURE — the `kink_angle_deg` NaN claim.** Prior notes carry
+"`PostBackLeftCollision` reads `kink_angle_deg=NaN` on ~86% of its own
+rows." **This does not reproduce across this file set under either
+spelling.** Measured over all 738,771 rows:
+
+- `ManifoldStructure PostBackLeftCollision` — **15.99%** NaN (1,576 rows)
+- `TMS PostBackLeftCollision` — **55.83%** NaN (2,760 rows)
+
+Neither is ~86%. The genuinely NaN-heavy populations are:
+
+- `member_id = NONE` — **100.00%** NaN, and it is **58.6% of all rows**
+- `ManifoldStructure Valve6GuardCollision` — 97.72%
+- `ManifoldStructure PostFrontLeftCollision` — 73.94%
+- `TMS PostBackLeftCollision` — 55.83%
+- (for contrast: `TMS TopFrameCollision` 8.01%, `TMS PostFrontLeft` 3.97%)
+
+**The ~86% figure should stop being cited.** Separately, NaN was tested as
+a driver of the `reel_in` result and ruled out: NaN rates are broadly
+balanced across winch states within each member, and dropping every
+kink-NaN row leaves the within-member picture essentially unchanged
+(`TMS TopFrameCollision` −14.50 pp vs. −18.65 pp with them, `ManifoldStructure
+TopFrame` −3.99 vs. −4.79). NaN is not what drives, or what kills, this
+signal.
+
+### Method note for reuse — the bar is DOUBLE stratification
+
+**Single stratification is not sufficient evidence in this dataset.** Four
+correlations have now looked compelling pooled, survived one stratification
+level, and died at file × member:
+
+1. episode duration
+2. via-point-set volatility
+3. `kink_angle_deg < 35`
+4. `reel_in` winch state (this entry)
+
+One has passed it: **`payout`**. The operative test is
+**within-FILE × within-MEMBER, with a per-pair direction count and a median
+paired difference — never a pooled effect size alone**, and never a
+row-level n where the underlying events are episodic. Any future
+single-variable claim over `live_flight_*.csv` should be taken to that bar
+before it is written up.
+
+### Reproduction
+
+All analysis scripts and intermediate column extracts are outside the repo
+at `%TEMP%\reelin_audit\` (`extract.py`, `an1.py`–`an8.py`). Read-only
+throughout; no repo file other than this log was modified by the analysis.
