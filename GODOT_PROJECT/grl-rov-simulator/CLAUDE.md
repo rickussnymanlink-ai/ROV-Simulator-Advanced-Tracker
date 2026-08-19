@@ -67,6 +67,33 @@ Files prefixed `_` (`_debug_screenshot.gd`, `_debug_gamepad_display.gd`) are dev
 
 ## Standing instructions
 
+### Annotated safety tag BEFORE any risky change (mandatory, no exceptions)
+
+Any risky change — and **ALWAYS** any change touching `_find_via_points` or
+`_first_crossing_in_segment` in `scripts/tms.gd` — must begin by creating an
+**annotated** git safety tag, **before any edit is made**. No edit before the tag
+exists. Creating it afterwards does not satisfy this rule; the point is that the
+tag records the last-known-good HEAD, which is only true if it is cut first.
+
+```
+git tag -a <tag-name> -m "<what is about to be attempted and why>"
+```
+
+The task report must then state, explicitly:
+
+1. the exact tag name,
+2. the HEAD SHA the tag points at, and
+3. the literal revert command, ready to paste
+   (e.g. `git reset --hard <tag-name>`).
+
+History (2026-08-19): the previous rule was a blanket no-touch on
+`_find_via_points` and `_first_crossing_in_segment`. That blanket rule is
+**LIFTED** — both functions may now be modified when a fix genuinely requires it.
+This safety-tag rule replaces it. Note that lifting the blanket ban did **not**
+make modification standing-granted: **authorization is still required per task
+and by name.** If a task appears to require touching either function without that
+task having named it, stop and ask rather than proceeding.
+
 ### Clipboard auto-copy + Notepad auto-open
 
 At the end of every response where you report findings, diagnoses, root-cause explanations, diffs, or summaries, always do BOTH of the following automatically, every time, without being asked:
