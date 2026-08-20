@@ -141,6 +141,14 @@ const MIN_VISIBLE_LENGTH: float = 0.05
 ## turn in that scenario's own catenary shape, not a discretization
 ## artifact -- see that sweep's own report for the full breakdown).
 const ROPE_POINT_COUNT: int = 27
+## LEG_TRACE_TRACKER_SPEC.md Stage 25 -- minimum turn angle before a
+## rope vertex is considered to HAVE a turn direction at all, for
+## rope_inflection_count. Below this the incoming/outgoing segments are
+## collinear to within floating-point noise and their cross product
+## points in a random direction -- see _leg_trace_rope_span_metrics for
+## the inverted-count bug this guards against. Diagnostic-only: nothing
+## in the routing, correction or rendering path reads this.
+const ROPE_INFLECTION_MIN_TURN_DEG: float = 1.0
 ## Bisection iteration count for _solve_seed_sag_for_length (tether-hard-
 ## pivot, 2026-07-22, free-hang seed arc-length accuracy fix -- see that
 ## function's own comment and the seed block's "BUG FOUND AND FIXED"
@@ -2171,7 +2179,7 @@ func _leg_trace_csv_header_string() -> String:
 	## perf_csv_flush_usec specifically. All 6 are -1.0 (not a real
 	## microsecond count) whenever --tether-debug was not active for a
 	## given row.
-	return base_header + "," + ",".join(per_member_header_columns) + "," + ",".join(per_member_segment_header_columns) + ",live_segment_clearance_meters,live_segment_clearance_member_name,live_segment_clearance_segment_index,miter_extension_meters,miter_adjusted_clearance_meters,miter_crosses_zero,wide_axis_a_vote_fraction,wide_axis_a_vote_fraction_delta,wide_axis_selected_side,correction_local_dominant_axis,correction_local_dominant_axis_flip,perf_thruster_force_usec,perf_camera_update_usec,perf_hud_update_usec,perf_terrain_collision_usec,perf_tether_mesh_rebuild_usec,perf_csv_flush_usec"
+	return base_header + "," + ",".join(per_member_header_columns) + "," + ",".join(per_member_segment_header_columns) + ",live_segment_clearance_meters,live_segment_clearance_member_name,live_segment_clearance_segment_index,miter_extension_meters,miter_adjusted_clearance_meters,miter_crosses_zero,wide_axis_a_vote_fraction,wide_axis_a_vote_fraction_delta,wide_axis_selected_side,correction_local_dominant_axis,correction_local_dominant_axis_flip,perf_thruster_force_usec,perf_camera_update_usec,perf_hud_update_usec,perf_terrain_collision_usec,perf_tether_mesh_rebuild_usec,perf_csv_flush_usec,rope_span_point_count,rope_arc_length_meters,rope_chord_length_meters,rope_arc_chord_ratio,rope_max_sagitta_meters,rope_max_segment_angle_deg,rope_inflection_count,rope_total_turning_deg"
 
 
 ## Runtime keyboard toggle for the leg-trace tracker (toggle_leg_trace_
@@ -4416,6 +4424,121 @@ static func _leg_trace_kink_angle_deg_from_points(points: PackedVector3Array, ne
 	return rad_to_deg(seg_in.angle_to(seg_out))
 
 
+## LEG_TRACE_TRACKER_SPEC.md Stage 25 -- rope shape BETWEEN via points.
+##
+## kink_angle_deg is a property of the ROUTE POLYLINE at a via point: the
+## angle between the incoming and outgoing LEGS. It says nothing about what
+## the rope does in the span BETWEEN two via points, and on 2026-08-20 that
+## turned out to matter -- across a pilot-observed flicker EVERY logged
+## column read still and converged (kink std 2e-06, corrections exactly 0.0,
+## converged true on all 1,186 rows, one distinct ROV position, one distinct
+## via-point coordinate) while a loop folded on screen. See Stage 25 in
+## LEG_TRACE_TRACKER_SPEC.md and the "THE SCHEMA IS BLIND TO THE ROPE" entry
+## in TETHER_INVESTIGATION_LOG.md.
+##
+## Pure function of the points array it is handed -- reads nothing, writes
+## nothing, allocates one Dictionary. static for the same reason
+## _leg_trace_kink_angle_deg_from_points above is: it must be impossible for
+## this to touch solver or tracker state.
+##
+## RESOLUTION LIMIT, disclosed rather than discovered later: ROPE_POINT_COUNT
+## is 27 for the WHOLE tether at every length, so spacing is ~1.7m at the
+## 43.7m flicker geometry but ~11.5m at 300m. A zigzag finer than about two
+## spacings is invisible here because it is invisible to the rope simulation
+## itself. point_count is returned on every row so a null can be read as
+## "not resolvable" rather than "not present".
+##
+## NAN (not 0.0) wherever a metric is undefined for the span, matching this
+## schema own established NAN-means-not-available convention -- a straight
+## rope and an unmeasurable one must not be indistinguishable.
+static func _leg_trace_rope_span_metrics(points: PackedVector3Array, span_a: int, span_b: int) -> Dictionary:
+	var out: Dictionary = {
+		"point_count": NAN, "arc": NAN, "chord": NAN, "arc_chord": NAN,
+		"sagitta": NAN, "max_angle": NAN, "inflections": NAN, "total_turning": NAN,
+	}
+	if points.size() < 2:
+		return out
+	var lo: int = clampi(mini(span_a, span_b), 0, points.size() - 1)
+	var hi: int = clampi(maxi(span_a, span_b), 0, points.size() - 1)
+	var n: int = hi - lo + 1
+	out["point_count"] = float(n)
+	if n < 2:
+		return out
+
+	var arc: float = 0.0
+	for i in range(lo, hi):
+		arc += points[i].distance_to(points[i + 1])
+	out["arc"] = arc
+	var chord: float = points[lo].distance_to(points[hi])
+	out["chord"] = chord
+	## Guarded rather than assumed: a doubled-back span can put its two
+	## endpoints on top of each other, and arc/chord would blow up.
+	if chord > 0.0001:
+		out["arc_chord"] = arc / chord
+	if n < 3:
+		return out
+
+	## Sagitta -- perpendicular distance from each interior point to the
+	## chord. Accepted as a SCALE REFERENCE only: a deep smooth sag and a
+	## tight fold both produce a large sagitta, so it does not discriminate
+	## between them on its own. The inflection count below is what does.
+	if chord > 0.0001:
+		var chord_dir: Vector3 = (points[hi] - points[lo]) / chord
+		var max_sagitta: float = 0.0
+		for i in range(lo + 1, hi):
+			var rel: Vector3 = points[i] - points[lo]
+			max_sagitta = maxf(max_sagitta, (rel - chord_dir * rel.dot(chord_dir)).length())
+		out["sagitta"] = max_sagitta
+
+	var max_angle: float = 0.0
+	var total_turning: float = 0.0
+	var inflections: int = 0
+	var prev_turn: Vector3 = Vector3.ZERO
+	var have_prev_turn: bool = false
+	for i in range(lo + 1, hi):
+		var seg_in: Vector3 = points[i] - points[i - 1]
+		var seg_out: Vector3 = points[i + 1] - points[i]
+		## Same degenerate-segment guard _leg_trace_kink_angle_deg_from_points
+		## above already uses, and for the same reason: a zero-length segment
+		## has no direction, so its "angle" is noise, not zero.
+		if seg_in.length() < 0.0001 or seg_out.length() < 0.0001:
+			continue
+		var ang: float = rad_to_deg(seg_in.angle_to(seg_out))
+		max_angle = maxf(max_angle, ang)
+		total_turning += ang
+		## An inflection is a REVERSAL of turn direction -- which is what a
+		## zigzag literally is. A smooth catenary has zero of them however
+		## deep it hangs.
+		##
+		## BUG FOUND AND FIXED before this ever shipped (Stage 25 bring-up,
+		## 2026-08-21): the first cut guarded this on the raw cross-product
+		## MAGNITUDE (turn.length_squared() > 1e-16). That is an ABSOLUTE
+		## test, and on a DEAD STRAIGHT rope the cross product is a
+		## near-zero vector whose DIRECTION is pure floating-point noise
+		## while its magnitude still clears any fixed epsilon at metre-scale
+		## segment lengths -- so the noise direction flipped sign essentially
+		## every point and the counter reported 21 inflections on a perfectly
+		## taut rope and 0 on a sagging one, exactly inverted. Confirmed
+		## against a --rope-test-slack=0 vs =60 pair before the fix.
+		##
+		## Gate on the TURN ANGLE instead, which is scale-free: below
+		## ROPE_INFLECTION_MIN_TURN_DEG the pair is collinear to within
+		## numerical noise, carries no meaningful direction, and must be
+		## skipped rather than counted.
+		var turn: Vector3 = seg_in.cross(seg_out)
+		if ang >= ROPE_INFLECTION_MIN_TURN_DEG and turn.length_squared() > 0.0:
+			if have_prev_turn and turn.dot(prev_turn) < 0.0:
+				inflections += 1
+			prev_turn = turn
+			have_prev_turn = true
+	out["max_angle"] = max_angle
+	out["total_turning"] = total_turning
+	## Needs at least two interior turns for a reversal to be possible.
+	if n >= 4:
+		out["inflections"] = float(inflections)
+	return out
+
+
 ## LEG_TRACE_TRACKER_SPEC.md Stage 4 -- extracted out of Stage 3's own
 ## _leg_trace_kink_angle_deg (which used to do this same scan internally)
 ## so Stage 4's own leg_correction_magnitude/implicit_verlet_velocity/
@@ -4918,6 +5041,24 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		var prev_member: String = "ANCHOR" if i == 0 else via_point_members[i - 1]
 		var target_member: String = via_point_members[i] if i < via_point_members.size() else "END"
 		var leg_id: String = "%s_%d_%s_to_%s" % [router, i, prev_member, target_member]
+
+		## LEG_TRACE_TRACKER_SPEC.md Stage 25 -- this leg own slice of the
+		## simulated rope. The legs partition the rope, so mapping each polyline
+		## vertex to its nearest rope index gives this leg span. Anchor and END
+		## are pinned to rope index 0 and size-1 exactly, so they are taken
+		## directly rather than searched -- _leg_trace_nearest_rope_point_index
+		## deliberately excludes both endpoints from its scan (see its own
+		## comment), which is right for a via point and wrong for the two
+		## pinned ends.
+		##
+		## Recomputed here rather than reusing the member block own
+		## nearest_rope_i below: that one is is_driving-gated and only exists
+		## for member rows, and Stage 25 has to populate the final leg to END
+		## too -- which is exactly the leg carrying the surplus that nothing
+		## else measures.
+		var rope_span_a: int = 0 if i == 0 else _leg_trace_nearest_rope_point_index(polyline[i])
+		var rope_span_b: int = (_rope_points.size() - 1) if i >= polyline.size() - 2 else _leg_trace_nearest_rope_point_index(polyline[i + 1])
+		var rope_metrics: Dictionary = _leg_trace_rope_span_metrics(_rope_points, rope_span_a, rope_span_b)
 
 		## member_id / via_point_world / via_point_local / boundary_
 		## classification / penetration_depth_meters -- only meaningful
@@ -5577,7 +5718,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 			## the call below. -1.0 (never a real duration) on the very
 			## first logged row.
 			var this_row_perf_csv_flush_usec: float = _perf_csv_flush_usec
-			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s,%s,%.6f,%s,%d,%.6f,%.6f,%s,%.6f,%.6f,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f" % [
+			_leg_trace_csv_file.store_line("%s,%s,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%.6f,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%.6f,%.6f,%.6f,%d,%s,%s,%s,%s,%s,%.6f,%s,%d,%.6f,%.6f,%s,%.6f,%.6f,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f" % [
 				router, leg_id, frame_index, elapsed_time_seconds, current_strength, current_direction_degrees,
 				rov_velocity.x, rov_velocity.y, rov_velocity.z, rov_velocity_magnitude,
 				member_id, via_point_world.x, via_point_world.y, via_point_world.z, via_point_local.x, via_point_local.y, via_point_local.z,
@@ -5609,6 +5750,16 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 				vote_fraction, vote_fraction_delta, wide_axis_selected_side,
 				correction_local_dominant_axis, correction_local_dominant_axis_flip,
 				RovState.perf_thruster_force_usec, RovState.perf_camera_update_usec, RovState.perf_hud_update_usec, RovState.perf_terrain_collision_usec, _perf_tether_mesh_rebuild_usec, this_row_perf_csv_flush_usec,
+				## LEG_TRACE_TRACKER_SPEC.md Stage 25 -- appended at the very END
+				## of the row, never interleaved, so no existing column fixed
+				## index shifts. The analysis pickles in this session scratch
+				## index by POSITION and would corrupt silently, not loudly, if
+				## this block were inserted mid-row. CSV-only, matching the perf_*
+				## columns above -- deliberately NOT added to the console
+				## [LEG_TRACE] line, which is already the dominant term in
+				## --leg-trace own log-volume cost.
+				rope_metrics["point_count"], rope_metrics["arc"], rope_metrics["chord"], rope_metrics["arc_chord"],
+				rope_metrics["sagitta"], rope_metrics["max_angle"], rope_metrics["inflections"], rope_metrics["total_turning"],
 			])
 			## Diagnostic-only timing (perf-trace task, 2026-08-12) -- see
 			## _perf_csv_flush_usec's own declaring comment and
