@@ -3444,6 +3444,247 @@ run 3 times this task (immediately after the edit, after the stash/pop
 round-trip, and again at the end before committing), zero parse/script
 errors every time. Findings also logged to `TETHER_INVESTIGATION_LOG.md`.
 
+
+## Stage 25 — Rope shape BETWEEN via points (closing the schema's blind spot on the ZIGZAG)
+
+**Why this stage exists.** `kink_angle_deg` is a property of the ROUTE
+POLYLINE at a via point. It measures the angle between the incoming and
+outgoing LEGS where the route bends around a member. It says nothing about the
+shape of the simulated rope BETWEEN via points.
+
+On 2026-08-20 that gap became load-bearing. Across the pilot-reported flicker
+span (frames 30117-31149 of `live_flight_20260820_2149.csv`) every logged
+column reads still and converged — `kink_angle_deg` std 2e-06,
+`max_correction_this_iteration` and `cumulative_correction_applied_magnitude`
+exactly 0.0, `solver_iteration_count` 16, `reseed_count` unchanged, `converged`
+True on all 1,186 rows, ROV position / cable / via-point coordinate each a
+SINGLE distinct value — while the pilot watched a loop fold and flicker on
+screen. See `TETHER_INVESTIGATION_LOG.md`'s "THE SCHEMA IS BLIND TO THE ROPE"
+entry. **The primary diagnostic could not observe the primary symptom.**
+
+Compounding it: via-point count never exceeds a mean of 1.16 in any cable band
+while median surplus climbs to 281 m, i.e. 147-1095 m of surplus cable per via
+point. The router does not add points as surplus grows, so the ENTIRE surplus
+is absorbed by the rope in the spans between a fixed, effectively single, via
+point. That is precisely where nothing is measured.
+
+### 1. Source survey — what is reachable, with line numbers
+
+- `var _rope_points: PackedVector3Array` — **`tms.gd:1078`**. The simulated
+  rope. Class-level member, so directly in scope of every method in the script.
+- `const ROPE_POINT_COUNT: int = 27` — **`tms.gd:143`**. The rope carries 27
+  points for the WHOLE tether, anchor to ROV, regardless of length.
+- `_log_leg_trace_router(...)` — **`tms.gd:4838`**, called from `tms.gd:4184`
+  (DEFAULT) and `tms.gd:4192` (NEW_SOLVER).
+- **The logger ALREADY reads `_rope_points` directly** — `tms.gd:5246`
+  (`_rope_points[nearest_rope_i]`) and `tms.gd:5259`. Precedent established; no
+  new access pattern is being introduced.
+- `_rope_points` holds the CURRENT frame's settled rope at logger time. Proven
+  by `tms.gd:5259`, which differences it against
+  `_leg_trace_prev_rope_points` to obtain a one-frame displacement; and by
+  `tms.gd:4235`, where that shadow is refreshed AFTER the two logger calls.
+- `_leg_trace_nearest_rope_point_index(via_point_local) -> int` —
+  **`tms.gd:4425`ish**, maps a via point to its nearest INTERIOR rope index
+  (search range `1 .. size-2`; endpoints excluded because index 0 and
+  `ROPE_POINT_COUNT-1` are pinned to anchor/end).
+- `_leg_trace_kink_angle_deg_from_points(points, i) -> float` —
+  **`tms.gd:4409`**, `static`, returns the turn angle at index `i` of any
+  points array. This is exactly the per-rope-segment angle primitive Stage 25
+  needs, already written and already in use.
+- The per-leg loop is `for i in range(polyline.size() - 1)` at **`tms.gd:4918`**,
+  where `polyline` is `[anchor] + via_points + [end]`. Leg `i` runs from
+  `polyline[i]` to `polyline[i+1]`.
+
+**PER-LEG SEGMENTATION OF THE ROPE IS DERIVABLE IN THE LOGGER, with zero new
+state and no coupling to solver internals.** For leg `i`, the rope index span
+is `[idx(polyline[i]), idx(polyline[i+1])]`, where `idx` is
+`_leg_trace_nearest_rope_point_index` for interior via points, `0` for the
+anchor, and `ROPE_POINT_COUNT - 1` for the end. Nothing new needs to be
+plumbed in from the solver.
+
+### 2. CSV header structure — where new columns join
+
+`_leg_trace_header()` returns, at **`tms.gd:2174`**:
+
+```
+base_header (98 columns, tms.gd:2113)
+  + per_member_header_columns          (19 -- live_clearance_meters__<member>)
+  + per_member_segment_header_columns  (19 -- live_segment_clearance_meters__<member>)
+  + a 17-column tail literal, ending ... ,perf_tether_mesh_rebuild_usec,perf_csv_flush_usec
+= 98 + 19 + 19 + 17 = 153 columns
+```
+
+**Stage 25's columns join the 17-column TAIL LITERAL, appended after
+`perf_csv_flush_usec`, at the very end of the row.** They are never inserted
+mid-row. This is a hard requirement, not a preference: the analysis pickles and
+scripts in `%TEMP%\kink_audit\` index by column POSITION, and any mid-row
+insertion corrupts them silently rather than loudly. Stage 17's and the
+miter-diagnostic's own comments at `tms.gd:2131-2136` already establish this
+discipline; Stage 25 follows it.
+
+### 3. The columns
+
+Eight columns. **153 -> 161.**
+
+| # | column | type | unit | NaN semantics |
+|---|---|---|---|---|
+| 154 | `rope_span_point_count` | float | count | NaN if the span cannot be resolved |
+| 155 | `rope_arc_length_meters` | float | m | NaN if span < 2 points |
+| 156 | `rope_chord_length_meters` | float | m | NaN if span < 2 points |
+| 157 | `rope_arc_chord_ratio` | float | dimensionless | NaN if chord < 1e-4 m |
+| 158 | `rope_max_sagitta_meters` | float | m | NaN if span < 3 points |
+| 159 | `rope_max_segment_angle_deg` | float | deg | NaN if span < 3 points |
+| 160 | `rope_inflection_count` | float | count | NaN if span < 4 points |
+| 161 | `rope_total_turning_deg` | float | deg | NaN if span < 3 points |
+
+`float` throughout, including the two counts, for the same NAN-sentinel reason
+`contact_multiplicity` (Stage 5) and `kink_nearest_sample_index` (Stage 15)
+already use float: an int column has no way to say "not available".
+
+Definitions, over the rope points `p[a..b]` belonging to this leg:
+
+- **`rope_span_point_count`** = `b - a + 1`.
+- **`rope_arc_length_meters`** = sum of `|p[i+1] - p[i]|` for `i` in `a..b-1`.
+  The rope's ACTUAL length through this leg.
+- **`rope_chord_length_meters`** = `|p[b] - p[a]|`. The straight-line distance.
+- **`rope_arc_chord_ratio`** = arc / chord. **1.0 = dead straight; >1 = the
+  rope is taking up slack somewhere in this span.**
+- **`rope_max_sagitta_meters`** = max over `i` in `a..b` of the perpendicular
+  distance from `p[i]` to the chord line `p[a]->p[b]`.
+- **`rope_max_segment_angle_deg`** = max over interior `i` of
+  `_leg_trace_kink_angle_deg_from_points(_rope_points, i)`. The rope-level
+  analogue of `kink_angle_deg`.
+- **`rope_inflection_count`** = number of times the rope's turn direction
+  REVERSES along the span. For each interior `i`, the turn vector is
+  `t[i] = (p[i] - p[i-1]) x (p[i+1] - p[i])`. An inflection is counted when
+  `t[i] . t[i-1] < 0` and both magnitudes exceed 1e-8 (degenerate/collinear
+  turns are skipped, not counted as reversals). **This is what a zigzag
+  literally IS.**
+- **`rope_total_turning_deg`** = sum of all interior turn angles in the span.
+
+### 4. Why each was chosen, and what was rejected
+
+**`rope_inflection_count` — the primary column.** A zigzag is, by definition, a
+sequence of direction reversals. Nothing currently logged counts them. A smooth
+catenary sag has ZERO inflections no matter how deep it hangs; a zigzag has
+several. This is the single column most likely to make the ZIGZAG observable,
+and it is the reason this stage exists.
+
+**`rope_total_turning_deg` — the discriminator that separates a bow from a
+zigzag.** A single deep smooth bow and a tight zigzag can produce a SIMILAR
+`rope_max_segment_angle_deg`. They cannot produce similar total turning: the
+bow's turning is spread thin and sums small, the zigzag's accumulates. Chosen
+specifically because max-angle alone is ambiguous.
+
+**`rope_arc_chord_ratio` — the folding ratio.** ACCEPTED, and note carefully
+that it is NOT a duplicate of the existing
+`leg_allocated_length / leg_straight_line_distance`. That existing pair is the
+router's BUDGET — what the solver DECIDED this leg should get. `arc/chord` is
+what the rope ACTUALLY DID. **The disagreement between the two is itself the
+diagnostic**: a leg allocated 54.8 m for a 2.77 m span whose rope arc measures
+only 6 m is a leg where the surplus went somewhere the router does not know
+about.
+
+**`rope_max_segment_angle_deg` — the direct analogue of the existing metric,
+at rope level.** Nearly free: `_leg_trace_kink_angle_deg_from_points` already
+exists, is `static`, and is already called twice per leg for the pre/post
+substep snapshots. Chosen because it makes ROUTE-level and ROPE-level angles
+directly comparable in the same row — which is exactly the comparison that was
+impossible on 2026-08-20.
+
+**`rope_max_sagitta_meters` — ACCEPTED, with a stated limitation.** It does NOT
+discriminate a fold from a smooth sag on its own; both give large sagitta. It
+is included as a SCALE REFERENCE — "how far off the straight line is the rope
+at all" — against which the inflection count and total turning are interpreted.
+Recorded here so a future reader does not over-read it in isolation.
+
+**`rope_arc_length_meters` and `rope_chord_length_meters` — ACCEPTED as the raw
+inputs to the ratio.** Logging the ratio alone would make a degenerate chord
+indistinguishable from a genuinely straight rope. Both raw terms are cheap and
+make the ratio auditable.
+
+**`rope_span_point_count` — ACCEPTED as mandatory resolution disclosure.**
+Without it, every other column in this block is uninterpretable — see section 6.
+
+**REJECTED — per-rope-point coordinate dump.** 27 points x 3 axes = 81 columns
+per row, on a file that already reaches 375 MB in a 24-minute flight. The
+aggregate shape metrics above capture what the eye sees without that cost. If a
+specific frame ever needs the full polyline, it can be reproduced from a
+targeted repro rather than logged continuously for every frame of every flight.
+
+**REJECTED — curvature and torsion.** Numerically fragile at 27-point
+resolution and hard to interpret; total turning is the robust,
+discretisation-tolerant stand-in.
+
+**REJECTED — anything requiring the rope to be re-simulated, re-solved, or
+re-sampled.** Stage 25 is strictly diagnostic. Any candidate that cannot be
+computed by a read-only pass over the existing `_rope_points` is out of scope
+by construction, because computing it would alter control flow. No candidate
+considered here needed that.
+
+### 5. Cost and safety
+
+**Behaviourally inert by construction.** Every column is computed by a
+read-only pass over a slice of `_rope_points`. Nothing is written; no solver
+state, no shared state, no new member variables. No control flow changes.
+Stage 25 touches ONLY `_log_leg_trace_router` and `_leg_trace_header`.
+
+**`_find_via_points` and `_first_crossing_in_segment` are NOT touched.** Both
+were read to confirm this (authorised for reading). Neither is on Stage 25's
+path: the logger receives `via_points` as a parameter and never re-derives
+them.
+
+**Per-frame cost is bounded and small.** The rope is 27 points TOTAL. Per leg
+the span is at most 27 points; summed across a router's legs it is at most 27
+points, since the legs partition the rope. Two routers gives at most ~54 point
+visits per frame, each a handful of float operations. For scale, the
+already-present per-member clearance block does 19 member x box-distance
+computations per leg per frame — an order of magnitude more work than Stage 25
+adds.
+
+**No new flag is needed, and none is added.** `_log_leg_trace_router` only runs
+when `--leg-trace` is active, so the cost is exactly zero in normal play.
+**`--tether-debug` is NOT reused and NOT enabled** — its print-flood bug makes
+it unusable for this purpose, and it stays absent. If measurement later shows a
+real per-frame cost, the correct response is a new dedicated flag, not
+borrowing that one.
+
+### 6. LIMITATION THAT MUST BE STATED WITH ANY RESULT
+
+**`ROPE_POINT_COUNT` is 27 for the entire tether, at every length.** The
+spatial resolution of every Stage 25 column is therefore the rope's own point
+spacing:
+
+| cable length | spacing | finest zigzag observable (Nyquist, ~2 spacings) |
+|---|---|---|
+| 10 m | ~0.4 m | ~0.8 m |
+| 43.7 m (the flicker case) | ~1.7 m | ~3.4 m |
+| 150 m | ~5.8 m | ~11.5 m |
+| 300 m | ~11.5 m | ~23 m |
+
+**A zigzag finer than roughly two point-spacings is invisible to these columns,
+because it is invisible to the rope simulation itself.** At the 43.7 m flicker
+geometry the resolution is adequate. At 300 m it is not, and a null result
+there means "not resolvable", NOT "not present". `rope_span_point_count` is
+logged on every row so this can always be checked rather than assumed.
+
+This is a genuine bound on what Stage 25 can deliver and it is stated up front
+rather than discovered later. Raising `ROPE_POINT_COUNT` would change the
+simulation and is explicitly NOT part of this stage.
+
+### 7. Success criteria
+
+1. Headless smoke test passes.
+2. **Behaviour neutrality PROVEN, not asserted:** a matched scenario run before
+   and after the change produces byte-identical values in all 153 pre-existing
+   columns.
+3. New columns populate with plausible values on an existing `--rope-test`
+   scenario.
+4. The columns DISCRIMINATE: a taut run and a slack run differ in
+   `rope_arc_chord_ratio`, `rope_inflection_count` and `rope_total_turning_deg`
+   in the expected direction.
+5. FPS impact measured, not estimated.
+
 ---
 
 ## Research basis
