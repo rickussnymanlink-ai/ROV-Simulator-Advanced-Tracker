@@ -6293,3 +6293,222 @@ the fast run has 10 m. If non-convergence tracks the 2-vs-10 m split it is
 METRES; if both look alike at matched seconds it is TIME. Until such a run
 exists, the M3 residue stands and no amount of re-analysis of the existing CSVs
 will close it.
+
+
+## THREE SEPARABLE PHENOMENA (FOLD / FLICKER / ZIGZAG), and the finding that the leg-trace schema is BLIND to one of them (2026-08-20, READ-ONLY analysis of live_flight_20260820_2149.csv)
+
+**Context for a reader with none.** Two live flights on 2026-08-20 chased a
+visible tether defect. The first (`live_flight_20260820_2042.csv`) produced a
+static folded rope. The second (`live_flight_20260820_2110.csv`) produced a
+never-clearing oscillation. The third (`live_flight_20260820_2149.csv`,
+113,613 rows / 41,677 frames / 958.6 s) was flown specifically to find out
+whether ANYTHING clears that oscillation. It does. But the more important
+result is about the instrument.
+
+### THE SCHEMA IS BLIND TO THE ROPE
+
+**`kink_angle_deg` is a property of the ROUTE POLYLINE at a via point.** It is
+the angle between the incoming and outgoing legs where the route bends around a
+member. It says nothing whatsoever about the shape of the simulated rope
+BETWEEN via points.
+
+The pilot reported a loop flickering continuously across frames 30117-31149.
+Across that entire span the log reads:
+
+| column | value across all 593 frames / 1,186 rows |
+|---|---|
+| `kink_angle_deg` | 2 distinct values, 0.268528 .. 0.268532, **std 2e-06** |
+| `max_correction_this_iteration` | 1 distinct value, **exactly 0.0** |
+| `cumulative_correction_applied_magnitude` | 1 distinct value, **exactly 0.0** |
+| `position_delta_magnitude` | 3 distinct, max 0.000002 |
+| `leg_correction_magnitude` | 3 distinct, max 0.000002 |
+| `solver_iteration_count` | 1 distinct value, 16 |
+| `reseed_count` | 1 distinct value (zero reseeds in the span) |
+| `converged` | **True on all 1,186 rows** |
+| ROV position x / z | **1 distinct value each**, velocity max 0.0000 |
+| `tms_commanded_tether_length_meters` | 1 distinct value |
+| via-point coordinates | **1 distinct triple** |
+
+Every diagnostic in the file says the system is perfectly still, perfectly
+straight and perfectly converged, while the screen shows a rope folding and
+flickering.
+
+**"NO SIGNAL IN THE CSV" DOES NOT MEAN "NOTHING IS WRONG."**
+
+**This invalidates an implicit assumption behind the whole investigation to
+date: the primary diagnostic could not observe the primary symptom.** Every
+prior entry in this log that concluded "no effect", "null", or "does not
+reproduce" using `converged` or `kink_angle_deg` as the outcome was measuring
+the ROUTE, not the ROPE. Those conclusions are not thereby wrong, but their
+scope is narrower than it was written to be: they are statements about route
+geometry only. Anything that lives between via points was never in view.
+
+### ONE VIA POINT, 281 METRES OF SURPLUS
+
+Via-point count does not respond to surplus cable. At all. Whole flight,
+DEFAULT router, by cable band:
+
+| cable band | frames | mean via pts | max | median slack ratio | median surplus | surplus per via point |
+|---|---|---|---|---|---|---|
+| <10 m | 1,830 | 0.00 | 1 | 1.00 | 0.00 m | 0.00 m |
+| 10-25 m | 4,264 | 0.05 | 1 | 2.14 | 8.49 m | 161.61 m |
+| 25-50 m | 1,879 | 0.16 | 1 | 4.67 | 27.37 m | 170.86 m |
+| 50-100 m | 9,664 | 0.05 | 4 | 8.50 | 58.60 m | 1095.38 m |
+| 100-150 m | 3,684 | 0.60 | 1 | 15.16 | 116.90 m | 195.31 m |
+| 150-200 m | 13,135 | 1.16 | 4 | 19.76 | 171.00 m | 146.90 m |
+| 200-300 m | 7,221 | 0.43 | 1 | 37.61 | 281.47 m | 653.12 m |
+
+**Mean via-point count never exceeds 1.16 while median surplus climbs from 0 to
+281 m.** Surplus per via point runs 147-1095 m. Nothing in the router adds
+points as surplus grows, so the entire surplus must be absorbed by the rope
+simulation in the spans BETWEEN a fixed, essentially single, via point.
+
+### THREE SEPARABLE PHENOMENA
+
+They look similar on screen and are three different failures.
+
+**FOLD** — the router places a genuinely folded ROUTE. Kink ~130 deg, static,
+`converged` True, entry angle == departure angle to 5 decimal places (the rope
+reflecting back on itself). **Visible in the CSV.** Cleared by reeling in.
+(Established in the 2026-08-20 payout/cable entry above.)
+
+**FLICKER** — the router alternates between MULTIPLE VALID ROUTES. Kink hops
+between DISCRETE attractors — approximately **148 deg, 47 deg and 0.1 deg** —
+with `converged` True on essentially every frame throughout. **This is not a
+convergence failure.** It is a solver that has several fixed points and no
+memory of which one it chose on the previous frame. **Visible in the CSV**
+(as discrete hopping, not as non-convergence). Cleared by paying out past slack
+ratio ~14.
+
+**ZIGZAG** — the rope simulation folding surplus cable between fixed via
+points. **INVISIBLE to the schema.** At both pilot-identified zigzag frames the
+router is stable and nearly straight: frame 32540 neighbourhood reads
+`kink_angle_deg` 0.41 constant (5 distinct values), hop rate 0.0%, one via
+point, one distinct coordinate, `converged` True on all 338 rows,
+`insert_remove_reason` NONE on all 338 rows, ROV velocity 0.0000, cable one
+distinct value — while carrying **52.0 m of surplus on a 2.77 m leg and
+123.2 m on a 6.57 m leg**, roughly 175 m of surplus on a ~9.3 m path.
+**Nothing tried has cleared it.** It grows and shrinks with the winch because
+the surplus does.
+
+### THE ESCAPE — frames 29484-29653, during PAYING_OUT
+
+The first recorded escape from the flicker. Frame by frame, the high state
+drops out first, then the middle, leaving only the low:
+
+| frame | kink | cable | ratio | state | |
+|---|---|---|---|---|---|
+| 29400 | 148.17 | 108.63 | 11.63 | PAYING_OUT | steady high |
+| 29484 | 149.43 | 115.63 | 12.38 | PAYING_OUT | |
+| 29490 | **46.41** | 116.13 | 12.43 | PAYING_OUT | first drop to MIDDLE |
+| 29500 | 149.35 | 116.97 | 12.52 | PAYING_OUT | back to high |
+| 29505 | 47.06 | 117.38 | 12.57 | PAYING_OUT | |
+| 29516 | 159.48 | 118.30 | 12.66 | PAYING_OUT | back to high |
+| 29521 | 47.27 | 118.72 | 12.71 | PAYING_OUT | |
+| 29526-29574 | ~46.6-47.4 | | | PAYING_OUT | settled on MIDDLE |
+| 29579 | **0.17** | 123.55 | 13.23 | PAYING_OUT | first drop to LOW |
+| 29584 | 145.37 | 123.97 | 13.27 | PAYING_OUT | back to high |
+| 29589 | 0.27 | 124.38 | 13.32 | PAYING_OUT | |
+| 29595 | 46.83 | 124.88 | 13.37 | PAYING_OUT | middle again |
+| 29600 | 0.17 | 125.30 | 13.41 | PAYING_OUT | |
+| 29610 | 148.57 | 126.13 | 13.50 | PAYING_OUT | |
+| 29616 | 0.24 | 126.63 | 13.56 | PAYING_OUT | |
+| 29621 | 147.61 | 127.05 | 13.60 | PAYING_OUT | **LAST high excursion** |
+| 29626 | 0.09 | 127.47 | 13.65 | PAYING_OUT | |
+| 29632+ | 0.08-0.28 | | | PAYING_OUT | **LOW ONLY — CLEARED** |
+
+It cleared **while still paying out** — payout continued to frame ~29689
+(cable 132.6 m) and only then went to HOLDING.
+
+**VIA-POINT COUNT DID NOT CHANGE: 1 before, 1 after, one coordinate
+throughout. This is NOT a topology change.** What changed is the slack ratio,
+crossing out of the 2-5 band (worst) and past ~14 into the calm regime.
+
+Why flight 2110 never escaped: it was parked at **slack ratio 4.17** with the
+cable **frozen at 43.72 m** for the last 150 s of the flight. Dead centre of
+the bad band with no cable movement, so the route ambiguity was permanent and
+nothing the solver could do internally would resolve it. The escape is not
+something clever done to the solver — it is outrunning the ambiguity by adding
+enough cable that the folded solutions stop being feasible.
+
+**THIS IS N=1.** One escape, in one flight, on one member. It is consistent
+with the slack dose curve and with 2110's failure to escape, but it rests on a
+single instance and should be treated that way.
+
+### DISCRIMINATOR NOTE — and a trap to guard against
+
+Flight 2110's flicker discriminator was `correction_local_dominant_axis`
+change-rate (63% in the flicker vs 0.1% when calm). **That column is 92.1% NULL
+on DEFAULT and 98.2% NULL on NEW_SOLVER in flight 2149** — populated only on
+frames 43048-45647. The discriminator was simply unavailable.
+
+Replacement, used throughout this entry:
+
+```
+hop_rate = fraction of consecutive logged frames where |delta kink_angle_deg| > 20 deg
+```
+
+Cross-validated against flight 2110's known cases:
+- 2110 known flicker window (frames 76088-79068): **60.7%**
+- 2110 known calm span (frames 44000-54000): **0.0%**
+
+**THE TRAP, recorded so it is never repeated: `NaN != NaN`.** A naive change
+detector of the form `(series != series.shift())` returns **True on every row of
+an all-NULL block**, reporting a 100% change rate on data that contains no
+values at all. This produced a false positive on every block of flight 2149
+before it was caught. **Any future block-rate metric must either fill nulls
+before comparing or report the non-null count alongside the rate.**
+
+### SHELL PIN — holds, but not on a fixed axis; and the "36-degree floor" is RETRACTED
+
+**96.00% of member rows flight-wide (20,792 of 21,658) carry at least one axis
+margin at exactly `-0.350000`** — the placement shell (`tether_tube_radius`
+0.05 + `CROSSING_DETECTION_MARGIN_METERS` 0.30). The pin is essentially
+universal.
+
+**But WHICH axis is pinned changes with approach geometry.** `margin_z` alone is
+pinned on 79.21% of rows under 10 m range and **0.00%** of rows beyond 20 m; at
+52 m range it is `margin_x` that reads exactly -0.35 while `margin_z` reads
+0.1067. **A test that checks only `margin_z` will miss the pin entirely at
+range.**
+
+**RETRACTION: the "36-degree floor" is NOT a constant.** It was recorded from
+the close-in 10.5 m geometry. At 52 m range on a multi-leg chain the kink is
+**18.91 deg**. The durable claim is that the shell imposes a **non-zero
+geometric floor** on kink that slack cannot remove — not that the floor equals
+any particular value. The value depends on the local path geometry the detour
+is embedded in and on how many legs the chain carries.
+
+### HUD / LOG MISMATCH — now observed twice
+
+| frame | HUD kink | logged kink |
+|---|---|---|
+| 43569 | 36.8 deg | **18.91 deg** (all rows) |
+| 18322 (flight 2110) | 83.4 deg | **17.1 deg** |
+
+**Anchor frames for analysis are being chosen from the HUD readout.** What that
+readout actually aggregates — which router, which leg, which time window, and
+whether it lags the logged frame index — **is not established.** Until it is,
+a HUD-sourced frame number should be treated as approximate and the
+surrounding window inspected rather than the exact frame.
+
+### DATA QUALITY — degraded control input for this whole flight
+
+The gamepad right stick was dead. **35 `[GAMEPAD] Right stick reports no
+movement -- check the controller's Mode LED` warnings** across the session log.
+The consequence is visible in the data: heading took effectively **two values
+for the entire flight** — 126.70 deg on 30,607 frames and 155.66 deg on 9,769
+frames (plus 0.00 on 438). Across frames 18000-27000 heading has exactly ONE
+distinct value and a span of 0.00 deg, while translation still worked.
+
+Nothing is invalidated by this — the escape was winch-driven with the ROV
+stationary — but **the member and axis findings in this entry come from only
+TWO approach headings and must not be generalised across approach angles.**
+
+### WHAT THIS MEANS FOR THE NEXT SESSION
+
+The schema gap is the actionable item. Two of the three phenomena above are
+either invisible (ZIGZAG) or only incidentally visible (FLICKER, as discrete
+kink hopping rather than as anything named). Closing it requires measuring rope
+shape BETWEEN via points, which is what Stage 25 of
+`LEG_TRACE_TRACKER_SPEC.md` addresses.
