@@ -2832,7 +2832,7 @@ layout_mode = 1
 offset_left = 10.0
 offset_top = 10.0
 offset_right = 280.0
-offset_bottom = 441.0
+offset_bottom = 479.0
 script = ExtResource("12_speedpanel")
 rov_path = NodePath("../../../ROV")
 tms_path = NodePath("../../../TMS")
@@ -2844,6 +2844,7 @@ current_strength_slider_path = NodePath("CurrentStrengthSlider")
 current_direction_slider_path = NodePath("CurrentDirectionSlider")
 sag_amount_slider_path = NodePath("SagAmountSlider")
 tether_payout_slider_path = NodePath("TetherPayoutSlider")
+tether_reel_in_slider_path = NodePath("TetherReelInSlider")
 deadzone_slider_path = NodePath("DeadzoneSlider")
 curve_slider_path = NodePath("CurveSlider")
 forward_value_label_path = NodePath("ForwardLabel")
@@ -2854,6 +2855,7 @@ current_strength_value_label_path = NodePath("CurrentStrengthLabel")
 current_direction_value_label_path = NodePath("CurrentDirectionLabel")
 sag_amount_value_label_path = NodePath("SagAmountLabel")
 tether_payout_value_label_path = NodePath("TetherPayoutLabel")
+tether_reel_in_value_label_path = NodePath("TetherReelInLabel")
 deadzone_value_label_path = NodePath("DeadzoneLabel")
 curve_value_label_path = NodePath("CurveLabel")
 
@@ -3027,21 +3029,42 @@ max_value = 10.0
 step = 0.1
 value = 5.0
 
-[node name="DeadzoneLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
+[node name="TetherReelInLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
 offset_left = 10.0
 offset_top = 338.0
 offset_right = 260.0
 offset_bottom = 354.0
 theme_override_font_sizes/font_size = 14
-text = "DEADZONE: 0.15"
+text = "TETHER REEL-IN SPEED: 5.0"
 
-[node name="DeadzoneSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
+[node name="TetherReelInSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
 offset_left = 10.0
 offset_top = 356.0
 offset_right = 260.0
 offset_bottom = 374.0
+focus_mode = 0
+min_value = 0.5
+max_value = 10.0
+step = 0.1
+value = 5.0
+
+[node name="DeadzoneLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 376.0
+offset_right = 260.0
+offset_bottom = 392.0
+theme_override_font_sizes/font_size = 14
+text = "DEADZONE: 0.15"
+
+[node name="DeadzoneSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 394.0
+offset_right = 260.0
+offset_bottom = 412.0
 focus_mode = 0
 max_value = 0.3
 step = 0.01
@@ -3050,18 +3073,18 @@ value = 0.15
 [node name="CurveLabel" type="Label" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
 offset_left = 10.0
-offset_top = 376.0
+offset_top = 414.0
 offset_right = 260.0
-offset_bottom = 392.0
+offset_bottom = 430.0
 theme_override_font_sizes/font_size = 14
 text = "CURVE: 1.0"
 
 [node name="CurveSlider" type="HSlider" parent="HUD/Control/SpeedControlPanel"]
 layout_mode = 0
 offset_left = 10.0
-offset_top = 394.0
+offset_top = 432.0
 offset_right = 260.0
-offset_bottom = 412.0
+offset_bottom = 450.0
 focus_mode = 0
 min_value = 1.0
 max_value = 3.0

@@ -5996,3 +5996,300 @@ de-duplication, so it is not a leg-multiplicity artifact either.
 
 The router candidate did not reach the bar as a valid comparison at all, so it
 is not counted on either side of this scoreboard.
+
+
+## OPEN ITEM #8 — payout protection tracks CABLE ACTUALLY PAID OUT, not the payout flag: the button hypothesis is REFUTED and `payout` upgrades from association to mechanism (2026-08-20, READ-ONLY analysis; tunable winch speed implemented same session)
+
+**Context for a reader with none.** `payout` is the sole survivor of the
+double-stratification bar — six correlations have been killed against it, one
+passed (see the preceding entry's scoreboard). Up to now `payout` was an
+ASSOCIATION: frames in which the pilot was holding the pay-out button showed
+less router non-convergence than frames in which the winch was holding, and that
+survived every confound audit thrown at it, but no MECHANISM was demonstrated.
+The obvious rival explanation was that the flag itself was the marker of
+something else about those frames, not that paying cable out does anything.
+
+This entry runs the test that separates the two, at frame level across all
+212,486 frames (one row per `(file, frame_index)`), leg count as a stratum
+throughout. Non-convergence is structurally impossible below 4 legs, so every
+comparison that matters is restricted to `n_legs >= 4`.
+
+**The predictor.** `tms_commanded_tether_length_meters` is commanded rather than
+actual, so it was validated before use: it is constant within a frame (0 of
+212,486 frames disagree between legs), it never moves during `HOLDING`
+(dL == 0 in 100.00% of frames), and during `PAYING_OUT` it is strictly
+non-decreasing (dL > 0 in 95.74%, dL < 0 in 0.00%). A payout EPISODE is a
+maximal run of consecutive logged rows in `PAYING_OUT`; `cable_added` is that
+frame's tether length minus the episode's first frame's. 261 episodes,
+14,174 payout frames, zero frames with negative cable added.
+
+### THE RESULT — leg-matched EARLY / HOLDING / LATE
+
+EARLY = `cable_added <= 0.5 m`. LATE = `cable_added > 5 m`. Same flag value in
+both; the only difference is how much cable has actually gone out.
+
+| leg bin | HOLDING | EARLY (<=0.5 m) | LATE (>5 m) | EARLY-HOLD | LATE-HOLD |
+|---|---|---|---|---|---|
+| 4 | 14.83% | 24.84% | 0.00% | **+10.00 pp** | **-14.83 pp** |
+| 5-6 | 13.47% | 18.23% | 0.98% | **+4.76 pp** | **-12.49 pp** |
+| 7-10 | 25.36% | 32.04% | 1.58% | **+6.68 pp** | **-23.78 pp** |
+
+**The button hypothesis makes one sharp prediction — that EARLY and LATE look
+alike, because the flag is identically set in both — and that prediction fails
+in every stratum.** EARLY and LATE are on OPPOSITE SIDES of the holding
+baseline. Protection is not a property of the flag; it is a property of cable
+having actually moved.
+
+### EARLY PAYOUT IS WORSE THAN HOLDING — never recorded before
+
+For roughly the first **0.5 m** of a payout episode, non-convergence sits
+**ABOVE** the holding baseline in **all three** leg strata (+10.00, +4.76,
++6.68 pp). **Paying out briefly makes routing worse before it makes it better.**
+
+This is the most immediately actionable thing in this entry and it has not
+appeared anywhere in this log before. It is also the one finding here that is
+**checkable against real piloting experience**: if brief taps of pay-out
+correlate with the tether misbehaving where a sustained pay-out does not, that
+is independent confirmation from the cockpit. It predicts that a short
+corrective blip of cable is the worst thing to do — either commit to a real
+pay-out or leave the winch alone.
+
+### DOSE-RESPONSE — full tables, with independent-episode counts
+
+Flat/elevated to ~0.5 m, crosses the baseline between 0.5 and 1 m, monotone to
+near zero by 5 m. `episodes` is the number of INDEPENDENT payout episodes
+contributing to that cell — the honest unit, since frame counts overstate
+independence badly.
+
+**leg bin 4 — HOLDING baseline 14.83% (n=16,849)**
+
+| cable bin | n | nc% | vs HOLD | episodes |
+|---|---|---|---|---|
+| 0 | 38 | 26.32% | +11.49 | 37 |
+| (0, 0.25] | 51 | 23.53% | +8.70 | 41 |
+| (0.25, 0.5] | 64 | 25.00% | +10.17 | 41 |
+| (0.5, 1] | 57 | 19.30% | +4.47 | 33 |
+| (1, 2] | 62 | 19.35% | +4.52 | 19 |
+| (2, 5] | 101 | 8.91% | -5.92 | 18 |
+| >5 | 257 | 0.00% | -14.83 | 13 |
+
+**leg bin 5-6 — HOLDING baseline 13.47% (n=44,009)**
+
+| cable bin | n | nc% | vs HOLD | episodes |
+|---|---|---|---|---|
+| 0 | 119 | 17.65% | +4.18 | 103 |
+| (0, 0.25] | 131 | 17.56% | +4.09 | 92 |
+| (0.25, 0.5] | 123 | 19.51% | +6.04 | 76 |
+| (0.5, 1] | 111 | 10.81% | -2.66 | 39 |
+| (1, 2] | 134 | 0.75% | -12.72 | 22 |
+| (2, 5] | 242 | 0.00% | -13.47 | 18 |
+| >5 | 306 | 0.98% | -12.49 | 9 |
+
+**leg bin 7-10 — HOLDING baseline 25.36% (n=14,650)**
+
+| cable bin | n | nc% | vs HOLD | episodes |
+|---|---|---|---|---|
+| 0 | 40 | 32.50% | +7.14 | 40 |
+| (0, 0.25] | 26 | 34.62% | +9.26 | 26 |
+| (0.25, 0.5] | 37 | 29.73% | +4.37 | 33 |
+| (0.5, 1] | 32 | 18.75% | -6.61 | 21 |
+| (1, 2] | 11 | 9.09% | -16.27 | 7 |
+| (2, 5] | 42 | 9.52% | -15.84 | 7 |
+| >5 | 253 | 1.58% | -23.78 | 6 |
+
+**THE CROSSING POINT IS CONSISTENT ACROSS ALL THREE INDEPENDENTLY SIZED
+STRATA** — every one of them crosses its own holding baseline between 0.5 m and
+1 m of cable. **That is the main reason to believe this.** The three strata have
+very different baselines (14.83 / 13.47 / 25.36) and very different sizes
+(16,849 / 44,009 / 14,650 holding frames), and a composition artifact would not
+be expected to place its crossing at the same DOSE in all three.
+
+### WHAT IT SURVIVED
+
+- **Leg matching.** The unstratified dose curve is confounded — mean leg count
+  falls 3.99 -> 2.67 across the same cable bins — so nothing here is read
+  unstratified. Every table above is within a leg bin.
+- **file x leg-bin, structural 0.00-vs-0.00 ties separated** (the E2 lesson).
+  The two halves of the payout population SPLIT at the bar:
+  **EARLY: 20 informative cells, 11 protective / 9 not, median -0.82 pp, and
+  ZERO powered cells** (a coin flip).
+  **LATE: 10 informative cells, 9 protective / 1 not, median -3.62 pp.**
+- **Matched calm pre-window** (see the indication-bias section below):
+  **LATE protective in 3/3 leg strata, EARLY in only 1/3.**
+- **Within-episode paired control** — the one control that between-episode
+  composition cannot fake. Same episode, split at its own cable midpoint, then
+  leg-matched: **3/3 strata protective, -1.7 to -4.0 pp** (leg bin 4 -3.97,
+  5-6 -1.69, 7-10 -3.42), 25 episodes across 7 files. Effects are much smaller
+  than the cross-episode figures because the episodes that qualify are the
+  well-behaved ones, but the sign is 3/3.
+
+### CONFIDENCE: MODERATE — both sides, verbatim
+
+**For:** monotone in 3/3 leg strata; crossing point consistent across all three;
+direction splits cleanly at the file x leg-bin bar between EARLY and LATE; holds
+against a calm comparator; survives the within-episode control.
+
+**Against:** only **1,376 payout frames fleet-wide have >=4 legs** (9.71% of all
+payout frames) — that is the real sample size for this entire question; the LATE
+cells draw on only **13 / 9 / 6 independent episodes** respectively; only one
+powered cell in the file x leg-bin LATE table and one in the within-episode
+control; and **the effect lives WITHIN episodes, not across them** — the
+episode-level all-converged rate is flat at 66-89% with no trend across cable
+bins, so what varies is the FRACTION of an episode's frames that are bad, not
+whether an episode has any bad frames at all.
+
+### M3 RESIDUE — METRES vs SECONDS, structurally undecidable in this data
+
+`tms_winch_speed` is a hard-coded **5.0** — one distinct value, zero variance,
+across all 40,848 payout rows (and reel-in is the same 5.0). Therefore, in every
+flight logged to date:
+
+```
+cable_added  ==  5.0 x seconds_since_episode_onset      EXACTLY
+```
+
+**Metres and seconds are not merely correlated here — they are the same variable
+in different units.** No analysis of this dataset can distinguish "protection
+scales with metres of cable" from "protection scales with seconds of winch
+motion". The cable-bin x episode-age cross-tab is very nearly diagonal, which is
+the same fact seen from the other side.
+
+**This does NOT reopen the button hypothesis.** Both readings require the winch
+to have ACTUALLY MOVED, and both are refuted by a flag that is set identically
+in EARLY and LATE frames. The residue affects how the mechanism is DESCRIBED,
+not whether there is one.
+
+**WITHDRAWN AS ARTEFACTUAL:** a rate-stratified sub-analysis run before this
+constant was checked appeared to show ~1.84x spread in payout rate and used it
+to argue for metres over seconds. That spread was an artifact of logging cadence
+and episode-edge effects, not real winch-speed variation. **Do not cite it.** It
+was measuring noise, and it is retracted here by the same session that produced
+it.
+
+### SCHEMA CAVEAT — LOGGED ROWS ARE SUBSAMPLED, WINDOW IN SECONDS
+
+Consecutive logged rows are **1-8 physics frames apart** (60% gap=1, 30% gap=2,
+median dt **0.022 s**). A window of N logged ROWS is therefore not N/60 seconds:
+**a "600-frame" window is ~13 s, not 10 s.**
+
+`e1.py`'s E3 onset analysis used row offsets and so measured spans longer than
+its labels claimed. **This does not change E3's conclusion** — the effect it
+found is not window-length-sensitive in that range — but **it must not
+propagate.** All windowing in this and future analyses is defined in **SECONDS**,
+taken from `elapsed_time_seconds`, never in row counts.
+
+### F5 LONG WINDOW — UNINFORMATIVE, NOT COUNTER-EVIDENCE
+
+The 10 s / 20 s post-onset analysis (matched calm pre-window, >=10 onsets per
+file) returned 4 evaluable files, 2 better / 2 worse, median +0.99 pp and
++2.88 pp. **This is not evidence against the dose-response.** It is a test this
+dataset cannot run, for a structural reason:
+
+- a 10 s post-onset window is only **26.47%** payout frames
+- a 20 s post-onset window is only **16.84%** payout frames
+
+Episodes are far shorter than the harness timescale, so a long window mostly
+measures what happened AFTER the winch stopped. Only **9 episodes fleet-wide**
+are both long enough (>=5 s) and geometrically loaded enough (reaching >=4 legs)
+to speak to that timescale, spread over 6 files, at most 3 in any one file.
+Where F2/F4 and F5 disagree, **F2/F4 and the within-episode control are
+weighted**, for that reason.
+
+### INDICATION BIAS — quantified, and it does NOT generalise
+
+Pre-onset non-convergence had been observed at 68.76% in `20260809_2033` and
+50.79% in `20260810_1810`, raising the worry that payout is commanded INTO
+already-deteriorating geometry. Measured across all files (run-up = holding
+frames in `[onset-2.0s, onset)`, baseline = that file's holding frames >10 s
+from any onset, >=4 legs):
+
+| file | onsets | nc% base | nc% run-up | run-up - base |
+|---|---|---|---|---|
+| 20260809_2033 | 24 | 1.06% | 68.88% | **+67.82** |
+| 20260809_2106 | 38 | 0.26% | 0.00% | -0.26 |
+| 20260810_0103 | 31 | 21.67% | 10.56% | -11.11 |
+| 20260810_1810 | 27 | 28.20% | 41.69% | +13.49 |
+| 20260810_2025 | 74 | 17.37% | 18.05% | +0.68 |
+| 20260811_2308 | 25 | 44.15% | 7.66% | **-36.49** |
+
+(6 powered files shown; 6 further files were under-powered.) **Powered bar:
+3 worse / 3 better, median +0.21 pp — null.** Both original observations
+reproduce, and `20260812_0217` matches them (+68.75), but `2308` and `0103` run
+just as hard the other way. **Payout is not systematically commanded into
+deteriorating geometry across this fleet; two flights do that and they are not
+representative.**
+
+Re-running the core comparison against a **matched calm pre-window**
+(`[onset-40s, onset-20s]`, required to be entirely `HOLDING`; 87 windows,
+20,041 unique frames, 9 files) rather than the deteriorating run-up:
+
+| leg bin | nc% CALM | nc% EARLY | nc% LATE | EARLY-CALM | LATE-CALM |
+|---|---|---|---|---|---|
+| 4 | 5.27% | 24.84% | 0.00% | +19.57 | -5.27 |
+| 5-6 | 22.86% | 18.23% | 0.98% | -4.63 | -21.88 |
+| 7-10 | 16.11% | 32.04% | 1.58% | +15.93 | -14.53 |
+
+**The effect HOLDS** — same sign in all three strata, comparable magnitude
+(shrinks in two, grows in one), and the EARLY/LATE contrast survives intact.
+Swapping the run-up for a genuinely calm comparator does not rescue the button
+hypothesis.
+
+### MECHANISM CANDIDATES
+
+1. **Slack relief (leading).** Paid-out cable relaxes the taut-route constraint;
+   the router needs fewer via points and converges. Consistent with mean leg
+   count falling 3.99 -> 2.67 across cable bins — though the dose SURVIVES leg
+   stratification, so slack relief would have to act beyond simply reducing leg
+   count.
+2. **Solver transient.** The elevated EARLY non-convergence may partly be the
+   router re-converging after a state change, with LATE being nothing more than
+   the solver having caught up. The within-episode control argues against this
+   being the whole story but does not eliminate it.
+3. **Within-episode survivorship.** Later frames exist only in episodes that
+   continued. No mechanism was found by which this biases non-convergence, but
+   it was not ruled out.
+
+### SCOREBOARD
+
+**SIX correlations killed, one passed** — unchanged in count. Killed at
+within-FILE x within-MEMBER: episode duration; via-point-set volatility;
+`kink_angle_deg < 35`; `reel_in` winch state; pin-band membership;
+ABOVE-the-pin.
+
+**`payout` PASSES and now UPGRADES from association to MECHANISM on the
+button-vs-cable question** — protection tracks cable actually paid out, not the
+flag, at moderate confidence, with the metres-vs-seconds sub-question parked as
+M3.
+
+**`axis` PASSES WEAKENED** — 5/6 powered non-tie cells, median +4.58 pp.
+D4b's 8/8 at +18.84 pp is retracted as the headline figure (recorded here for
+continuity; established in the preceding entry).
+
+### IMPLEMENTED THIS SESSION — tunable winch speed breaks the collinearity
+
+Because the hard-coded 5.0 is what makes metres and seconds the same variable,
+**payout and reel-in speed were made independently adjustable at runtime in this
+same session** (SPEED CONTROLS panel, F8; both 0.5-10 m/s, both defaulting to
+5.0 so nothing changes until a slider is moved):
+
+- `rov_controller.gd` — `tether_reel_rate_meters_per_sec` is now an `@export`
+  alongside the already-exported `tether_pay_rate_meters_per_sec`. The
+  `TETHER_REEL_RATE_METERS_PER_SEC` const is gone.
+- `tms.gd` — the `LEG_TRACE_REEL_IN_RATE_METERS_PER_SEC` const, a hand-
+  maintained MIRROR of that const, is gone. `tms_winch_speed` now reads BOTH
+  rates reflectively off the ROV, so the CSV column reports the rate **actually
+  in force on that frame** in both winch directions. Without this the column
+  would have frozen at 5.0 while the winch ran at whatever the slider said.
+
+**The CSV schema is UNCHANGED — still one `tms_winch_speed` column, still 153
+columns.** No new column was needed: `tms_payout_state` already disambiguates
+which direction the frame's rate belongs to (`PAYING_OUT` vs `REELING_IN`), so
+the single column remains unambiguous.
+
+**For a future session: this is what makes the metres-vs-seconds experiment
+possible.** Fly the same scenario twice at different payout speeds — e.g. 1.0
+and 5.0 m/s. At a matched 2 s into an episode the slow run has 2 m of cable and
+the fast run has 10 m. If non-convergence tracks the 2-vs-10 m split it is
+METRES; if both look alike at matched seconds it is TIME. Until such a run
+exists, the M3 residue stands and no amount of re-analysis of the existing CSVs
+will close it.

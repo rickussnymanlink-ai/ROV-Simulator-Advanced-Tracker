@@ -1532,17 +1532,24 @@ const LEG_TRACE_OSCILLATION_KINK_DELTA_THRESHOLD_DEG: float = 1.0
 var _leg_trace_prev_wide_axis_vote_fraction: Dictionary = {}
 var _leg_trace_prev_wide_axis_vote_fraction_frame_index: Dictionary = {}
 ## LEG_TRACE_TRACKER_SPEC.md Stage 13, Item 2 -- tms_winch_speed's own
-## REELING_IN-state rate. Mirrors rov_controller.gd's own
-## TETHER_REEL_RATE_METERS_PER_SEC (a plain const there, not an
-## @export -- reel-in isn't slider-adjustable in this project, unlike
-## pay-out's own tether_pay_rate_meters_per_sec) -- manually mirrored,
-## not reflectively read, since GDScript consts aren't exposed via
-## .get() across scripts (same limitation Stage 12's CSV-header-string
-## extraction already worked around for a different constant). If
-## rov_controller.gd's own const ever changes, this one needs a
-## matching update -- disclosed here rather than silently assumed to
-## stay in sync.
-const LEG_TRACE_REEL_IN_RATE_METERS_PER_SEC: float = 5.0
+## REELING_IN-state rate.
+##
+## SUPERSEDED 2026-08-20. This used to be a hand-maintained mirror of
+## rov_controller.gd's own TETHER_REEL_RATE_METERS_PER_SEC, because
+## that was a plain const there and GDScript consts aren't exposed via
+## .get() across scripts -- so the value had to be copied, with a
+## standing warning that the two could silently drift apart. Reel-in
+## rate is now an @export (tether_reel_rate_meters_per_sec, a SPEED
+## CONTROLS panel slider), so the mirror is both unnecessary and
+## actively WRONG: a pilot moving that slider would leave this frozen
+## at 5.0 and the CSV would report a rate the winch is not using.
+## Read reflectively instead, exactly as the PAYING_OUT branch already
+## reads tether_pay_rate_meters_per_sec -- one convention, no mirror
+## to keep in sync, and tms_winch_speed now reports the rate ACTUALLY
+## in force on that frame in both winch directions. That fidelity is
+## the whole point: it is what lets a future run vary the rate and so
+## separate metres-of-cable from seconds-of-winch-motion (see
+## TETHER_INVESTIGATION_LOG.md's own "M3 RESIDUE" section).
 ## LEG_TRACE_TRACKER_SPEC.md Stage 7 -- hud_run_elapsed_seconds. Mirrors
 ## hud_telemetry.gd's own _run_elapsed_seconds exactly (+= delta every
 ## frame, reset to 0.0 on the falling edge of RovState.docked), computed
@@ -4882,7 +4889,7 @@ func _log_leg_trace_router(router: String, anchor: Vector3, end: Vector3, total_
 		tms_winch_speed = float(_rov.get("tether_pay_rate_meters_per_sec"))
 	elif raw_reel_in_pressed:
 		tms_payout_state = "REELING_IN"
-		tms_winch_speed = LEG_TRACE_REEL_IN_RATE_METERS_PER_SEC
+		tms_winch_speed = float(_rov.get("tether_reel_rate_meters_per_sec"))
 	## total_allocated_length_all_legs -- per-ROUTER (this call's own
 	## leg_lengths), not summed across DEFAULT+NEW_SOLVER together, since
 	## the two route independently and can disagree on leg count/lengths

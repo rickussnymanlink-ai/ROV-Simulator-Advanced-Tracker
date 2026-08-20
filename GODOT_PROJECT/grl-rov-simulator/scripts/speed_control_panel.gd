@@ -19,15 +19,24 @@ extends Control
 ## added so the pilot can sweep the tether's target sag live while
 ## flying instead of guessing at numbers through code round-trips;
 ## defaults to 0.1, tms.gd's own pre-existing value, so nothing changes
-## until the pilot actually moves it. Tether Payout Speed (0.5-10,
-## default 5.0, same range/step convention as Lateral/Vertical) drives
-## rov_controller.gd's tether_pay_rate_meters_per_sec -- exported
-## specifically for this slider (2026-07-15), was a const before, so
-## the live pay-out rate (--rope-test-continuous-payout's own fixed 5
-## m/s in the headless harness is a separate, unrelated constant) can
-## be tuned during play instead of only through a code round-trip, same
-## reasoning as Sag Amount above. Reel-in rate stays fixed -- only
-## pay-out was asked for. Deadzone (0.0-0.3, default 0.15) and Curve
+## until the pilot actually moves it. Tether Payout Speed and Tether
+## Reel-In Speed (both 0.5-10, default 5.0, same range/step convention
+## as Lateral/Vertical) drive rov_controller.gd's own
+## tether_pay_rate_meters_per_sec / tether_reel_rate_meters_per_sec --
+## both exported specifically for these sliders (pay-out 2026-07-15,
+## reel-in 2026-08-20), consts before, so the live winch rates
+## (--rope-test-continuous-payout's own fixed 5 m/s in the headless
+## harness is a separate, unrelated constant) can be tuned during play
+## instead of only through a code round-trip, same reasoning as Sag
+## Amount above. The two are deliberately INDEPENDENT rather than one
+## shared "winch speed": paying out and reeling in are separately
+## interesting, and holding one fixed while sweeping the other is
+## exactly the manipulation the metres-vs-seconds question needs (see
+## rov_controller.gd's own declaring comment, and
+## TETHER_INVESTIGATION_LOG.md's "M3 RESIDUE" section). Both default to
+## 5.0 -- the previous hard-coded value for each -- so flight feel is
+## unchanged until a slider is actually moved.
+## Deadzone (0.0-0.3, default 0.15) and Curve
 ## (1.0-3.0, default 1.0) drive GamepadCalibration's own exported
 ## `deadzone`/`curve` vars directly -- GamepadCalibration is an
 ## autoload singleton, so it's passed to _wire_slider as `target`
@@ -66,6 +75,7 @@ extends Control
 @export var current_direction_slider_path: NodePath
 @export var sag_amount_slider_path: NodePath
 @export var tether_payout_slider_path: NodePath
+@export var tether_reel_in_slider_path: NodePath
 @export var deadzone_slider_path: NodePath
 @export var curve_slider_path: NodePath
 
@@ -77,6 +87,7 @@ extends Control
 @export var current_direction_value_label_path: NodePath
 @export var sag_amount_value_label_path: NodePath
 @export var tether_payout_value_label_path: NodePath
+@export var tether_reel_in_value_label_path: NodePath
 @export var deadzone_value_label_path: NodePath
 @export var curve_value_label_path: NodePath
 
@@ -115,6 +126,7 @@ func _ready() -> void:
 	_wire_slider(_rov, current_direction_slider_path, current_direction_value_label_path, "CURRENT DIRECTION", "current_direction_degrees", 0)
 	_wire_slider(_tms, sag_amount_slider_path, sag_amount_value_label_path, "SAG AMOUNT", "rope_sag_fraction_of_span", 2)
 	_wire_slider(_rov, tether_payout_slider_path, tether_payout_value_label_path, "TETHER PAYOUT SPEED", "tether_pay_rate_meters_per_sec", 1)
+	_wire_slider(_rov, tether_reel_in_slider_path, tether_reel_in_value_label_path, "TETHER REEL-IN SPEED", "tether_reel_rate_meters_per_sec", 1)
 	_wire_slider(GamepadCalibration, deadzone_slider_path, deadzone_value_label_path, "DEADZONE", "deadzone", 2)
 	_wire_slider(GamepadCalibration, curve_slider_path, curve_value_label_path, "CURVE", "curve", 1)
 

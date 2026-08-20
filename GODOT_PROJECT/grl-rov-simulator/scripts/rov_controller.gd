@@ -35,14 +35,26 @@ const AUTO_HOLD_INPUT_DEADZONE: float = 0.05
 ## Was 100m, an arbitrary placeholder -- raised to 300m to match a
 ## typical small/mid-sized real-world TMS tether capacity.
 const TETHER_MAX_METERS: float = 300.0
-## Exported, not a const (2026-07-15) -- drives the SPEED CONTROLS
-## panel's own TETHER PAYOUT SPEED slider (speed_control_panel.gd),
-## same reflection convention every other live-adjustable speed
-## already uses, so the pay-out rate can be tuned live instead of only
-## through a code round-trip. TETHER_REEL_RATE_METERS_PER_SEC stays a
-## const -- only pay-out was asked for.
+## Exported, not consts -- both drive their own SPEED CONTROLS panel
+## slider (speed_control_panel.gd), same reflection convention every
+## other live-adjustable speed already uses, so the winch rates can be
+## tuned live instead of only through a code round-trip.
+##
+## Pay-out was exported first (2026-07-15). Reel-in followed
+## (2026-08-20) for a specific analytical reason worth recording here:
+## with BOTH rates pinned at a hard-coded 5.0, the leg-trace CSV's own
+## tms_winch_speed column had exactly one value and zero variance
+## across every flight logged to date, which makes cable-paid-out
+## algebraically identical to seconds-since-winch-onset
+## (cable == 5.0 * t). That collinearity is what blocks deciding
+## whether the payout/non-convergence dose-response found in the real-
+## flight data tracks METRES OF CABLE or merely SECONDS OF WINCH
+## MOTION -- see TETHER_INVESTIGATION_LOG.md's own "M3 RESIDUE"
+## section. Two independently settable rates break it: fly the same
+## scenario at 1.0 and at 5.0 and the two candidate predictors come
+## apart. Both default to 5.0, so nothing changes until a slider moves.
 @export var tether_pay_rate_meters_per_sec: float = 5.0
-const TETHER_REEL_RATE_METERS_PER_SEC: float = 5.0
+@export var tether_reel_rate_meters_per_sec: float = 5.0
 ## How close to the TMS anchor the ROV has to be, once the tether's
 ## fully reeled in, to count as docked rather than just taut at zero
 ## slack right next to it. Placeholder-geometry-scale, not tied to any
@@ -518,7 +530,7 @@ func _apply_tether_system(delta: float) -> void:
 		var reel_in_floor: float = distance
 		if RovState.wrap_detour_length_meters >= 0.0:
 			reel_in_floor = maxf(reel_in_floor, RovState.wrap_detour_length_meters)
-		RovState.tether_length_meters = maxf(reel_in_floor, RovState.tether_length_meters - TETHER_REEL_RATE_METERS_PER_SEC * delta)
+		RovState.tether_length_meters = maxf(reel_in_floor, RovState.tether_length_meters - tether_reel_rate_meters_per_sec * delta)
 		_log_tether_change("REEL_IN", previous_tether_length, raw_pay_out, raw_reel_in)
 
 	if reeling_in and distance > TETHER_ZERO_EPSILON:
