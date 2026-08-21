@@ -3447,6 +3447,38 @@ errors every time. Findings also logged to `TETHER_INVESTIGATION_LOG.md`.
 
 ## Stage 25 — Rope shape BETWEEN via points (closing the schema's blind spot on the ZIGZAG)
 
+> **REFUTED AS A ZIGZAG DETECTOR (2026-08-21) — SECTION KEPT, CODE KEPT.**
+>
+> Calibration against pilot-labelled frames showed these eight columns are a
+> geometric restatement of **slack ratio**, not a shape measure. Spearman
+> correlation with slack ratio runs **+0.53 to +0.79** across 33,709 wrapped
+> frames; with clearance, **+0.00 to +0.07**. In the decisive matched-slack
+> control the one pilot-labelled WRAPPED+CLEAN frame is the **exact median of
+> its own slack band on every column** (band medians equal its values to three
+> decimal places, n=1,422). `rope_inflection_count` — the column this stage
+> was designed around — fails with an overlap in the wrong direction
+> (CLEAN 5 vs ZIGZAG 4, 11, 6). At scale the best threshold fires on **95.69%**
+> of wrapped frames and is a step function on slack ratio at ~1.25.
+>
+> Slack ratio was already available before this stage existed, as
+> `leg_allocated_length / leg_straight_line_distance`.
+>
+> **The implementation is deliberately NOT reverted.** The columns are correct
+> measurements of what they measure, the implementation is behaviour-neutral
+> (proven by a join-based before/after comparison with a same-binary control),
+> and the FPS cost is below the run-to-run noise floor. What is withdrawn is
+> the interpretation, not the data.
+>
+> **Known gap in this stage:** the per-leg spans exclude the via-point vertex,
+> so no single column reports the rope's true worst bend. Use
+> `max(kink_angle_deg, rope_max_segment_angle_deg)` — that combination is
+> also what the HUD's own KINK readout displays (confirmed to 0.014 deg mean
+> error).
+>
+> Full reasoning, tables and the two-layer confound that made the first
+> calibration look successful: see **`TETHER_INVESTIGATION_LOG.md`**, entry
+> *"Stage 25 REFUTED as a zigzag detector"* (2026-08-21).
+
 **Why this stage exists.** `kink_angle_deg` is a property of the ROUTE
 POLYLINE at a via point. It measures the angle between the incoming and
 outgoing LEGS where the route bends around a member. It says nothing about the

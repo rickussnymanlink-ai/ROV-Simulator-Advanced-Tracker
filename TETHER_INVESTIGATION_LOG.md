@@ -6512,3 +6512,273 @@ either invisible (ZIGZAG) or only incidentally visible (FLICKER, as discrete
 kink hopping rather than as anything named). Closing it requires measuring rope
 shape BETWEEN via points, which is what Stage 25 of
 `LEG_TRACE_TRACKER_SPEC.md` addresses.
+
+
+## Stage 25 REFUTED as a zigzag detector — the rope_* columns are a geometric restatement of SLACK RATIO; plus the clearance "discontinuity" resolved as the wrap transition (2026-08-21, READ-ONLY analysis)
+
+**Context for a reader with none.** Stage 25 (commit `b117001`, spec section
+"Stage 25" in `LEG_TRACE_TRACKER_SPEC.md`) added eight `rope_*` columns to the
+leg-trace CSV to make a pilot-visible ZIGZAG observable, because
+`kink_angle_deg` is a property of the ROUTE POLYLINE at a via point and is
+structurally blind to rope shape BETWEEN via points. The columns were designed,
+implemented, verified behaviour-neutral, shipped, and then **refuted as a zigzag
+detector two days later** by calibration against pilot-labelled frames. This
+entry records the refutation and the reasoning, because the reasoning is the
+part worth keeping.
+
+**The implementation is NOT being reverted.** The columns are correct
+measurements of what they actually measure, the implementation is
+behaviour-neutral (proven by a join-based before/after comparison with a
+same-binary control) and its cost is below the measurement noise floor. What is
+retracted is the CLAIM that they detect zigzagging.
+
+Data: `live_flight_20260821_0922.csv` (126,895 rows, 161 columns, frames
+9440-72098, elapsed 159.4-1203.9 s, cable 2.00-45.17 m). Frame-level, DEFAULT
+router: 43,934 frames, of which 33,709 are wrapped (via point present).
+
+### STAGE 25 IS REFUTED AS A ZIGZAG DETECTOR
+
+**The columns measure slack, expressed geometrically.** Spearman correlations
+across all 33,709 wrapped frames:
+
+| column | vs SLACK RATIO | vs CLEARANCE |
+|---|---|---|
+| `rope_arc_length_meters` | **+0.7912** | — |
+| `rope_max_sagitta_meters` | **+0.6654** | — |
+| `rope_total_turning_deg` | **+0.6418** | +0.0699 |
+| `rope_max_segment_angle_deg` | **+0.6132** | +0.0504 |
+| `rope_arc_chord_ratio` | **+0.5318** | +0.0018 |
+| `rope_inflection_count` | **+0.5254** | — |
+
+Every column is strongly tied to slack ratio and essentially independent of
+clearance.
+
+**THE DECISIVE TEST — the matched-slack control.** Pilot-labelled
+WRAPPED+CLEAN frame **17844** carries slack ratio **1.063**, while the three
+labelled WRAPPED+ZIGZAG frames carry 2.37, 5.55 and 5.78. On raw values the
+columns separate them perfectly. Compared instead against the **1,422 wrapped
+frames in its own slack band (ratio 0.9-1.3)**:
+
+| column | CLEAN 17844 | band median | band p10 | band p90 | CLEAN percentile |
+|---|---|---|---|---|---|
+| `rope_max_segment_angle_deg` | 28.970 | **28.970** | 26.647 | 29.211 | 52.3% |
+| `rope_total_turning_deg` | 164.302 | **164.301** | 131.071 | 165.664 | 62.0% |
+| `rope_arc_chord_ratio` | 1.084 | **1.084** | 1.021 | 1.084 | 39.3% |
+| `rope_max_sagitta_meters` | 0.669 | **0.669** | 0.295 | 0.669 | 41.6% |
+
+**The band medians equal the clean frame's values to three decimal places.**
+17844 is the exact median of its own slack band on every column. The columns do
+not single it out as clean — they report its slack.
+
+**`rope_inflection_count` — the column the entire stage was designed around —
+is refuted outright, with an overlap in the WRONG direction:**
+
+```
+WRAPPED + CLEAN   17844 :  5
+WRAPPED + ZIGZAG  24739 :  4     <-- FEWER inflections than the clean frame
+WRAPPED + ZIGZAG  49505 :  6
+WRAPPED + ZIGZAG  44052 : 11
+```
+
+**AT SCALE.** The best separator on the labelled set is
+`rope_max_segment_angle_deg` with a threshold near 47 deg (midway between CLEAN
+28.97 and the lowest ZIGZAG 65.48). Applied to all 33,709 wrapped frames it
+classifies **32,257 (95.69%) as zigzagging** — not credible. Broken down, it is
+a **step function on slack ratio at ~1.25**, not a shape classifier:
+
+| slack ratio band | wrapped frames | classified ZIGZAG |
+|---|---|---|
+| <1.25 | 1,383 | **0.00%** |
+| 1.25-1.5 | 3,682 | 98.13% |
+| 1.5-2 | 244 | 100.00% |
+| 2-3 | 3,798 | 100.00% |
+| 3-5 | 1,065 | 100.00% |
+| 5-7 | 23,537 | 100.00% |
+
+By clearance band within wrapped frames it is flat and noisy by comparison
+(0.0-0.3: 98.99%, 0.3-0.4: 69.33%, 0.4-0.5: 99.98%, 0.5-0.6: 99.97%) — no trend.
+
+**AND THE BLUNT POINT: slack ratio was already available before Stage 25
+existed**, as `leg_allocated_length / leg_straight_line_distance`, both columns
+present in the schema since long before. Stage 25 did not add a new observable;
+it added a more expensive geometric re-derivation of one already logged.
+
+### WHY THE FIRST CALIBRATION LOOKED LIKE IT WORKED — a two-layer confound
+
+This is the methodological lesson and it is the reason this entry exists.
+
+**LAYER 1 (2026-08-20 calibration).** The original ground truth had **every**
+ZIGZAG frame wrapped on a member and **every** CLEAN frame free of the
+structure. The columns therefore could not be distinguished from "does this
+frame have a via point at all": the detector `rope_inflection_count >= 2`
+agreed with via-point presence on **94%** of frames and fired on **99.99%** of
+wrapped frames, classifying **85%** of that flight as zigzagging. The six
+zigzag anchors sat at percentiles 23.5-83.4 among wrapped frames — entirely
+undistinguished.
+
+**LAYER 2 (2026-08-21 calibration).** Frame 17844 was flown and labelled
+specifically to break Layer 1: WRAPPED, clearance 0.36 m, rope visibly clean.
+It did break it. And in doing so it revealed a **second confound underneath** —
+the only clean-wrapped frame obtainable was also the **tautest** frame in the
+labelled set (ratio 1.063 against 2.37-5.78). Removing the via-point confound
+exposed a slack confound that had been hidden behind it.
+
+**THE REFUTATION DOES NOT REST ON ONE FRAME.** Recording this explicitly so the
+finding is not later dismissed as n=1. It rests on three independent legs:
+
+1. the **matched-slack control**, which uses **1,422** comparison frames, not one;
+2. the **correlations**, computed over **33,709** wrapped frames;
+3. the **95.69% prevalence** at scale, which no plausible threshold repairs.
+
+Frame 17844 was necessary to find the problem. It is not what proves it.
+
+**The general lesson:** when a labelled set separates perfectly on the target
+column, check whether it also separates perfectly on a nuisance variable. Here
+it separated on THREE (via-point presence, slack ratio, clearance) and the
+target column was the least explanatory of them.
+
+### CLEARANCE: NO DISCONTINUITY — IT IS THE WRAP TRANSITION
+
+The pilot reported `live_clearance_meters` jumping from ~1.2 to ~0.55 with
+nothing in between, and zigzagging starting as soon as it dropped below ~1.2.
+
+**There is no gap.** Measured across 43,934 frames:
+
+| clearance band | frames | share |
+|---|---|---|
+| 0.30 - 0.60 m | 31,246 | 71.12% |
+| **0.60 - 1.15 m** | **1,003** | **2.28%** |
+| 1.15 - 1.80 m | 9,751 | 22.19% |
+
+Every 0.02 m sub-bin between 0.40 and 1.40 m is populated. The **largest gap
+between consecutive observed values** anywhere in 0.55-1.30 m is **0.0214 m**,
+across 3,518 distinct values. It is a **sparsely-occupied transit band**, not a
+discontinuity — the rope crosses it fast enough to look instantaneous.
+
+**The bimodality either side of it IS the wrap state:**
+
+| | n | p05 | median | p95 |
+|---|---|---|---|---|
+| WRAPPED (nvia>=1) | 33,709 | 0.320 | **0.466** | 0.560 |
+| UNWRAPPED (nvia=0) | 10,225 | 1.171 | **1.522** | 1.777 |
+
+**Frame-to-frame jumps** greater than 0.3 m occur on **56 of 43,934 frames
+(0.127%)**; greater than 0.5 m on 7; greater than 1.0 m on 2. At those jumps
+`nvia` changed in only **16.1%** and `member_id` in **12.5%** — so most large
+jumps are the nearest-point clearance MEASUREMENT moving as the rope shifts,
+not a topology change.
+
+**"Zigzag starts below 1.2 m" resolves as: below ~1.2 m the tether is WRAPPED.**
+Within wrapped frames, clearance carries essentially no information about
+severity — Spearman(`rope_max_segment_angle_deg`, clearance) = **+0.0504**,
+against **+0.6132** for slack ratio. (The −0.3055 seen over ALL frames is just
+the wrap-state split reappearing.)
+
+### THE 0.466 m CLEARANCE MODE IS UNEXPLAINED — OPEN
+
+Three of the four wrapped clearance modes land **exactly** on the shell
+constants:
+
+| observed mode | frames | matches |
+|---|---|---|
+| 0.208 / 0.212 m | 460 / 220 | correction shell **0.20** = `tether_tube_radius` 0.05 + `ROPE_VISUAL_STANDOFF_METERS` 0.15 |
+| 0.353 / 0.355 m | 2,321 / 979 | placement shell **0.35** = `tether_tube_radius` 0.05 + `CROSSING_DETECTION_MARGIN_METERS` 0.30 |
+| 0.555 / 0.560 m | 3,202 / 893 | **0.55** = both shells stacked (0.35 + 0.20) |
+| **0.466 m** | **15,662** | *** NOTHING *** |
+
+**The DOMINANT mode — 0.466 m, 15,662 frames, 36% of the entire flight —
+matches no combination of the known constants.** It is where the rope actually
+sits most of the time.
+
+Recorded as **OPEN and unexplained**. No fit is speculated here deliberately:
+three neighbouring modes land on constants to within 5 mm, so a fourth standing
+apart is likely to mean something specific rather than to be noise.
+**This is the single most worthwhile thing to chase in source next.**
+
+### SLACK RATIO IS THE CONTROL VARIABLE — three findings converge
+
+Three independent investigations now point at the same lever:
+
+1. **The FOLD** is a band phenomenon peaking at slack ratio **2-5** (inverted-U;
+   low below ~1.25 and, contrary to the first flight's reading, low again above
+   ~10 — see the 2026-08-20 three-phenomena entry).
+2. **The FLICKER escape** was achieved by paying out past slack ratio **~14**
+   (frames 29484-29653, cable 116->128 m, during PAYING_OUT). Flight 2110 never
+   escaped because it sat parked at ratio 4.17 with the cable frozen.
+3. **The lateral orbit "improvement"** (2026-08-21) was slack ratio
+   **5.78 -> 3.86**, achieved incidentally by flying OUT to 10.2 m range — the
+   straight-line distance grows while cable length is fixed, so the ratio falls.
+
+**The orbit itself is NOT a mechanism.** Measured about the member centre the
+flight contains **1,160.7 deg of cumulative angular travel (~3.2 laps)**, with
+the main sweeps at frames 36000-38000 (~385 deg) and 45000-48000 (~224 deg).
+Across the second orbit the rope improved and the columns recorded it —
+`rope_total_turning_deg` fell 738.2 -> 255.4 and `rope_max_segment_angle_deg`
+157 -> 77 — but **coming back in undid it worse than before**: at frame 47941,
+range 1.04 m, ratio 6.18, turning **736.6**, max segment **178.7**. Range, and
+therefore ratio, is doing the work; circling is not.
+
+### SUPPORTING FINDINGS RECORDED THIS SESSION
+
+**HUD kink formula CONFIRMED.** The HUD's `KINK` readout is
+
+```
+max(kink_angle_deg, rope_max_segment_angle_deg)
+```
+
+Mean absolute error **0.014 deg** across the seven anchors of this flight
+(1.015 deg across the ten anchors of the previous one). **Both historical
+"HUD vs log kink mismatch" puzzles are now closed** — they were frames where
+the ROUTE was straight but the ROPE was sharply bent, and the HUD was correctly
+showing the rope. Frame 44052 is the clearest case: `kink_angle_deg` 0.3 while
+the HUD read 156.8.
+
+**The Stage 25 gap this exposes:** the per-leg spans **exclude the via-point
+vertex** (it is a span endpoint, and the angle formula needs an interior index).
+So the turn AT a via point is measured only by `kink_angle_deg`, and turns
+between via points only by `rope_max_segment_angle_deg`. **No single logged
+column reports the rope's true worst bend — take `max()` of the two** until a
+column exists.
+
+**HUD MEMBER LABEL IS UNRELIABLE — do not use it as ground truth.** Wrong on
+two consecutive calibrations. This flight logged **all four** wrapped anchors as
+`TMS TopFrameCollision` while the HUD showed PostFrontLeft / PostBackRight. For
+scale, `TMS PostFrontLeftCollision` has **70 rows** and
+`TMS PostBackRightCollision` **294 rows** in the entire 126,895-row flight,
+against 35,697 for TopFrameCollision.
+
+**HUD COLUMN COUNT is a stale hard-coded literal.** `hud_telemetry.gd:760`
+reads `"TRACKER: ACTIVE (103 cols)"` — a literal, not derived, last hand-updated
+2026-08-12, understating the real schema by **58** (103 vs 161). Cosmetic only;
+the CSV is correct. Not fixed.
+
+**F9 TOGGLE HAZARD.** Pressing F9 twice turns leg-trace logging off and back on;
+the OFF branch clears `_leg_trace_csv_path`, so the ON branch auto-generates
+`user://leg_trace_runtime_<unix>.csv` and **the launch-supplied path is silently
+forgotten**. Documented intended behaviour (never clobber a previous session's
+CSV), but the side effect is that the operator's requested location is lost with
+no way to restore it from inside the running session. On 2026-08-21 this split a
+flight across two files and cost about one second of logging.
+
+### WHAT WOULD SETTLE IT
+
+**A clean-wrapped frame at HIGH slack** — via point present, clearance < 0.6 m,
+slack ratio > 4, and the rope visibly clean. **Every clean-wrapped example
+obtained so far is taut** (ratio ~1.06).
+
+- If such a frame exists and reads LOW on the rope columns, Stage 25 is
+  vindicated after all and the threshold can be set from it.
+- If it exists and reads HIGH, the refutation is confirmed independently.
+- **If such a frame genuinely cannot be produced — if at high slack the rope
+  always folds — that is itself the finding**: slack ratio predicts the fold
+  without any shape column, and Stage 25 is not merely refuted but unnecessary.
+
+### STATUS OF THE STAGE 25 CODE
+
+**KEPT, NOT REVERTED.** The eight columns remain in the schema (161 columns
+total). They are correct measurements of what they measure; the implementation
+is behaviour-neutral (proven, not asserted — join-based before/after comparison
+with a same-binary control, zero differing columns beyond wall-clock
+nondeterminism); the FPS cost is below the run-to-run noise floor (55.71 vs
+55.44 median, stdev 0.29-0.37). What is withdrawn is the interpretation, not the
+data.
