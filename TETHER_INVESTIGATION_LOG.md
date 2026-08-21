@@ -6782,3 +6782,154 @@ with a same-binary control, zero differing columns beyond wall-clock
 nondeterminism); the FPS cost is below the run-to-run noise floor (55.71 vs
 55.44 median, stdev 0.29-0.37). What is withdrawn is the interpretation, not the
 data.
+
+---
+
+## The 0.466 m recommendation is WITHDRAWN; shell "modes" re-tested against duration weighting (2026-08-21, READ-ONLY analysis)
+
+Read-only re-analysis of all 21 `live_flight_*.csv` in the repo root
+(1,313,696 member-rows, 8,004.7 logged seconds). No source touched, no columns
+added. Time base is the real `elapsed_time_seconds` column — nothing was
+reconstructed from frame index. Every window below is in SECONDS.
+
+### WITHDRAWAL — the 0.466 m mode is a parked-ROV coordinate
+
+The previous entry recorded the 0.466 m clearance mode as OPEN, "the DOMINANT
+mode ... where the rope actually sits most of the time", and called it **"the
+single most worthwhile thing to chase in source next."** **That recommendation
+is withdrawn.** It is not a rope geometry. It is one number the ROV sat on
+while parked.
+
+Measured, in `live_flight_20260821_0922.csv`, member `TMS TopFrameCollision`:
+
+| quantity | measured |
+|---|---|
+| rows at exactly 0.466214 | 15,307 (15,669 in the 0.001 m bin; log recorded 15,662 — confirmed) |
+| distinct ROV positions producing them | **1** (one 0.01 m cell) |
+| ROV net displacement across all 15,307 rows | **0.000021 m** — 21 micrometres |
+| episodes contributing | **1** (episode 5013) |
+| elapsed span | 382.21 s — the "382 seconds" is real, and is the whole finding |
+| continuous dwell in that one cell | 385.2 s |
+| occurrences in flights 0808 / 2149 / 2110 | **0 / 0 / 0** at the exact value (0 / 2 / 12 rows at 0.001 m bin width) |
+
+The confirmatory case behaves identically. In `live_flight_20260820_2110.csv`,
+member `TMS PostFrontLeftCollision`, value 0.431665: **43,308 rows** (the
+recorded count, exactly), **1** distinct position cell, ROV net displacement
+**0.000000000 m**, **1** episode, 253.84 s span, 254.0 s dwell, and zero
+occurrences in 0922. Two flights, two different parked coordinates, the same
+artifact. Neither number means anything about the tether.
+
+### METHOD RULE — duration masquerades as structure
+
+**A frame-count histogram counts sitting still as data.** A parked ROV emits
+tens of thousands of identical rows and manufactures a mode with no geometric
+content. Any clearance histogram weighted by rows is a histogram of where the
+pilot rested. This is not a small correction: the two artifacts above are
+58,615 rows, 4.5% of the entire corpus, from **two** ROV positions.
+
+**The obvious fix does not work, and this is worth recording.** The definition
+tried first was: episode = maximal run of consecutive rows moving < 0.01 m
+between rows; STATIC = episode path length < 0.05 m AND duration >= 5.0 s.
+**Under that definition both known artifacts survive 100% intact** —
+15,307/15,307 and 43,308/43,308 rows retained, zero removed. The reason is that
+the 0.01 m step threshold never breaks the run during a slow approach, so the
+glide-in and the park merge into a single episode: episode 5013 accumulates
+0.1853 m of path over 387.97 s, all of it in the first 39 s, and then 349 s of
+absolute stillness — but the episode as a whole fails the 0.05 m path test.
+Substituting net displacement for path length also fails (0.0961 m and
+0.0566 m). **Episode-level classification cannot separate an approach from a
+park**, because it averages them.
+
+**What works is position, not episodes.** Two filters pass the controls:
+
+- **Cell-dwell:** segment the timeline into runs occupying the same 0.01 m ROV
+  cell; a run of >= 5.0 s is PARKED. Both artifacts collapse to **0 of 15,307**
+  and **0 of 43,308**.
+- **Distinct-position weighting:** count each (member, 0.01 m cell) pair once.
+  Both artifacts collapse to **1 count each**.
+
+Corpus-wide, cell-dwell marks parked frames in 12 of 20 non-empty flights;
+the specified episode-path rule marked static time in only 3, and missed both
+known artifacts. **The episode-path definition is refuted as an artifact
+filter and should not be reused.**
+
+### SHELL MODE VERDICT — the mode table does not survive, but a real constant appears
+
+Re-testing the three shell-constant modes with `member_id=NONE` excluded
+(byte-identical between routers) and with distinct-position weighting, against
+a local background estimated over +/- 10 bins rather than inside the mode
+window:
+
+| mode | claimed constant | ratio to local background (all flights, cell-weighted) | z | verdict |
+|---|---|---|---|---|
+| 0.208 / 0.212 | 0.05 + 0.15 correction shell | **0.71** | **-8.74** | **REFUTED** — below background |
+| 0.353 / 0.355 | 0.05 + 0.30 placement shell | 1.14 | +1.37 | **AMBIGUOUS** — not significant |
+| 0.555 / 0.560 | both shells stacked | 1.27 | +3.78 | **WEAK** — small but consistent |
+
+An earlier pass of this same analysis reported all three as SURVIVING. That
+pass was wrong and the error is instructive: it searched for the peak bin
+*inside* a 3-6 bin window and reported where the argmax landed. **A flat
+distribution always yields a peak bin under that procedure.** Widened to 23-25
+bins under distinct-position weighting, the histograms around 0.353 and 0.555
+are flat to within counting noise (bin counts 28-56 across 25 bins). The
+apparent modes were the window, plus dwell.
+
+Restricted to flight 0922 alone — the flight the original mode table came
+from — 0.353/0.355 does reach ratio 2.22 (z = +5.12) and 0.555/0.560 reaches
+1.46 (z = +4.15). **These are flight-specific, not corpus-wide.** One flight is
+not enough to call a constant.
+
+**The one thing that does survive is not in the table.** There is a sharp spike
+at **exactly 0.200000 m** — the correction shell value itself, not the
+0.208/0.212 band:
+
+- 8,943 rows, **3,636 of them un-parked**
+- **563 distinct (member, position) cells**
+- **295 distinct episodes**, **9 flights**, **13 members**
+- bin density 726 cells against a local background of ~180
+
+That is drawn from hundreds of positions across nine separate flights, so it is
+not duration and not one park. Clearance is **not** hard-clamped there —
+5.67% of member-rows fall below 0.200000, minimum 0.066526 — so it reads as a
+strong attractor at the constant, not a floor. **The shell constant shows up at
+the constant, not offset 8-12 mm above it.** The 0.208/0.212 band was the
+offset artifact of dwell weighting on a steeply rising distribution.
+
+### MEMBER SPECIFICITY — not established, in either direction
+
+Inside the narrow mode windows the peak centres spread 0.0040 / 0.0020 /
+0.0040 m across members, which meets or exceeds the 0.002 m criterion — but
+that spread **saturates the window** (the windows are only 5, 3 and 6 bins
+wide), so it measures the window, not the data. Widened, the peak spread grows
+to 0.021 / 0.018 / 0.012 m, which is what a flat histogram does: the argmax
+wanders. The window-restricted mean spread is 0.0011 / 0.0006 / 0.0011 m,
+*below* the criterion.
+
+**These disagree, and the honest conclusion is that member specificity cannot
+be decided from this test.** For 0.353 and 0.555 the cell-weighted
+distributions are too flat to locate a centre per member at all. The 0.200000
+spike is the exception and points the other way: it is an exact shared value
+across all 13 members, which is what a genuine global constant looks like.
+
+Logged as ambiguous, not as a finding.
+
+### CONSISTENCY CHECK — the surface column is not independent
+
+`live_clearance_surface_meters` = `live_clearance_meters` - 0.050000000 on
+**all 1,313,696 rows, zero exceptions**, to within 1e-6. Every histogram
+reproduces exactly, shifted 0.05 m down, as expected. **This confirms nothing**
+— the column is an arithmetic restatement and carries no independent
+information about the geometry. Recorded so it is not mistaken for
+corroboration later.
+
+### WHAT THIS DOES AND DOES NOT LICENSE
+
+- The 0.466 m mode needs no source investigation. It is a parked coordinate.
+- The `0.208 / 0.212` row of the previous mode table is withdrawn.
+  `0.353 / 0.355` and `0.555 / 0.560` are downgraded from "land exactly on the
+  shell constants" to "present in flight 0922, not established corpus-wide."
+- The exactly-0.200000 attractor is new, robust to both filters, and is the
+  only shell-constant claim currently supported by the data.
+- Nothing here says the shells are absent from the physics. It says the
+  **evidence previously offered for them was dwell time**, and that only the
+  0.20 correction shell leaves a signature that survives removing it.
