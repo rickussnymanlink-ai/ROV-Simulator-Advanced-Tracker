@@ -174,11 +174,18 @@ something. The authoritative copy is `GODOT_PROJECT\grl-rov-simulator\CLAUDE.md`
 
 | what | where | why |
 |---|---|---|
-| `launch.bat` | repo root | machine-specific launcher; **not** in `.gitignore`, kept out by discipline |
-| `live_flight_*.csv` | repo root, 23 files | flight telemetry, ~1.8 GB; **not** in `.gitignore`, kept out by discipline |
-| `.claude_output.txt` | repo root | report drop; **is** gitignored (`.gitignore:8`) |
+| `launch.bat` | repo root | machine-specific launcher; gitignored (`.gitignore:9`) |
+| `live_flight_*.csv` | repo root, 23 files | flight telemetry, ~1.8 GB; gitignored (`.gitignore:10`) |
+| `.claude_output.txt` | repo root | report drop; gitignored (`.gitignore:8`) |
 | `%TEMP%\kink_audit\`, `%TEMP%\reelin_audit\` | outside the repo | analysis caches and pickles |
 | `PLAYTEST_PENETRATION_LOG_*.txt`, `manual_flight_log_*.txt` | Godot project folder | gitignored |
+
+**Every in-repo entry above is now covered by `.gitignore`, as of 2026-09-20** —
+commit `5f21b80` added the `launch.bat` and `live_flight_*.csv` patterns, which
+until then were held out of commits by pathspec discipline alone. (The `%TEMP%`
+paths need no rule; they are outside the repo.) The explicit-pathspec commit rule
+still stands on its own — the ignore file is a second line of defence, not a
+replacement for it.
 
 **The flight CSVs are not in git and are therefore not in any bundle backup.**
 They exist only as loose files in the repo root on this machine. If they matter,

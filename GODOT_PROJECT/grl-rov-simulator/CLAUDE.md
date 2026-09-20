@@ -75,9 +75,12 @@ repo was renamed). It is dead. Do not fetch, push or try to repair it.
   - anything under `GODOT_PROJECT\grl-rov-simulator\assets\rov_model\`
   - `%TEMP%` scratch (`%TEMP%\kink_audit\`, `%TEMP%\reelin_audit\`, and the
     session scratchpad) — outside the repo; keep analysis intermediates there
-- `.gitignore` currently covers `.claude_output.txt` but **NOT** `launch.bat` and
-  **NOT** `live_flight_*.csv`. Those two are kept out of commits by this
-  discipline alone. Treat them as permanently untracked.
+- The root `.gitignore` covers `.claude_output.txt` (line 8), `launch.bat`
+  (line 9) and `live_flight_*.csv` (line 10). The last two were added
+  2026-09-20 in commit `5f21b80`; until then they were held out by this
+  pathspec discipline alone. **The ignore file does not replace the
+  discipline** — `git add -A` would still stage anything newly generated that
+  no pattern happens to match. Treat all three as permanently untracked.
 - Group commits sensibly (docs in one, code in another) and report every commit
   message with its resulting SHA.
 
