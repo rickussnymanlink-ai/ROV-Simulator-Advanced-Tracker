@@ -231,21 +231,39 @@ Carry these into any analysis of the leg-trace CSVs.
 
 ## 8. Remote and backup state
 
-- **`origin` → `https://github.com/rickussnymanlink-ai/ROV-Simulator-Advanced-Tracker.git`.**
-  It responds and is in sync at `ccb84aa`, but it carries **only the one branch
-  and no tags** — so it is not a complete backup.
+- **`origin` → `https://github.com/rickussnymanlink-ai/ROV-Simulator-Advanced-Tracker.git`
+  — LIVE, and as of 2026-09-20 a complete backup.** On that date the branch was
+  pushed from `ccb84aa` to **`f79b9b1`** and **all eight tags were pushed for the
+  first time**. Before that push origin carried one branch and no tags at all.
+  The HANDOVER edit that rewrote this very section is one further commit, pushed
+  immediately after. Check the live state with `git ls-remote origin` rather than
+  trusting this paragraph's SHA — it is a snapshot.
 - **`old-local-origin` → `C:/ROV_SIMULATOR-taut-route-solver` is DEAD.** That path
   no longer exists on disk. Do not fetch, push, or try to repair it.
-- Local backups are taken as git bundles written **outside** the repo, as
-  `..\rov-sim-backup-YYYYMMDD.bundle`, with `git bundle create <path> --all` so
-  all branches and tags are included. The flight CSVs are untracked and are
-  therefore **not** in any bundle.
+- Local backups are git bundles written **outside** the repo, in
+  **`C:\ROV_SIM_BACKUPS\`**, via `git bundle create <path> --all` so all
+  branches, tags and the stash are included. Note the directory: the drive root
+  `C:\` rejects file creation for this account, so a bundle cannot be written
+  directly there. Two exist, **both kept deliberately** — do not delete either:
 
-Annotated safety tags currently in the repo (all included in a `--all` bundle):
-`leg-trace-tracker-complete-pre-physics-changes`, `pre-stage16-hysteresis-live`,
-`rope-shape-schema-pre`, `stage16-item8-attempted-reverted`,
-`stage21-pre-implementation`, `stage22-pre-implementation`,
-`stage25-refutation-pre`, `tether-winch-speed-tunable-pre`.
+  | bundle | written | branch tip | size |
+  |---|---|---|---|
+  | `rov-sim-backup-20260920.bundle` | 2026-09-20 10:05 | `4f2e57b` | 70,860,789 bytes |
+  | `rov-sim-backup-20260920b.bundle` | 2026-09-20 10:45 | `f79b9b1` | 70,862,466 bytes |
+
+  Both verify clean and record a complete history. Restore with
+  `git clone <bundle> <dest>`. **The flight CSVs are untracked and are therefore
+  in neither bundle**, nor on origin.
+
+Safety tags currently in the repo — all eight are now on origin and in both
+bundles. **Six are annotated** (real tag objects with messages, satisfying the
+CLAUDE.md safety-tag rule): `leg-trace-tracker-complete-pre-physics-changes`,
+`pre-stage16-hysteresis-live`, `rope-shape-schema-pre`,
+`stage16-item8-attempted-reverted`, `stage25-refutation-pre`,
+`tether-winch-speed-tunable-pre`. **Two are LIGHTWEIGHT** — bare refs with no
+message or tagger, which do **not** satisfy that rule:
+`stage21-pre-implementation`, `stage22-pre-implementation`. They were left as
+found; pushing them did not convert them.
 
 ---
 
