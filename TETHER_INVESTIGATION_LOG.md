@@ -6933,3 +6933,181 @@ corroboration later.
 - Nothing here says the shells are absent from the physics. It says the
   **evidence previously offered for them was dwell time**, and that only the
   0.20 correction shell leaves a signature that survives removing it.
+
+---
+
+## CLOSEOUT — tether investigation PAUSED (2026-09-20)
+
+**Status: PAUSED, NOT ABANDONED.** No hypothesis is closed out by this entry and
+nothing below is a retraction. Work stops here because the next block of effort
+moves to game-world build work (subsea structures, seabed/sea environment, fault
+diagnostics, and an ROV model import). This entry is written so that a reader who
+opens *only this section* has everything needed to restart the investigation
+without consulting another file.
+
+Repo state at closeout: branch `tether-taut-route-solver`, HEAD `ccb84aa` at the
+time this entry was drafted. No source code, routing rule or CSV column was
+changed by the closeout.
+
+### THE THREE SEPARABLE PHENOMENA
+
+They look alike on screen and are three distinct failures. (Full derivation:
+"THREE SEPARABLE PHENOMENA" entry, 2026-08-20.)
+
+- **FOLD** — the ROUTER places a genuinely folded route. Kink ~130 deg, static,
+  `converged` True, entry angle == departure angle to 5 dp. **Visible in the
+  CSV.** Cleared by reeling in.
+- **FLICKER** — the router alternates between MULTIPLE VALID ROUTES, hopping
+  between discrete kink attractors (~148 deg / ~47 deg / ~0.1 deg) with
+  `converged` True throughout. Not a convergence failure — a solver with several
+  fixed points and no memory of which one it chose on the previous frame.
+  **Visible in the CSV** as discrete hopping. Cleared by paying out past slack
+  ratio ~14.
+- **ZIGZAG** — the ROPE SIMULATION folding surplus cable between fixed via
+  points. **INVISIBLE to the schema.** At both pilot-identified zigzag frames the
+  router is stable and near-straight (one via point, one distinct coordinate,
+  `converged` True on all rows, ROV velocity 0.0000) while carrying ~175 m of
+  surplus on a ~9.3 m path. **Nothing tried has cleared it.**
+
+### THE CONTROL VARIABLE
+
+**slack ratio = `leg_allocated_length` / `leg_straight_line_distance`.**
+
+This is the variable everything else tracks. It was available in the schema long
+before Stage 25 existed. Mean via-point count never exceeds 1.16 while median
+surplus climbs from 0 to 281 m, so the whole surplus is absorbed by the rope in
+the spans between a fixed, effectively single, via point — which is precisely
+where the route-level columns measure nothing.
+
+### STAGE 25 — BUILT, VERIFIED, REFUTED AS A ZIGZAG DETECTOR, KEPT
+
+The eight `rope_*` columns (154-161 of 161) were built to make the ZIGZAG
+observable. They do not.
+
+- **Refuted as a zigzag detector.** Spearman correlation with slack ratio runs
+  **+0.53 to +0.79** across 33,709 wrapped frames; with clearance, **+0.00 to
+  +0.07**. They are a geometric restatement of slack ratio, not a shape measure.
+- In the decisive matched-slack control the one pilot-labelled WRAPPED+CLEAN
+  frame (17844) is the **exact median of its own slack band on every column**,
+  band medians equal to its values to three decimal places, n=1,422.
+- `rope_inflection_count` — the column the stage was designed around — overlaps
+  in the **wrong direction** (CLEAN 5 vs ZIGZAG 4, 11, 6). At scale the best
+  threshold fires on **95.69%** of wrapped frames and is a step function on slack
+  ratio at ~1.25.
+- **THE CODE AND THE SPEC SECTION ARE KEPT DELIBERATELY. DO NOT REVERT EITHER.**
+  The columns are correct measurements of what they actually measure; the
+  implementation is behaviour-neutral (proven by a join-based before/after
+  comparison against a same-binary control, zero differing columns beyond
+  wall-clock nondeterminism); the FPS cost is below the run-to-run noise floor
+  (55.71 vs 55.44 median, stdev 0.29-0.37). **What is withdrawn is the
+  interpretation, not the data.** `LEG_TRACE_TRACKER_SPEC.md`'s Stage 25 section
+  carries the same REFUTED/KEPT banner at its head.
+
+### THE 0.466 WITHDRAWAL AND THE SHELL-MODE VERDICTS
+
+- **The 0.466 m clearance recommendation is WITHDRAWN.** It is a parked-ROV
+  coordinate: 15,307 rows from ONE position, 21 micrometres of motion, 382 s of
+  stillness. It needs no source investigation. Flight 2110 carries the identical
+  artifact at 0.431665 (43,308 rows, exactly zero net motion).
+- Shell-mode verdicts, re-tested with `member_id=NONE` excluded, distinct-position
+  weighting, and a local background estimated over +/- 10 bins rather than inside
+  the mode window:
+
+  | mode | claimed constant | ratio to local background | z | verdict |
+  |---|---|---|---|---|
+  | 0.208 / 0.212 | 0.05 + 0.15 correction shell | 0.71 | -8.74 | **REFUTED** — below background |
+  | 0.353 / 0.355 | 0.05 + 0.30 placement shell | 1.14 | +1.37 | **AMBIGUOUS** — not significant |
+  | 0.555 / 0.560 | both shells stacked | 1.27 | +3.78 | **WEAK** — small but consistent |
+
+  0.353 and 0.555 reach significance **only within flight 0922** (ratio 2.22 /
+  z +5.12 and 1.46 / z +4.15). One flight is not enough to call a constant.
+- **The one real spike is at EXACTLY 0.200000 m** — the correction shell value
+  itself, not the 0.208/0.212 band: 8,943 rows (3,636 un-parked), **563 distinct
+  (member, position) cells, 295 distinct episodes, 9 flights, 13 members**, bin
+  density 726 against a local background of ~180. Clearance is not hard-clamped
+  there (5.67% of member-rows fall below it, minimum 0.066526), so it reads as a
+  strong attractor at the constant, not a floor. The 0.208/0.212 band was the
+  offset artifact of dwell weighting on a steeply rising distribution.
+- Member specificity is **undecidable** from that test, and the narrow-window
+  spread figure must not be quoted — it saturates its own window.
+- `live_clearance_surface_meters` = `live_clearance_meters` - 0.05 on all
+  1,313,696 rows, zero exceptions. It is an arithmetic restatement and **confirms
+  nothing**; do not mistake it for corroboration.
+
+### THE 0.200000 ATTRACTOR FOLLOW-UP — NOT RUN
+
+A follow-up task to chase the exactly-0.200000 attractor to its source was
+anticipated after `ccb84aa`. **At closeout it had produced no commit, no log
+entry and no artifact**, and the reflog shows `ccb84aa` as the tip with no
+successor. The attractor therefore stands exactly as recorded above: **the only
+shell-constant claim currently supported by the data, source not yet
+identified.** That is the first thing to pick up on resumption.
+
+### THE OPEN EXPERIMENT — UNRESOLVED
+
+**A clean-wrapped frame at HIGH slack.** Via point present, clearance < 0.6 m,
+**slack ratio > 4**, and the rope visibly smooth. Every clean-wrapped example
+obtained so far is taut (ratio ~1.06), so the decisive comparison has never been
+made.
+
+- If such a frame exists and reads LOW on the `rope_*` columns, Stage 25 is
+  vindicated after all and a threshold can be set from it.
+- If it exists and reads HIGH, the refutation is confirmed independently.
+- **If it genuinely cannot be produced — if at high slack the rope always folds —
+  that is itself the finding**: slack ratio predicts the fold with no shape column
+  at all, and Stage 25 is not merely refuted but unnecessary.
+
+This experiment is the single highest-value thing left undone.
+
+### THE VALIDATED ANALYSIS METHOD — USE THIS, NOT THE OBVIOUS ONE
+
+A frame-count histogram counts sitting still as data. A parked ROV emits tens of
+thousands of identical rows and manufactures a mode with no geometric content —
+two ROV positions alone account for 58,615 rows, 4.5% of the whole corpus.
+
+- **PARKED := cell-dwell >= 5.0 s.** Segment the timeline into runs occupying the
+  same 0.01 m ROV cell; a run of >= 5.0 s is PARKED. Collapses both known
+  artifacts to **0 of 15,307** and **0 of 43,308**.
+- **Weight by distinct (member, 0.01 m cell) pairs**, counted once each. Collapses
+  both artifacts to **1 count each**.
+- **EPISODE-LEVEL FILTERING DOES NOT WORK — do not reuse it.** The definition
+  tried first (episode = maximal run of consecutive rows moving < 0.01 m between
+  rows; STATIC = episode path length < 0.05 m AND duration >= 5.0 s) left **both
+  known artifacts 100% intact** — 15,307/15,307 and 43,308/43,308 retained, zero
+  removed. The 0.01 m step threshold never breaks the run during a slow approach,
+  so the glide-in and the park merge into one episode and the episode-level test
+  averages them together. Substituting net displacement for path length fails
+  identically. Corpus-wide, cell-dwell marks parked frames in 12 of 20 non-empty
+  flights; the episode-path rule marked static time in only 3 and missed both
+  known artifacts.
+
+### INSTRUMENT QUIRKS THAT SURVIVE THE PAUSE
+
+- **The schema cannot see the ZIGZAG.** Every prior conclusion of "no effect",
+  "null" or "does not reproduce" that used `converged` or `kink_angle_deg` as the
+  outcome was measuring the ROUTE, not the ROPE. Those conclusions are not thereby
+  wrong, but their scope is narrower than it was written to be.
+- **`converged` is a FRAME-level flag both routers share**, not a per-router
+  outcome. Any DEFAULT-vs-NEW_SOLVER comparison built on it is refuted at source.
+- **`ROPE_POINT_COUNT` is 27 for the whole tether at every length.** A zigzag
+  finer than roughly two point spacings is invisible to the `rope_*` columns
+  because it is invisible to the rope simulation itself. At 300 m of cable the
+  spacing is ~11.5 m. A null result there means "not resolvable", NOT "not
+  present". `rope_span_point_count` is logged on every row so this can be checked
+  rather than assumed.
+- **F9 toggle hazard.** Pressing F9 twice turns leg-trace logging off and back on;
+  the OFF branch clears `_leg_trace_csv_path`, so the ON branch auto-generates
+  `user://leg_trace_runtime_<unix>.csv` and the launch-supplied path is silently
+  forgotten, with no way to restore it from inside the running session. On
+  2026-08-21 this split a flight across two files.
+- **Column count varies across the corpus** — 88 to 161 columns depending on
+  flight date; only the three 2026-08-21 flights and the two 2026-09-12 flights
+  carry the full 161. Index by column NAME, never by fixed position, when pooling
+  files.
+
+### WHAT IS NOT CLAIMED
+
+Nothing here says the correction/placement shells are absent from the physics. It
+says the evidence previously offered for them was dwell time, and that only the
+0.20 correction shell leaves a signature that survives removing it. The ZIGZAG
+remains unexplained and uncleared.

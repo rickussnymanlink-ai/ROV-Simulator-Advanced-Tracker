@@ -3478,6 +3478,18 @@ errors every time. Findings also logged to `TETHER_INVESTIGATION_LOG.md`.
 > Full reasoning, tables and the two-layer confound that made the first
 > calibration look successful: see **`TETHER_INVESTIGATION_LOG.md`**, entry
 > *"Stage 25 REFUTED as a zigzag detector"* (2026-08-21).
+>
+> **SPEC-vs-CODE VERIFICATION (2026-09-20).** The shipped header
+> (`tms.gd:_leg_trace_csv_header_string`) was re-checked against this section at
+> the tether-investigation closeout. **The column contract MATCHES exactly:**
+> 161 columns total, the eight `rope_*` columns occupying positions 154-161 in
+> the order tabled below, confirmed against the header rows of
+> `live_flight_20260821_0922.csv` and `live_flight_20260912_1338.csv`.
+> Two spec-side inaccuracies were found and **corrected in this section, in the
+> spec only** — no code was changed: the function was named `_leg_trace_header()`
+> here but ships as **`_leg_trace_csv_header_string()`** (no `_leg_trace_header`
+> exists), and every `tms.gd:NNN` line reference in sections 1, 2 and 5 had
+> drifted by 8-130 lines through later edits and is now re-verified.
 
 **Why this stage exists.** `kink_angle_deg` is a property of the ROUTE
 POLYLINE at a via point. It measures the angle between the incoming and
@@ -3502,28 +3514,28 @@ point. That is precisely where nothing is measured.
 
 ### 1. Source survey — what is reachable, with line numbers
 
-- `var _rope_points: PackedVector3Array` — **`tms.gd:1078`**. The simulated
+- `var _rope_points: PackedVector3Array` — **`tms.gd:1086`**. The simulated
   rope. Class-level member, so directly in scope of every method in the script.
 - `const ROPE_POINT_COUNT: int = 27` — **`tms.gd:143`**. The rope carries 27
   points for the WHOLE tether, anchor to ROV, regardless of length.
-- `_log_leg_trace_router(...)` — **`tms.gd:4838`**, called from `tms.gd:4184`
-  (DEFAULT) and `tms.gd:4192` (NEW_SOLVER).
-- **The logger ALREADY reads `_rope_points` directly** — `tms.gd:5246`
-  (`_rope_points[nearest_rope_i]`) and `tms.gd:5259`. Precedent established; no
-  new access pattern is being introduced.
+- `_log_leg_trace_router(...)` — **`tms.gd:4961`**, called from `tms.gd:4192`
+  (DEFAULT) and `tms.gd:4200` (NEW_SOLVER).
+- **The logger ALREADY reads `_rope_points` directly** — `tms.gd:5341`,
+  `tms.gd:5387` and `tms.gd:5400` (`_rope_points[nearest_rope_i]`). Precedent
+  established; no new access pattern is being introduced.
 - `_rope_points` holds the CURRENT frame's settled rope at logger time. Proven
-  by `tms.gd:5259`, which differences it against
+  by `tms.gd:5400`, which differences it against
   `_leg_trace_prev_rope_points` to obtain a one-frame displacement; and by
-  `tms.gd:4235`, where that shadow is refreshed AFTER the two logger calls.
+  `tms.gd:4243`, where that shadow is refreshed AFTER the two logger calls.
 - `_leg_trace_nearest_rope_point_index(via_point_local) -> int` —
-  **`tms.gd:4425`ish**, maps a via point to its nearest INTERIOR rope index
+  **`tms.gd:4551`**, maps a via point to its nearest INTERIOR rope index
   (search range `1 .. size-2`; endpoints excluded because index 0 and
   `ROPE_POINT_COUNT-1` are pinned to anchor/end).
 - `_leg_trace_kink_angle_deg_from_points(points, i) -> float` —
-  **`tms.gd:4409`**, `static`, returns the turn angle at index `i` of any
+  **`tms.gd:4417`**, `static`, returns the turn angle at index `i` of any
   points array. This is exactly the per-rope-segment angle primitive Stage 25
   needs, already written and already in use.
-- The per-leg loop is `for i in range(polyline.size() - 1)` at **`tms.gd:4918`**,
+- The per-leg loop is `for i in range(polyline.size() - 1)` at **`tms.gd:5040`**,
   where `polyline` is `[anchor] + via_points + [end]`. Leg `i` runs from
   `polyline[i]` to `polyline[i+1]`.
 
@@ -3536,10 +3548,10 @@ plumbed in from the solver.
 
 ### 2. CSV header structure — where new columns join
 
-`_leg_trace_header()` returns, at **`tms.gd:2174`**:
+`_leg_trace_csv_header_string()` returns, at **`tms.gd:2182`**:
 
 ```
-base_header (98 columns, tms.gd:2113)
+base_header (98 columns, tms.gd:2121)
   + per_member_header_columns          (19 -- live_clearance_meters__<member>)
   + per_member_segment_header_columns  (19 -- live_segment_clearance_meters__<member>)
   + a 17-column tail literal, ending ... ,perf_tether_mesh_rebuild_usec,perf_csv_flush_usec
@@ -3551,7 +3563,7 @@ base_header (98 columns, tms.gd:2113)
 mid-row. This is a hard requirement, not a preference: the analysis pickles and
 scripts in `%TEMP%\kink_audit\` index by column POSITION, and any mid-row
 insertion corrupts them silently rather than loudly. Stage 17's and the
-miter-diagnostic's own comments at `tms.gd:2131-2136` already establish this
+miter-diagnostic's own comments at `tms.gd:2122-2181` already establish this
 discipline; Stage 25 follows it.
 
 ### 3. The columns
@@ -3659,7 +3671,8 @@ considered here needed that.
 **Behaviourally inert by construction.** Every column is computed by a
 read-only pass over a slice of `_rope_points`. Nothing is written; no solver
 state, no shared state, no new member variables. No control flow changes.
-Stage 25 touches ONLY `_log_leg_trace_router` and `_leg_trace_header`.
+Stage 25 touches ONLY `_log_leg_trace_router` and
+`_leg_trace_csv_header_string`.
 
 **`_find_via_points` and `_first_crossing_in_segment` are NOT touched.** Both
 were read to confirm this (authorised for reading). Neither is on Stage 25's
