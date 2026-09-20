@@ -6,6 +6,81 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 GRL ROV Simulator — a Godot 4.3 (Mobile renderer) GDScript project simulating a tethered underwater ROV: 6DOF thruster-based flight physics, dual-stick gamepad + keyboard control, multiple camera views, a HUD instrument cluster, and a data-driven "structure" task system (valves/bolts to inspect/toggle). Single scene (`res://scenes/main.tscn`); GDScript is interpreted directly by the engine, so there is no build step.
 
+## Current focus (2026-09-20) — tether work is PAUSED
+
+**The tether / via-point routing investigation is PAUSED, not abandoned.** Do not
+start new tether analysis, routing changes or CSV column work unless a task asks
+for it by name.
+
+- Its complete record is `TETHER_INVESTIGATION_LOG.md` at the repo root; start at
+  the **CLOSEOUT** entry (2026-09-20), which is self-contained.
+- The leg-trace CSV schema is **frozen at 161 columns**. The eight `rope_*`
+  columns (154-161, Stage 25) are **REFUTED as a zigzag detector but KEPT
+  deliberately — do not revert them**, and do not revert the Stage 25 section of
+  `LEG_TRACE_TRACKER_SPEC.md`.
+- `HANDOVER.md` at the repo root is the standalone brief for a fresh session.
+
+**Next focus is game-world build work:** subsea structures, the seabed and sea
+environment, fault diagnostics and troubleshooting, plus an ROV model to be
+imported. Details for that work are **not yet specified** — do not design for it
+in advance; wait for the task.
+
+
+## Repo layout — ONE repository, read this before any git command
+
+There is **exactly one git repository**, and its root is
+`C:\ROV SIMULATOR WITH ADVANCED TRACKER`. The only `.git` directory in the tree
+lives there.
+
+```
+C:\ROV SIMULATOR WITH ADVANCED TRACKER\      <-- REPO ROOT (the only .git)
+├─ TETHER_INVESTIGATION_LOG.md               <-- at ROOT, not in the Godot folder
+├─ LEG_TRACE_TRACKER_SPEC.md                 <-- at ROOT
+├─ HANDOVER.md                               <-- at ROOT
+├─ .gitignore
+├─ launch.bat                                <-- UNTRACKED, never commit, never edit
+├─ live_flight_*.csv                         <-- UNTRACKED, never commit
+├─ gamepad_diagnostics\                      <-- standalone Python, not Godot
+└─ GODOT_PROJECT\
+   └─ grl-rov-simulator\                     <-- PLAIN SUBFOLDER. Not a submodule,
+      ├─ CLAUDE.md                               not a nested repo, not a worktree.
+      ├─ project.godot                           The Godot project root.
+      └─ scripts\  scenes\  shaders\  addons\
+```
+
+`GODOT_PROJECT\grl-rov-simulator` is a **plain subfolder of this one repo**.
+Run every `git` command from the repo root and write pathspecs relative to it
+(`GODOT_PROJECT/grl-rov-simulator/scripts/tms.gd`, not `scripts/tms.gd`).
+
+Two markdown files that sessions repeatedly look for in the wrong place:
+**`TETHER_INVESTIGATION_LOG.md` and `LEG_TRACE_TRACKER_SPEC.md` are at the REPO
+ROOT**, not under `GODOT_PROJECT\grl-rov-simulator\`. If a task names the Godot
+path for either, the task is wrong — use the real path and say so in the report.
+Do not create a duplicate at the other location.
+
+The `old-local-origin` remote points at `C:/ROV_SIMULATOR-taut-route-solver`,
+which **no longer exists on disk** (it was a worktree, removed after its own main
+repo was renamed). It is dead. Do not fetch, push or try to repair it.
+
+## Commit discipline — explicit pathspec, always
+
+- **Stage file by file with an explicit pathspec: `git add "<exact path>"`.**
+- **NEVER `git add -A`, `git add .`, `git add -u`, or a bare `git commit`.**
+  Untracked flight CSVs in this repo run to hundreds of megabytes each; a single
+  `git add -A` commits ~1.8 GB of them irreversibly into history.
+- **NEVER commit any of these, under any circumstance:**
+  - `launch.bat` — also **never edit it**, and never add `--tether-debug` to it
+  - `live_flight_*.csv` (including `live_flight_stage13_full.csv`)
+  - `.claude_output.txt`
+  - anything under `GODOT_PROJECT\grl-rov-simulator\assets\rov_model\`
+  - `%TEMP%` scratch (`%TEMP%\kink_audit\`, `%TEMP%\reelin_audit\`, and the
+    session scratchpad) — outside the repo; keep analysis intermediates there
+- `.gitignore` currently covers `.claude_output.txt` but **NOT** `launch.bat` and
+  **NOT** `live_flight_*.csv`. Those two are kept out of commits by this
+  discipline alone. Treat them as permanently untracked.
+- Group commits sensibly (docs in one, code in another) and report every commit
+  message with its resulting SHA.
+
 ## Commands
 
 - GUI editor: `"C:/GEMINI ROV SIMULATOR/GODOT/Godot_v4.3-stable_win64.exe"` (also the real-flight launcher — see `launch.bat` in the tracker root, which invokes this same exe with `--leg-trace --leg-trace-csv=...`)
@@ -68,6 +143,9 @@ Files prefixed `_` (`_debug_screenshot.gd`, `_debug_gamepad_display.gd`) are dev
 ## Standing instructions
 
 ### Annotated safety tag BEFORE any risky change (mandatory, no exceptions)
+
+**Protected functions: `_find_via_points` and `_first_crossing_in_segment` in
+`GODOT_PROJECT/grl-rov-simulator/scripts/tms.gd`.**
 
 Any risky change — and **ALWAYS** any change touching `_find_via_points` or
 `_first_crossing_in_segment` in `scripts/tms.gd` — must begin by creating an
